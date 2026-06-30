@@ -90,6 +90,37 @@ class KisClientTests(unittest.TestCase):
         self.assertEqual("USD", positions[0]["currency"])
         self.assertEqual("overseas", positions[0]["scope"])
 
+    def test_domestic_quote_uses_official_price_endpoint(self):
+        self.client.get_access_token = Mock(return_value="token")
+        self.client._request_json = Mock(
+            return_value=KisResponse(
+                {"rt_cd": "0", "output": {"stck_prpr": "70000"}}, {}
+            )
+        )
+
+        quote = self.client.get_domestic_quote("005930")
+
+        request = self.client._request_json.call_args
+        self.assertEqual("/uapi/domestic-stock/v1/quotations/inquire-price", request.args[1])
+        self.assertEqual("FHKST01010100", request.kwargs["headers"]["tr_id"])
+        self.assertEqual("005930", request.kwargs["query"]["FID_INPUT_ISCD"])
+        self.assertEqual("70000", quote["stck_prpr"])
+
+    def test_overseas_quote_maps_balance_exchange_code(self):
+        self.client.get_access_token = Mock(return_value="token")
+        self.client._request_json = Mock(
+            return_value=KisResponse({"rt_cd": "0", "output": {"last": "210.5"}}, {})
+        )
+
+        quote = self.client.get_overseas_quote("NASD", "AAPL")
+
+        request = self.client._request_json.call_args
+        self.assertEqual("/uapi/overseas-price/v1/quotations/price", request.args[1])
+        self.assertEqual("HHDFS00000300", request.kwargs["headers"]["tr_id"])
+        self.assertEqual("NAS", request.kwargs["query"]["EXCD"])
+        self.assertEqual("AAPL", request.kwargs["query"]["SYMB"])
+        self.assertEqual("210.5", quote["last"])
+
 
 if __name__ == "__main__":
     unittest.main()

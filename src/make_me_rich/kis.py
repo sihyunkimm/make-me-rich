@@ -157,6 +157,59 @@ class KisClient:
             "summary": summary,
         }
 
+    def get_domestic_quote(self, symbol: str) -> dict[str, Any]:
+        token = self.get_access_token()
+        response = self._request_json(
+            "GET",
+            "/uapi/domestic-stock/v1/quotations/inquire-price",
+            headers={
+                "authorization": f"Bearer {token}",
+                "appkey": self.settings.app_key,
+                "appsecret": self.settings.app_secret,
+                "tr_id": "FHKST01010100",
+                "custtype": "P",
+            },
+            query={
+                "FID_COND_MRKT_DIV_CODE": "J",
+                "FID_INPUT_ISCD": symbol,
+            },
+        )
+        self._ensure_success(response.body)
+        return self._require_output_object(response.body)
+
+    def get_overseas_quote(self, exchange: str, symbol: str) -> dict[str, Any]:
+        quote_exchange_codes = {
+            "NASD": "NAS",
+            "NYSE": "NYS",
+            "AMEX": "AMS",
+            "SEHK": "HKS",
+            "SHAA": "SHS",
+            "SZAA": "SZS",
+            "TKSE": "TSE",
+            "HASE": "HSX",
+            "VNSE": "HNX",
+        }
+        try:
+            quote_exchange = quote_exchange_codes[exchange.upper()]
+        except KeyError as exc:
+            raise KisApiError(f"현재가 조회를 지원하지 않는 해외 거래소입니다: {exchange}") from exc
+
+        token = self.get_access_token()
+        response = self._request_json(
+            "GET",
+            "/uapi/overseas-price/v1/quotations/price",
+            headers={
+                "authorization": f"Bearer {token}",
+                "appkey": self.settings.app_key,
+                "appsecret": self.settings.app_secret,
+                "tr_id": "HHDFS00000300",
+                "custtype": "P",
+            },
+            query={"AUTH": "", "EXCD": quote_exchange, "SYMB": symbol},
+        )
+        self._ensure_success(response.body)
+        return self._require_output_object(response.body)
+
     def _read_cached_token(self) -> str | None:
         try:
             cached = json.loads(self.token_cache_path.read_text(encoding="utf-8"))
@@ -192,6 +245,13 @@ class KisClient:
         if not value:
             return []
         return value if isinstance(value, list) else [value]
+
+    @staticmethod
+    def _require_output_object(body: dict[str, Any]) -> dict[str, Any]:
+        output = body.get("output")
+        if not isinstance(output, dict):
+            raise KisApiError("KIS 현재가 응답에 output 객체가 없습니다.")
+        return output
 
     def _request_json(
         self,

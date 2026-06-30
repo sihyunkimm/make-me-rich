@@ -111,6 +111,37 @@ def _collect_snapshot(client: KisClient, environment: str) -> dict[str, Any]:
     return {"positions": positions, "summary": domestic["summary"]}
 
 
+def _add_market_context(client: KisClient, positions: list[dict[str, Any]]) -> None:
+    for position in positions:
+        if float(position.get("hldg_qty") or 0) == 0:
+            continue
+        time.sleep(1)
+        if position.get("scope") == "overseas":
+            quote = client.get_overseas_quote(position["market"], position["pdno"])
+            market_data = {
+                "price": quote.get("last"),
+                "previous_close": quote.get("base"),
+                "change": quote.get("diff"),
+                "change_rate": quote.get("rate"),
+                "volume": quote.get("tvol"),
+            }
+        else:
+            quote = client.get_domestic_quote(position["pdno"])
+            market_data = {
+                "price": quote.get("stck_prpr"),
+                "change": quote.get("prdy_vrss"),
+                "change_rate": quote.get("prdy_ctrt"),
+                "volume": quote.get("acml_vol"),
+                "per": quote.get("per"),
+                "pbr": quote.get("pbr"),
+            }
+        position["market_data"] = {
+            "source": "KIS Open API",
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+            **market_data,
+        }
+
+
 def _save_analysis(
     store: SnapshotStore,
     snapshot: dict[str, Any],
@@ -214,6 +245,8 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command in {"snapshot", "shadow-run"}:
             balance = _collect_snapshot(client, settings.environment)
+            if args.command == "shadow-run":
+                _add_market_context(client, balance["positions"])
             store = SnapshotStore(args.db)
             snapshot_id = store.save_balance(balance, settings.environment)
             print(f"스냅샷 저장 완료: #{snapshot_id}")

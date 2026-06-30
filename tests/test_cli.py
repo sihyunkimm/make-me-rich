@@ -4,13 +4,34 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from make_me_rich.cli import _ensure_snapshot_fresh, main
+from make_me_rich.cli import _add_market_context, _ensure_snapshot_fresh, main
 from make_me_rich.openai_client import OpenAIApiError
 from make_me_rich.config import KisSettings, OpenAISettings
 from make_me_rich.storage import SnapshotStore
 
 
 class CliTests(unittest.TestCase):
+    @patch("make_me_rich.cli.time.sleep")
+    def test_market_context_is_added_to_held_positions(self, sleep):
+        client = Mock()
+        client.get_domestic_quote.return_value = {
+            "stck_prpr": "70000",
+            "prdy_ctrt": "1.2",
+            "acml_vol": "1234",
+        }
+        positions = [
+            {"pdno": "005930", "hldg_qty": "2", "scope": "domestic", "market": "KRX"},
+            {"pdno": "000660", "hldg_qty": "0", "scope": "domestic", "market": "KRX"},
+        ]
+
+        _add_market_context(client, positions)
+
+        self.assertEqual("KIS Open API", positions[0]["market_data"]["source"])
+        self.assertEqual("70000", positions[0]["market_data"]["price"])
+        self.assertNotIn("market_data", positions[1])
+        client.get_domestic_quote.assert_called_once_with("005930")
+        sleep.assert_called_once_with(1)
+
     def test_stale_snapshot_is_rejected_before_analysis(self):
         now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
         snapshot = {"captured_at": (now - timedelta(minutes=31)).isoformat()}
@@ -50,6 +71,7 @@ class CliTests(unittest.TestCase):
                     "make_me_rich.cli._collect_snapshot",
                     return_value={"positions": [], "summary": []},
                 ),
+                patch("make_me_rich.cli._add_market_context"),
                 patch(
                     "make_me_rich.cli.OpenAISettings.from_env",
                     return_value=OpenAISettings("test-key"),
