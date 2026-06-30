@@ -47,6 +47,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 limit = 20
             self._send_json(self.server.store.analysis_history(limit))
             return
+        if parsed.path == "/api/audit":
+            query = parse_qs(parsed.query)
+            try:
+                limit = int(query.get("limit", ["50"])[0])
+            except ValueError:
+                limit = 50
+            self._send_json(self.server.store.audit_history(limit))
+            return
 
         static_files = {
             "/": ("index.html", "text/html; charset=utf-8"),

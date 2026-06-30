@@ -1,0 +1,22 @@
+import unittest
+from unittest.mock import Mock
+
+from make_me_rich.dashboard import DashboardHandler
+
+
+class DashboardHandlerTests(unittest.TestCase):
+    def test_audit_route_uses_requested_limit(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.path = "/api/audit?limit=7"
+        handler.server = Mock()
+        handler.server.store.audit_history.return_value = [{"id": 1}]
+        handler._send_json = Mock()
+
+        handler.do_GET()
+
+        handler.server.store.audit_history.assert_called_once_with(7)
+        handler._send_json.assert_called_once_with([{"id": 1}])
+
+
+if __name__ == "__main__":
+    unittest.main()

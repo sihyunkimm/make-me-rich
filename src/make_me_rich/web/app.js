@@ -20,6 +20,8 @@ const elements = {
   analysisGaps: document.querySelector("#analysis-gaps"),
   analysisHistory: document.querySelector("#analysis-history"),
   analysisHistoryCount: document.querySelector("#analysis-history-count"),
+  auditHistory: document.querySelector("#audit-history"),
+  auditCount: document.querySelector("#audit-count"),
 };
 
 const number = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
@@ -201,22 +203,72 @@ function renderAnalysisHistory(history) {
   }
 }
 
+function renderAuditHistory(events) {
+  elements.auditHistory.replaceChildren();
+  elements.auditCount.textContent = `${events.length}건`;
+  if (events.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "audit-empty";
+    empty.textContent = "저장된 운용 기록이 없습니다.";
+    elements.auditHistory.append(empty);
+    return;
+  }
+
+  const labels = {
+    "account_snapshot.saved": "계좌 스냅샷",
+    "ai_analysis.saved": "AI 분석",
+  };
+  for (const event of events) {
+    const item = document.createElement("li");
+    const payload = event.payload || {};
+    const detail = event.event_type === "ai_analysis.saved"
+      ? `${String(payload.decision || "-").toUpperCase()} · 신뢰도 ${number.format(Number(payload.confidence || 0) * 100)}%`
+      : `${payload.position_count || 0}종목 · ${payload.environment === "paper" ? "모의" : "실전"}`;
+    const values = [
+      new Date(event.created_at).toLocaleString("ko-KR"),
+      labels[event.event_type] || event.event_type,
+      `#${event.entity_id}`,
+      detail,
+    ];
+    for (const value of values) {
+      const span = document.createElement("span");
+      span.textContent = value;
+      item.append(span);
+    }
+    elements.auditHistory.append(item);
+  }
+}
+
 async function loadDashboard() {
   elements.refresh.disabled = true;
   try {
-    const [latestResponse, historyResponse, analysisResponse, analysisHistoryResponse] = await Promise.all([
+    const [
+      latestResponse,
+      historyResponse,
+      analysisResponse,
+      analysisHistoryResponse,
+      auditResponse,
+    ] = await Promise.all([
       fetch("/api/snapshots/latest", { cache: "no-store" }),
       fetch("/api/snapshots?limit=20", { cache: "no-store" }),
       fetch("/api/analyses/latest", { cache: "no-store" }),
       fetch("/api/analyses?limit=20", { cache: "no-store" }),
+      fetch("/api/audit?limit=50", { cache: "no-store" }),
     ]);
-    if (!latestResponse.ok || !historyResponse.ok || !analysisResponse.ok || !analysisHistoryResponse.ok) {
+    if (
+      !latestResponse.ok
+      || !historyResponse.ok
+      || !analysisResponse.ok
+      || !analysisHistoryResponse.ok
+      || !auditResponse.ok
+    ) {
       throw new Error("API request failed");
     }
     renderSnapshot(await latestResponse.json());
     renderHistory(await historyResponse.json());
     renderAnalysis(await analysisResponse.json());
     renderAnalysisHistory(await analysisHistoryResponse.json());
+    renderAuditHistory(await auditResponse.json());
   } catch {
     elements.statusDot.className = "status-dot error";
     elements.statusLabel.textContent = "연결 오류";
