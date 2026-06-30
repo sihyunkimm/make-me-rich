@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -192,6 +192,33 @@ class SnapshotStore:
             }
             for row in rows
         ]
+
+    def health(
+        self,
+        max_snapshot_age_minutes: int = 30,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        snapshot = self.latest()
+        if not snapshot:
+            return {"status": "no_data", "snapshot_age_seconds": None}
+
+        current_time = now or datetime.now(timezone.utc)
+        captured_at = datetime.fromisoformat(snapshot["captured_at"]).astimezone(timezone.utc)
+        age = max(0, int((current_time.astimezone(timezone.utc) - captured_at).total_seconds()))
+        if current_time - captured_at > timedelta(minutes=max_snapshot_age_minutes):
+            status = "stale"
+        else:
+            analysis = self.latest_analysis()
+            status = (
+                "ready"
+                if analysis and analysis["snapshot_id"] == snapshot["id"]
+                else "awaiting_analysis"
+            )
+        return {
+            "status": status,
+            "snapshot_id": snapshot["id"],
+            "snapshot_age_seconds": age,
+        }
 
     @staticmethod
     def _row_to_analysis(row: sqlite3.Row) -> dict[str, Any]:

@@ -1,6 +1,6 @@
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from make_me_rich.storage import SnapshotStore
@@ -99,6 +99,30 @@ class SnapshotStoreTests(unittest.TestCase):
 
         self.assertEqual(1, len(events))
         self.assertEqual(2, events[0]["entity_id"])
+
+    def test_health_reports_stale_snapshot(self):
+        now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
+        self.store.save_balance(
+            {"positions": [], "summary": []},
+            "paper",
+            captured_at=now - timedelta(minutes=31),
+        )
+
+        health = self.store.health(now=now)
+
+        self.assertEqual("stale", health["status"])
+        self.assertEqual(1860, health["snapshot_age_seconds"])
+
+    def test_health_requires_analysis_for_latest_snapshot(self):
+        now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
+        snapshot_id = self.store.save_balance(
+            {"positions": [], "summary": []}, "paper", captured_at=now
+        )
+
+        self.assertEqual("awaiting_analysis", self.store.health(now=now)["status"])
+
+        self.store.save_analysis(snapshot_id, "model", "resp", {"decision": "hold"})
+        self.assertEqual("ready", self.store.health(now=now)["status"])
 
 
 if __name__ == "__main__":

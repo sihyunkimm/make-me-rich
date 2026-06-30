@@ -17,6 +17,18 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server.store.audit_history.assert_called_once_with(7)
         handler._send_json.assert_called_once_with([{"id": 1}])
 
+    def test_health_route_returns_store_status(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.path = "/api/health"
+        handler.server = Mock()
+        handler.server.store.health.return_value = {"status": "ready"}
+        handler._send_json = Mock()
+
+        handler.do_GET()
+
+        handler.server.store.health.assert_called_once_with()
+        handler._send_json.assert_called_once_with({"status": "ready"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -104,6 +104,7 @@ main { padding-bottom: 48px; }
 }
 
 .status-dot.ready { background: var(--green); }
+.status-dot.warning { background: var(--amber); }
 .status-dot.error { background: var(--red); }
 
 .metrics {

@@ -23,7 +23,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path == "/api/health":
-            self._send_json({"status": "ok"})
+            self._send_json(self.server.store.health())
             return
         if parsed.path == "/api/snapshots/latest":
             self._send_json(self.server.store.latest())
@@ -55,7 +55,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 limit = 50
             self._send_json(self.server.store.audit_history(limit))
             return
-
         static_files = {
             "/": ("index.html", "text/html; charset=utf-8"),
             "/app.js": ("app.js", "text/javascript; charset=utf-8"),

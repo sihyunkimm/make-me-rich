@@ -146,6 +146,18 @@ function renderSnapshot(snapshot) {
   renderPositions(snapshot);
 }
 
+function renderHealth(health) {
+  const states = {
+    ready: ["ready", "정상"],
+    awaiting_analysis: ["warning", "분석 대기"],
+    stale: ["warning", "데이터 오래됨"],
+    no_data: ["warning", "데이터 없음"],
+  };
+  const [className, label] = states[health?.status] || ["error", "상태 오류"];
+  elements.statusDot.className = `status-dot ${className}`;
+  elements.statusLabel.textContent = label;
+}
+
 function renderList(container, items, mapItem = (item) => item) {
   container.replaceChildren();
   for (const item of items || []) {
@@ -248,12 +260,14 @@ async function loadDashboard() {
       analysisResponse,
       analysisHistoryResponse,
       auditResponse,
+      healthResponse,
     ] = await Promise.all([
       fetch("/api/snapshots/latest", { cache: "no-store" }),
       fetch("/api/snapshots?limit=20", { cache: "no-store" }),
       fetch("/api/analyses/latest", { cache: "no-store" }),
       fetch("/api/analyses?limit=20", { cache: "no-store" }),
       fetch("/api/audit?limit=50", { cache: "no-store" }),
+      fetch("/api/health", { cache: "no-store" }),
     ]);
     if (
       !latestResponse.ok
@@ -261,6 +275,7 @@ async function loadDashboard() {
       || !analysisResponse.ok
       || !analysisHistoryResponse.ok
       || !auditResponse.ok
+      || !healthResponse.ok
     ) {
       throw new Error("API request failed");
     }
@@ -269,6 +284,7 @@ async function loadDashboard() {
     renderAnalysis(await analysisResponse.json());
     renderAnalysisHistory(await analysisHistoryResponse.json());
     renderAuditHistory(await auditResponse.json());
+    renderHealth(await healthResponse.json());
   } catch {
     elements.statusDot.className = "status-dot error";
     elements.statusLabel.textContent = "연결 오류";
