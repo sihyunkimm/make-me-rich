@@ -14,6 +14,7 @@ from make_me_rich.dashboard import serve_dashboard
 from make_me_rich.kis import KisApiError, KisClient
 from make_me_rich.openai_client import OpenAIApiError, OpenAIClient
 from make_me_rich.risk import RiskEngine, RiskPolicy, RiskPolicyError
+from make_me_rich.research import ResearchContextError, validate_research_context
 from make_me_rich.storage import SnapshotStore
 
 
@@ -195,6 +196,7 @@ def build_parser() -> argparse.ArgumentParser:
             "analyze",
             "shadow-run",
             "risk-check",
+            "context-import",
             "serve",
         ),
         nargs="?",
@@ -214,6 +216,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--force-refresh", action="store_true", help="캐시를 무시하고 토큰 재발급")
     parser.add_argument("--plan", type=Path, help="검사할 리스크 계획 JSON 파일")
+    parser.add_argument("--context-file", type=Path, help="가져올 연구 컨텍스트 JSON 파일")
     parser.add_argument(
         "--risk-policy",
         type=Path,
@@ -253,6 +256,21 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"[{violation.code}] {violation.message}", file=sys.stderr)
                 return 2
             print("리스크 검사 통과")
+            return 0
+
+        if args.command == "context-import":
+            if not args.context_file:
+                raise ResearchContextError("context-import에는 --context-file이 필요합니다.")
+            try:
+                context = json.loads(args.context_file.read_text(encoding="utf-8"))
+            except (FileNotFoundError, json.JSONDecodeError) as exc:
+                raise ResearchContextError(
+                    f"연구 컨텍스트 파일을 읽을 수 없습니다: {args.context_file}"
+                ) from exc
+            context_id = SnapshotStore(args.db).save_research_context(
+                validate_research_context(context)
+            )
+            print(f"연구 컨텍스트 저장 완료: #{context_id}")
             return 0
 
         if args.command == "analyze":
@@ -298,6 +316,12 @@ def main(argv: list[str] | None = None) -> int:
         balance = client.get_domestic_balance()
         _print_balance(balance)
         return 0
-    except (ConfigError, KisApiError, OpenAIApiError, RiskPolicyError) as exc:
+    except (
+        ConfigError,
+        KisApiError,
+        OpenAIApiError,
+        RiskPolicyError,
+        ResearchContextError,
+    ) as exc:
         print(f"오류: {exc}", file=sys.stderr)
         return 1

@@ -140,6 +140,21 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual("risk_evaluation.completed", events[0]["event_type"])
         self.assertEqual(["max_turnover"], events[0]["payload"]["violation_codes"])
 
+    def test_save_and_load_research_context(self):
+        context = {
+            "captured_at": "2026-07-01T09:00:00+09:00",
+            "items": [{"category": "fx"}, {"category": "news"}],
+        }
+
+        context_id = self.store.save_research_context(context)
+        saved = self.store.latest_research_context()
+        event = self.store.audit_history()[0]
+
+        self.assertEqual(context_id, saved["id"])
+        self.assertEqual(context, saved["content"])
+        self.assertEqual("research_context.saved", event["event_type"])
+        self.assertEqual(["fx", "news"], event["payload"]["categories"])
+
 
 if __name__ == "__main__":
     unittest.main()

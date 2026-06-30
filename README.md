@@ -117,6 +117,16 @@ python scripts/kis_check.py risk-check --plan config/risk-plan.example.json
 
 기본 정책은 `config/risk-policy.example.toml`이며 위반이 있으면 종료 코드 2와 위반 목록을 반환합니다. 계획, 정책 해시와 검사 결과는 SQLite 감사 로그에 저장됩니다. 이 명령은 증권사나 OpenAI API를 호출하지 않습니다.
 
+## 연구 컨텍스트
+
+뉴스, 환율, 컨센서스, 공시와 시장 요약은 출처 URL과 기준 시각을 포함하는 공통 JSON 형식으로 적재합니다.
+
+```powershell
+python scripts/kis_check.py context-import --context-file config/research-context.example.json
+```
+
+허용 카테고리는 `market`, `news`, `fx`, `consensus`, `filing`이며 출처나 시간대가 없는 항목은 저장하지 않습니다.
+
 ## 권장 실행 주기
 
 | 작업 | 초기 기본값 |

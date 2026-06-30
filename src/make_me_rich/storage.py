@@ -64,6 +64,16 @@ class SnapshotStore:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS research_contexts (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    captured_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    content_json TEXT NOT NULL
+                )
+                """
+            )
 
     def save_balance(
         self,
@@ -258,6 +268,48 @@ class SnapshotStore:
             "passed": bool(row["passed"]),
             "plan": json.loads(row["plan_json"]),
             "violations": json.loads(row["violations_json"]),
+        }
+
+    def save_research_context(self, context: dict[str, Any]) -> int:
+        self.initialize()
+        timestamp = datetime.now(timezone.utc)
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO research_contexts (captured_at, created_at, content_json)
+                VALUES (?, ?, ?)
+                """,
+                (
+                    context["captured_at"],
+                    timestamp.isoformat(),
+                    json.dumps(context, ensure_ascii=False),
+                ),
+            )
+            context_id = int(cursor.lastrowid)
+            categories = sorted({item["category"] for item in context["items"]})
+            self._insert_audit_event(
+                connection,
+                "research_context.saved",
+                "research_context",
+                context_id,
+                {"item_count": len(context["items"]), "categories": categories},
+                timestamp,
+            )
+            return context_id
+
+    def latest_research_context(self) -> dict[str, Any] | None:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM research_contexts ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "id": row["id"],
+            "captured_at": row["captured_at"],
+            "created_at": row["created_at"],
+            "content": json.loads(row["content_json"]),
         }
 
     def health(
