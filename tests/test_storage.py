@@ -71,6 +71,35 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual(second_id, history[0]["id"])
         self.assertNotEqual(first_id, history[0]["id"])
 
+    def test_snapshot_and_analysis_create_audit_events(self):
+        snapshot_id = self.store.save_balance(
+            {"positions": [{"hldg_qty": "2"}], "summary": []}, "paper"
+        )
+        analysis_id = self.store.save_analysis(
+            snapshot_id,
+            "model-a",
+            "resp-a",
+            {"decision": "hold", "confidence": 0.8},
+        )
+
+        events = self.store.audit_history()
+
+        self.assertEqual(["ai_analysis.saved", "account_snapshot.saved"], [
+            event["event_type"] for event in events
+        ])
+        self.assertEqual(analysis_id, events[0]["entity_id"])
+        self.assertEqual(snapshot_id, events[0]["payload"]["snapshot_id"])
+        self.assertEqual(1, events[1]["payload"]["position_count"])
+
+    def test_audit_history_applies_limit(self):
+        self.store.save_balance({"positions": [], "summary": []}, "paper")
+        self.store.save_balance({"positions": [], "summary": []}, "paper")
+
+        events = self.store.audit_history(limit=1)
+
+        self.assertEqual(1, len(events))
+        self.assertEqual(2, events[0]["entity_id"])
+
 
 if __name__ == "__main__":
     unittest.main()

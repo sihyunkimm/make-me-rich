@@ -40,6 +40,18 @@ class SnapshotStore:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS audit_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL,
+                    event_type TEXT NOT NULL,
+                    entity_type TEXT NOT NULL,
+                    entity_id INTEGER NOT NULL,
+                    payload_json TEXT NOT NULL
+                )
+                """
+            )
 
     def save_balance(
         self,
@@ -70,7 +82,23 @@ class SnapshotStore:
                     json.dumps(balance.get("positions") or [], ensure_ascii=False),
                 ),
             )
-            return int(cursor.lastrowid)
+            snapshot_id = int(cursor.lastrowid)
+            self._insert_audit_event(
+                connection,
+                "account_snapshot.saved",
+                "account_snapshot",
+                snapshot_id,
+                {
+                    "environment": environment,
+                    "position_count": sum(
+                        1
+                        for item in balance.get("positions") or []
+                        if float(item.get("hldg_qty") or 0) != 0
+                    ),
+                },
+                timestamp,
+            )
+            return snapshot_id
 
     def latest(self) -> dict[str, Any] | None:
         self.initialize()
@@ -97,6 +125,7 @@ class SnapshotStore:
         result: dict[str, Any],
     ) -> int:
         self.initialize()
+        timestamp = datetime.now(timezone.utc)
         with self._connect() as connection:
             cursor = connection.execute(
                 """
@@ -106,13 +135,27 @@ class SnapshotStore:
                 """,
                 (
                     snapshot_id,
-                    datetime.now(timezone.utc).isoformat(),
+                    timestamp.isoformat(),
                     model,
                     response_id,
                     json.dumps(result, ensure_ascii=False),
                 ),
             )
-            return int(cursor.lastrowid)
+            analysis_id = int(cursor.lastrowid)
+            self._insert_audit_event(
+                connection,
+                "ai_analysis.saved",
+                "ai_analysis",
+                analysis_id,
+                {
+                    "snapshot_id": snapshot_id,
+                    "model": model,
+                    "decision": result.get("decision"),
+                    "confidence": result.get("confidence"),
+                },
+                timestamp,
+            )
+            return analysis_id
 
     def latest_analysis(self) -> dict[str, Any] | None:
         self.initialize()
@@ -131,6 +174,25 @@ class SnapshotStore:
             ).fetchall()
         return [self._row_to_analysis(row) for row in rows]
 
+    def audit_history(self, limit: int = 50) -> list[dict[str, Any]]:
+        self.initialize()
+        safe_limit = max(1, min(limit, 200))
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM audit_events ORDER BY id DESC LIMIT ?", (safe_limit,)
+            ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "created_at": row["created_at"],
+                "event_type": row["event_type"],
+                "entity_type": row["entity_type"],
+                "entity_id": row["entity_id"],
+                "payload": json.loads(row["payload_json"]),
+            }
+            for row in rows
+        ]
+
     @staticmethod
     def _row_to_analysis(row: sqlite3.Row) -> dict[str, Any]:
         return {
@@ -141,6 +203,30 @@ class SnapshotStore:
             "response_id": row["response_id"],
             "result": json.loads(row["result_json"]),
         }
+
+    @staticmethod
+    def _insert_audit_event(
+        connection: sqlite3.Connection,
+        event_type: str,
+        entity_type: str,
+        entity_id: int,
+        payload: dict[str, Any],
+        created_at: datetime,
+    ) -> None:
+        connection.execute(
+            """
+            INSERT INTO audit_events (
+                created_at, event_type, entity_type, entity_id, payload_json
+            ) VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                created_at.astimezone(timezone.utc).isoformat(),
+                event_type,
+                entity_type,
+                entity_id,
+                json.dumps(payload, ensure_ascii=False),
+            ),
+        )
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
