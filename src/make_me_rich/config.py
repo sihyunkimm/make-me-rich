@@ -45,6 +45,10 @@ class KisSettings:
     def balance_tr_id(self) -> str:
         return "VTTC8434R" if self.environment == "paper" else "TTTC8434R"
 
+    @property
+    def overseas_balance_tr_id(self) -> str:
+        return "VTTS3012R" if self.environment == "paper" else "TTTS3012R"
+
     @classmethod
     def from_env(cls, dotenv_path: Path | None = None) -> "KisSettings":
         load_dotenv(dotenv_path or Path(".env"))

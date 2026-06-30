@@ -14,7 +14,10 @@ const elements = {
 };
 
 const number = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
-const money = (value) => `${number.format(Number(value || 0))}원`;
+const money = (value, currency = "KRW") => {
+  const amount = number.format(Number(value || 0));
+  return currency === "KRW" ? `${amount}원` : `${currency} ${amount}`;
+};
 const quantity = (value) => `${number.format(Number(value || 0))}주`;
 
 function setProfitStyle(element, value) {
@@ -48,11 +51,12 @@ function renderPositions(snapshot) {
     instrument.append(name, code);
     instrumentCell.append(instrument);
     row.append(instrumentCell);
+    createCell(row, item.market || "KRX");
     createCell(row, quantity(item.hldg_qty));
-    createCell(row, money(item.pchs_avg_pric));
-    createCell(row, money(item.prpr));
-    createCell(row, money(item.evlu_amt));
-    const profitCell = createCell(row, money(item.evlu_pfls_amt));
+    createCell(row, money(item.pchs_avg_pric, item.currency));
+    createCell(row, money(item.prpr, item.currency));
+    createCell(row, money(item.evlu_amt, item.currency));
+    const profitCell = createCell(row, money(item.evlu_pfls_amt, item.currency));
     setProfitStyle(profitCell, item.evlu_pfls_amt);
     const rateCell = createCell(row, `${number.format(Number(item.evlu_pfls_rt || 0))}%`);
     setProfitStyle(rateCell, item.evlu_pfls_rt);
@@ -61,8 +65,8 @@ function renderPositions(snapshot) {
 
   if (snapshot && positions.length === 0) {
     const row = document.createElement("tr");
-    const cell = createCell(row, "현재 보유 중인 국내 주식이 없습니다.");
-    cell.colSpan = 7;
+    const cell = createCell(row, "현재 보유 종목이 없습니다.");
+    cell.colSpan = 8;
     cell.className = "muted";
     elements.positions.append(row);
   }

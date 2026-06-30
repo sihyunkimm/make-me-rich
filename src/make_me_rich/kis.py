@@ -107,6 +107,56 @@ class KisClient:
 
         return {"positions": positions, "summary": summary}
 
+    def get_overseas_balance(self, exchange: str, currency: str) -> dict[str, Any]:
+        token = self.get_access_token()
+        positions: list[dict[str, Any]] = []
+        summary: list[dict[str, Any]] = []
+        fk200 = ""
+        nk200 = ""
+        tr_cont = ""
+
+        for _ in range(10):
+            response = self._request_json(
+                "GET",
+                "/uapi/overseas-stock/v1/trading/inquire-balance",
+                headers={
+                    "authorization": f"Bearer {token}",
+                    "appkey": self.settings.app_key,
+                    "appsecret": self.settings.app_secret,
+                    "tr_id": self.settings.overseas_balance_tr_id,
+                    "custtype": "P",
+                    "tr_cont": tr_cont,
+                },
+                query={
+                    "CANO": self.settings.account_number,
+                    "ACNT_PRDT_CD": self.settings.account_product_code,
+                    "OVRS_EXCG_CD": exchange.upper(),
+                    "TR_CRCY_CD": currency.upper(),
+                    "CTX_AREA_FK200": fk200,
+                    "CTX_AREA_NK200": nk200,
+                },
+            )
+            self._ensure_success(response.body)
+            positions.extend(self._as_list(response.body.get("output1")))
+            current_summary = self._as_list(response.body.get("output2"))
+            summary = current_summary or summary
+
+            continuation = response.headers.get("tr_cont", "").upper()
+            if continuation not in {"M", "F"}:
+                break
+            fk200 = str(response.body.get("ctx_area_fk200", ""))
+            nk200 = str(response.body.get("ctx_area_nk200", ""))
+            tr_cont = "N"
+        else:
+            raise KisApiError("KIS 해외 잔고 연속조회가 10회를 초과했습니다.")
+
+        return {
+            "exchange": exchange.upper(),
+            "currency": currency.upper(),
+            "positions": positions,
+            "summary": summary,
+        }
+
     def _read_cached_token(self) -> str | None:
         try:
             cached = json.loads(self.token_cache_path.read_text(encoding="utf-8"))
@@ -136,6 +186,12 @@ class KisClient:
             code = body.get("msg_cd", "UNKNOWN")
             message = body.get("msg1", "KIS API 요청이 실패했습니다.")
             raise KisApiError(f"KIS API 오류 [{code}]: {message}")
+
+    @staticmethod
+    def _as_list(value: Any) -> list[dict[str, Any]]:
+        if not value:
+            return []
+        return value if isinstance(value, list) else [value]
 
     def _request_json(
         self,

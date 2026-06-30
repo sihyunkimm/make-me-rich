@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from make_me_rich.config import KisSettings
+from make_me_rich.cli import _normalize_overseas_positions
 from make_me_rich.kis import KisApiError, KisClient, KisResponse
 
 
@@ -43,6 +44,51 @@ class KisClientTests(unittest.TestCase):
     def test_api_error_is_raised(self):
         with self.assertRaisesRegex(KisApiError, "EGW00123"):
             self.client._ensure_success({"rt_cd": "1", "msg_cd": "EGW00123", "msg1": "실패"})
+
+    def test_overseas_balance_uses_exchange_currency_and_paper_tr_id(self):
+        self.client.get_access_token = Mock(return_value="token")
+        self.client._request_json = Mock(
+            return_value=KisResponse(
+                {
+                    "rt_cd": "0",
+                    "output1": {"ovrs_pdno": "AAPL", "ovrs_cblc_qty": "2"},
+                    "output2": [],
+                },
+                {"tr_cont": ""},
+            )
+        )
+
+        result = self.client.get_overseas_balance("nasd", "usd")
+
+        request = self.client._request_json.call_args.kwargs
+        self.assertEqual("VTTS3012R", request["headers"]["tr_id"])
+        self.assertEqual("NASD", request["query"]["OVRS_EXCG_CD"])
+        self.assertEqual("USD", request["query"]["TR_CRCY_CD"])
+        self.assertEqual("AAPL", result["positions"][0]["ovrs_pdno"])
+
+    def test_overseas_positions_are_normalized_for_dashboard(self):
+        positions = _normalize_overseas_positions(
+            {
+                "exchange": "NASD",
+                "currency": "USD",
+                "positions": [
+                    {
+                        "ovrs_pdno": "AAPL",
+                        "ovrs_cblc_qty": "2",
+                        "pchs_avg_pric": "150.00",
+                        "now_pric2": "160.00",
+                        "ovrs_stck_evlu_amt": "320.00",
+                        "frcr_evlu_pfls_amt": "20.00",
+                        "evlu_pfls_rt": "6.67",
+                    }
+                ],
+            }
+        )
+
+        self.assertEqual("AAPL", positions[0]["pdno"])
+        self.assertEqual("NASD", positions[0]["market"])
+        self.assertEqual("USD", positions[0]["currency"])
+        self.assertEqual("overseas", positions[0]["scope"])
 
 
 if __name__ == "__main__":

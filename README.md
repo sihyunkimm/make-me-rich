@@ -24,6 +24,7 @@ AI는 시장 데이터, 뉴스, 공시, 환율, 컨센서스와 계좌 상태를
 
 - KIS OAuth 토큰 발급과 로컬 캐시
 - 국내 주식 잔고 읽기
+- 거래소별 해외 주식 잔고 읽기
 - 계좌 스냅샷 SQLite 저장
 - 보유 종목과 수집 이력을 보는 로컬 관리 페이지
 - 모의투자와 실전투자 조회 환경 분리
@@ -40,13 +41,16 @@ Copy-Item .env.example .env
 # .env에 KIS 모의투자 앱 키, 앱 시크릿, 계좌번호 앞 8자리를 입력
 python scripts/kis_check.py token
 python scripts/kis_check.py balance
+python scripts/kis_check.py overseas-balance --exchange NASD --currency USD
 ```
 
 기본값은 모의투자(`KIS_ENV=paper`)입니다. 실전 계좌의 읽기 전용 연결을 확인할 때만 `KIS_ENV=live`와 실전용 키를 사용하세요. 토큰은 재발급 제한을 피하기 위해 `.cache/kis_token_*.json`에 저장되며 Git에서 제외됩니다.
 
+해외 잔고는 KIS 거래소 코드와 거래 통화를 지정합니다. 미국 모의투자는 `NASD`, `NYSE`, `AMEX`를 각각 조회해야 합니다.
+
 ## 계좌 스냅샷과 관리 페이지
 
-현재 잔고를 로컬 SQLite에 저장하고 관리 페이지를 실행합니다.
+국내 및 KIS 지원 해외 시장의 현재 잔고를 하나의 로컬 SQLite 스냅샷에 저장하고 관리 페이지를 실행합니다. 해외 종목은 시장과 거래 통화가 함께 표시됩니다. 환율을 적용하지 않은 단계이므로 상단 평가금액과 평가손익은 국내 잔고만 나타냅니다.
 
 ```powershell
 python scripts/kis_check.py snapshot
