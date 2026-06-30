@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sys
 import time
@@ -236,7 +237,17 @@ def main(argv: list[str] | None = None) -> int:
                 plan = json.loads(args.plan.read_text(encoding="utf-8"))
             except (FileNotFoundError, json.JSONDecodeError) as exc:
                 raise RiskPolicyError(f"리스크 계획 파일을 읽을 수 없습니다: {args.plan}") from exc
-            violations = RiskEngine(RiskPolicy.from_toml(args.risk_policy)).evaluate(plan)
+            policy = RiskPolicy.from_toml(args.risk_policy)
+            violations = RiskEngine(policy).evaluate(plan)
+            serialized_violations = [
+                {"code": violation.code, "message": violation.message}
+                for violation in violations
+            ]
+            policy_hash = hashlib.sha256(args.risk_policy.read_bytes()).hexdigest()
+            evaluation_id = SnapshotStore(args.db).save_risk_evaluation(
+                policy_hash, plan, serialized_violations
+            )
+            print(f"리스크 검사 저장 완료: #{evaluation_id}")
             if violations:
                 for violation in violations:
                     print(f"[{violation.code}] {violation.message}", file=sys.stderr)

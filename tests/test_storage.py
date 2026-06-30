@@ -124,6 +124,22 @@ class SnapshotStoreTests(unittest.TestCase):
         self.store.save_analysis(snapshot_id, "model", "resp", {"decision": "hold"})
         self.assertEqual("ready", self.store.health(now=now)["status"])
 
+    def test_save_and_load_risk_evaluation(self):
+        evaluation_id = self.store.save_risk_evaluation(
+            "policy-hash",
+            {"cash_weight": 0.9},
+            [{"code": "max_turnover", "message": "회전율 초과"}],
+        )
+
+        evaluation = self.store.latest_risk_evaluation()
+        events = self.store.audit_history()
+
+        self.assertEqual(evaluation_id, evaluation["id"])
+        self.assertFalse(evaluation["passed"])
+        self.assertEqual("max_turnover", evaluation["violations"][0]["code"])
+        self.assertEqual("risk_evaluation.completed", events[0]["event_type"])
+        self.assertEqual(["max_turnover"], events[0]["payload"]["violation_codes"])
+
 
 if __name__ == "__main__":
     unittest.main()

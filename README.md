@@ -115,7 +115,7 @@ AI와 분리된 결정론적 리스크 엔진은 목표 비중, 현금, 국가·
 python scripts/kis_check.py risk-check --plan config/risk-plan.example.json
 ```
 
-기본 정책은 `config/risk-policy.example.toml`이며 위반이 있으면 종료 코드 2와 위반 목록을 반환합니다. 이 명령은 증권사나 OpenAI API를 호출하지 않습니다.
+기본 정책은 `config/risk-policy.example.toml`이며 위반이 있으면 종료 코드 2와 위반 목록을 반환합니다. 계획, 정책 해시와 검사 결과는 SQLite 감사 로그에 저장됩니다. 이 명령은 증권사나 OpenAI API를 호출하지 않습니다.
 
 ## 권장 실행 주기
 

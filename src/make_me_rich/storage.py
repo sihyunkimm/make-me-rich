@@ -52,6 +52,18 @@ class SnapshotStore:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS risk_evaluations (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    created_at TEXT NOT NULL,
+                    policy_hash TEXT NOT NULL,
+                    passed INTEGER NOT NULL,
+                    plan_json TEXT NOT NULL,
+                    violations_json TEXT NOT NULL
+                )
+                """
+            )
 
     def save_balance(
         self,
@@ -192,6 +204,61 @@ class SnapshotStore:
             }
             for row in rows
         ]
+
+    def save_risk_evaluation(
+        self,
+        policy_hash: str,
+        plan: dict[str, Any],
+        violations: list[dict[str, str]],
+    ) -> int:
+        self.initialize()
+        timestamp = datetime.now(timezone.utc)
+        passed = not violations
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO risk_evaluations (
+                    created_at, policy_hash, passed, plan_json, violations_json
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    timestamp.isoformat(),
+                    policy_hash,
+                    int(passed),
+                    json.dumps(plan, ensure_ascii=False),
+                    json.dumps(violations, ensure_ascii=False),
+                ),
+            )
+            evaluation_id = int(cursor.lastrowid)
+            self._insert_audit_event(
+                connection,
+                "risk_evaluation.completed",
+                "risk_evaluation",
+                evaluation_id,
+                {
+                    "passed": passed,
+                    "violation_codes": [item["code"] for item in violations],
+                },
+                timestamp,
+            )
+            return evaluation_id
+
+    def latest_risk_evaluation(self) -> dict[str, Any] | None:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM risk_evaluations ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "id": row["id"],
+            "created_at": row["created_at"],
+            "policy_hash": row["policy_hash"],
+            "passed": bool(row["passed"]),
+            "plan": json.loads(row["plan_json"]),
+            "violations": json.loads(row["violations_json"]),
+        }
 
     def health(
         self,
