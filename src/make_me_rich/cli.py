@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -11,6 +12,7 @@ from make_me_rich.config import ConfigError, KisSettings, OpenAISettings
 from make_me_rich.dashboard import serve_dashboard
 from make_me_rich.kis import KisApiError, KisClient
 from make_me_rich.openai_client import OpenAIApiError, OpenAIClient
+from make_me_rich.risk import RiskEngine, RiskPolicy, RiskPolicyError
 from make_me_rich.storage import SnapshotStore
 
 
@@ -191,6 +193,7 @@ def build_parser() -> argparse.ArgumentParser:
             "snapshot",
             "analyze",
             "shadow-run",
+            "risk-check",
             "serve",
         ),
         nargs="?",
@@ -209,6 +212,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="AI 분석에 허용할 계좌 스냅샷 최대 나이(분)",
     )
     parser.add_argument("--force-refresh", action="store_true", help="캐시를 무시하고 토큰 재발급")
+    parser.add_argument("--plan", type=Path, help="검사할 리스크 계획 JSON 파일")
+    parser.add_argument(
+        "--risk-policy",
+        type=Path,
+        default=Path("config/risk-policy.example.toml"),
+        help="리스크 정책 TOML 파일",
+    )
     return parser
 
 
@@ -217,6 +227,21 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "serve":
             serve_dashboard(args.db, args.host, args.port)
+            return 0
+
+        if args.command == "risk-check":
+            if not args.plan:
+                raise RiskPolicyError("risk-check에는 --plan 파일이 필요합니다.")
+            try:
+                plan = json.loads(args.plan.read_text(encoding="utf-8"))
+            except (FileNotFoundError, json.JSONDecodeError) as exc:
+                raise RiskPolicyError(f"리스크 계획 파일을 읽을 수 없습니다: {args.plan}") from exc
+            violations = RiskEngine(RiskPolicy.from_toml(args.risk_policy)).evaluate(plan)
+            if violations:
+                for violation in violations:
+                    print(f"[{violation.code}] {violation.message}", file=sys.stderr)
+                return 2
+            print("리스크 검사 통과")
             return 0
 
         if args.command == "analyze":
@@ -262,6 +287,6 @@ def main(argv: list[str] | None = None) -> int:
         balance = client.get_domestic_balance()
         _print_balance(balance)
         return 0
-    except (ConfigError, KisApiError, OpenAIApiError) as exc:
+    except (ConfigError, KisApiError, OpenAIApiError, RiskPolicyError) as exc:
         print(f"오류: {exc}", file=sys.stderr)
         return 1

@@ -89,7 +89,7 @@ SUBMITTED -> PARTIALLY_FILLED -> FILLED
 - 데이터가 오래되었거나 출처가 없는 결정: 주문 금지
 - 시장가 주문: 기본 금지
 
-정책 예시는 `config/risk-policy.example.yaml`에 둡니다.
+정책 예시는 Python 표준 라이브러리로 읽을 수 있는 `config/risk-policy.example.toml`에 둡니다.
 
 ## 운용 모드
 

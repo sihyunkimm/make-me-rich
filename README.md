@@ -107,6 +107,16 @@ AI 분석 및 투자 가설 생성
 체결 대조 및 감사 로그
 ```
 
+## 리스크 정책 검사
+
+AI와 분리된 결정론적 리스크 엔진은 목표 비중, 현금, 국가·통화 집중도, 회전율, 손실, 시세 신선도와 주문 유형을 검사합니다.
+
+```powershell
+python scripts/kis_check.py risk-check --plan config/risk-plan.example.json
+```
+
+기본 정책은 `config/risk-policy.example.toml`이며 위반이 있으면 종료 코드 2와 위반 목록을 반환합니다. 이 명령은 증권사나 OpenAI API를 호출하지 않습니다.
+
 ## 권장 실행 주기
 
 | 작업 | 초기 기본값 |
