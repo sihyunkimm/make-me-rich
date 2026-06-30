@@ -6,11 +6,18 @@ const elements = {
   totalValue: document.querySelector("#total-value"),
   profitLoss: document.querySelector("#profit-loss"),
   positionCount: document.querySelector("#position-count"),
+  overseasProfitLoss: document.querySelector("#overseas-profit-loss"),
   positions: document.querySelector("#positions"),
   emptyState: document.querySelector("#empty-state"),
   history: document.querySelector("#history"),
   historyCount: document.querySelector("#history-count"),
   refresh: document.querySelector("#refresh"),
+  analysisMeta: document.querySelector("#analysis-meta"),
+  analysisDecision: document.querySelector("#analysis-decision"),
+  analysisSummary: document.querySelector("#analysis-summary"),
+  analysisObservations: document.querySelector("#analysis-observations"),
+  analysisRisks: document.querySelector("#analysis-risks"),
+  analysisGaps: document.querySelector("#analysis-gaps"),
 };
 
 const number = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
@@ -101,6 +108,7 @@ function renderSnapshot(snapshot) {
     elements.totalValue.textContent = "-";
     elements.profitLoss.textContent = "-";
     elements.positionCount.textContent = "-";
+    elements.overseasProfitLoss.textContent = "-";
     renderPositions(null);
     return;
   }
@@ -113,19 +121,60 @@ function renderSnapshot(snapshot) {
   elements.profitLoss.textContent = money(snapshot.evaluation_profit_loss);
   setProfitStyle(elements.profitLoss, snapshot.evaluation_profit_loss);
   elements.positionCount.textContent = `${snapshot.position_count}개`;
+  const overseasProfit = new Map();
+  for (const position of snapshot.positions.filter((item) => item.scope === "overseas")) {
+    const currency = position.currency || "USD";
+    overseasProfit.set(
+      currency,
+      (overseasProfit.get(currency) || 0) + Number(position.evlu_pfls_amt || 0),
+    );
+  }
+  elements.overseasProfitLoss.textContent = overseasProfit.size
+    ? Array.from(overseasProfit, ([currency, amount]) => money(amount, currency)).join(" · ")
+    : "보유 없음";
+  elements.overseasProfitLoss.classList.remove("positive", "negative");
+  const overseasAmounts = Array.from(overseasProfit.values());
+  if (overseasAmounts.length && overseasAmounts.every((amount) => amount >= 0)) {
+    elements.overseasProfitLoss.classList.add("positive");
+  } else if (overseasAmounts.length && overseasAmounts.every((amount) => amount <= 0)) {
+    elements.overseasProfitLoss.classList.add("negative");
+  }
   renderPositions(snapshot);
+}
+
+function renderList(container, items, mapItem = (item) => item) {
+  container.replaceChildren();
+  for (const item of items || []) {
+    const row = document.createElement("li");
+    row.textContent = mapItem(item);
+    container.append(row);
+  }
+}
+
+function renderAnalysis(analysis) {
+  if (!analysis) return;
+  const result = analysis.result;
+  elements.analysisMeta.textContent = `${analysis.model} · ${new Date(analysis.created_at).toLocaleString("ko-KR")}`;
+  elements.analysisDecision.textContent = result.decision === "hold" ? "HOLD" : "REVIEW";
+  elements.analysisDecision.className = `decision ${result.decision}`;
+  elements.analysisSummary.textContent = result.summary;
+  renderList(elements.analysisObservations, result.observations, (item) => `${item.title}: ${item.detail}`);
+  renderList(elements.analysisRisks, result.risks);
+  renderList(elements.analysisGaps, result.data_gaps);
 }
 
 async function loadDashboard() {
   elements.refresh.disabled = true;
   try {
-    const [latestResponse, historyResponse] = await Promise.all([
+    const [latestResponse, historyResponse, analysisResponse] = await Promise.all([
       fetch("/api/snapshots/latest", { cache: "no-store" }),
       fetch("/api/snapshots?limit=20", { cache: "no-store" }),
+      fetch("/api/analyses/latest", { cache: "no-store" }),
     ]);
-    if (!latestResponse.ok || !historyResponse.ok) throw new Error("API request failed");
+    if (!latestResponse.ok || !historyResponse.ok || !analysisResponse.ok) throw new Error("API request failed");
     renderSnapshot(await latestResponse.json());
     renderHistory(await historyResponse.json());
+    renderAnalysis(await analysisResponse.json());
   } catch {
     elements.statusDot.className = "status-dot error";
     elements.statusLabel.textContent = "연결 오류";

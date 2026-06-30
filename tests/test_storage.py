@@ -41,6 +41,21 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual(second_id, history[0]["id"])
         self.assertNotIn("positions", history[0])
 
+    def test_save_and_load_latest_analysis(self):
+        snapshot_id = self.store.save_balance({"positions": [], "summary": []}, "paper")
+        analysis_id = self.store.save_analysis(
+            snapshot_id,
+            "gpt-5.4-mini",
+            "resp_test",
+            {"decision": "hold", "summary": "데이터가 부족합니다."},
+        )
+
+        analysis = self.store.latest_analysis()
+
+        self.assertEqual(analysis_id, analysis["id"])
+        self.assertEqual(snapshot_id, analysis["snapshot_id"])
+        self.assertEqual("hold", analysis["result"]["decision"])
+
 
 if __name__ == "__main__":
     unittest.main()

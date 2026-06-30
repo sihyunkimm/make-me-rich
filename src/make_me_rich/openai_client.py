@@ -1,0 +1,109 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+from make_me_rich.config import OpenAISettings
+
+
+class OpenAIApiError(RuntimeError):
+    pass
+
+
+ANALYSIS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "decision": {"type": "string", "enum": ["hold", "review"]},
+        "summary": {"type": "string"},
+        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+        "observations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "detail": {"type": "string"},
+                },
+                "required": ["title", "detail"],
+                "additionalProperties": False,
+            },
+        },
+        "risks": {"type": "array", "items": {"type": "string"}},
+        "data_gaps": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["decision", "summary", "confidence", "observations", "risks", "data_gaps"],
+    "additionalProperties": False,
+}
+
+
+class OpenAIClient:
+    def __init__(self, settings: OpenAISettings) -> None:
+        self.settings = settings
+
+    def analyze_snapshot(self, snapshot: dict[str, Any]) -> dict[str, Any]:
+        response = self._request_json(
+            {
+                "model": self.settings.model,
+                "store": False,
+                "instructions": (
+                    "당신은 읽기 전용 포트폴리오 리스크 분석가다. 제공된 계좌 스냅샷만 사용한다. "
+                    "자료에 없는 시장 상황, 뉴스, 가격 전망을 만들지 않는다. 주문이나 매수·매도 지시를 "
+                    "생성하지 않는다. 데이터가 부족하면 decision을 hold로 하고 data_gaps에 명시한다. "
+                    "결과는 한국어로 작성한다."
+                ),
+                "input": json.dumps(snapshot, ensure_ascii=False),
+                "text": {
+                    "format": {
+                        "type": "json_schema",
+                        "name": "portfolio_shadow_analysis",
+                        "strict": True,
+                        "schema": ANALYSIS_SCHEMA,
+                    }
+                },
+            }
+        )
+        text = self._extract_output_text(response)
+        try:
+            result = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise OpenAIApiError("OpenAI가 유효한 분석 JSON을 반환하지 않았습니다.") from exc
+        return {"response_id": response.get("id"), "model": self.settings.model, "result": result}
+
+    @staticmethod
+    def _extract_output_text(response: dict[str, Any]) -> str:
+        for output in response.get("output") or []:
+            if output.get("type") != "message":
+                continue
+            for content in output.get("content") or []:
+                if content.get("type") == "output_text" and content.get("text"):
+                    return str(content["text"])
+                if content.get("type") == "refusal":
+                    raise OpenAIApiError(f"OpenAI 분석 거부: {content.get('refusal', '사유 없음')}")
+        raise OpenAIApiError("OpenAI 응답에 분석 텍스트가 없습니다.")
+
+    def _request_json(self, payload: dict[str, Any]) -> dict[str, Any]:
+        request = Request(
+            "https://api.openai.com/v1/responses",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {self.settings.api_key}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=60) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except HTTPError as exc:
+            try:
+                detail = json.loads(exc.read().decode("utf-8"))
+                message = detail.get("error", {}).get("message") or "HTTP 오류"
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                message = "HTTP 오류"
+            raise OpenAIApiError(f"OpenAI API HTTP {exc.code}: {message}") from exc
+        except URLError as exc:
+            raise OpenAIApiError(f"OpenAI API에 연결할 수 없습니다: {exc.reason}") from exc
+        except json.JSONDecodeError as exc:
+            raise OpenAIApiError("OpenAI API가 유효한 JSON을 반환하지 않았습니다.") from exc

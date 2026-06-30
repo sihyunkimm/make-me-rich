@@ -80,3 +80,22 @@ class KisSettings:
             raise ConfigError("KIS_ACCOUNT_NUMBER에는 계좌번호 앞 8자리만 입력하세요.")
         if not (self.account_product_code.isdigit() and len(self.account_product_code) == 2):
             raise ConfigError("KIS_ACCOUNT_PRODUCT_CODE는 계좌번호 뒤 2자리여야 합니다.")
+
+
+@dataclass(frozen=True)
+class OpenAISettings:
+    api_key: str
+    model: str = "gpt-5.4-mini"
+
+    @classmethod
+    def from_env(cls, dotenv_path: Path | None = None) -> "OpenAISettings":
+        load_dotenv(dotenv_path or Path(".env"))
+        settings = cls(
+            api_key=os.getenv("OPENAI_API_KEY", "").strip(),
+            model=os.getenv("OPENAI_MODEL", "gpt-5.4-mini").strip(),
+        )
+        if not settings.api_key:
+            raise ConfigError("필수 환경변수가 없습니다: OPENAI_API_KEY")
+        if not settings.model:
+            raise ConfigError("OPENAI_MODEL은 비워둘 수 없습니다.")
+        return settings

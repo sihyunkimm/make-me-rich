@@ -6,9 +6,10 @@ import time
 from pathlib import Path
 from typing import Any
 
-from make_me_rich.config import ConfigError, KisSettings
+from make_me_rich.config import ConfigError, KisSettings, OpenAISettings
 from make_me_rich.dashboard import serve_dashboard
 from make_me_rich.kis import KisApiError, KisClient
+from make_me_rich.openai_client import OpenAIApiError, OpenAIClient
 from make_me_rich.storage import SnapshotStore
 
 
@@ -109,11 +110,35 @@ def _collect_snapshot(client: KisClient, environment: str) -> dict[str, Any]:
     return {"positions": positions, "summary": domestic["summary"]}
 
 
+def _save_analysis(
+    store: SnapshotStore,
+    snapshot: dict[str, Any],
+    env_file: Path,
+) -> tuple[int, dict[str, Any]]:
+    openai_settings = OpenAISettings.from_env(env_file)
+    analysis = OpenAIClient(openai_settings).analyze_snapshot(snapshot)
+    analysis_id = store.save_analysis(
+        snapshot["id"],
+        analysis["model"],
+        analysis["response_id"],
+        analysis["result"],
+    )
+    return analysis_id, analysis
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="KIS 읽기 전용 계좌 관리 도구")
     parser.add_argument(
         "command",
-        choices=("token", "balance", "overseas-balance", "snapshot", "serve"),
+        choices=(
+            "token",
+            "balance",
+            "overseas-balance",
+            "snapshot",
+            "analyze",
+            "shadow-run",
+            "serve",
+        ),
         nargs="?",
         default="balance",
     )
@@ -134,6 +159,16 @@ def main(argv: list[str] | None = None) -> int:
             serve_dashboard(args.db, args.host, args.port)
             return 0
 
+        if args.command == "analyze":
+            store = SnapshotStore(args.db)
+            snapshot = store.latest()
+            if not snapshot:
+                raise OpenAIApiError("분석할 계좌 스냅샷이 없습니다.")
+            analysis_id, analysis = _save_analysis(store, snapshot, args.env_file)
+            print(f"섀도 분석 저장 완료: #{analysis_id}")
+            print(analysis["result"]["summary"])
+            return 0
+
         settings = KisSettings.from_env(args.env_file)
         client = KisClient(settings)
         if args.command == "token":
@@ -147,15 +182,23 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
 
-        if args.command == "snapshot":
+        if args.command in {"snapshot", "shadow-run"}:
             balance = _collect_snapshot(client, settings.environment)
-            snapshot_id = SnapshotStore(args.db).save_balance(balance, settings.environment)
+            store = SnapshotStore(args.db)
+            snapshot_id = store.save_balance(balance, settings.environment)
             print(f"스냅샷 저장 완료: #{snapshot_id}")
+            if args.command == "shadow-run":
+                snapshot = store.latest()
+                if not snapshot or snapshot["id"] != snapshot_id:
+                    raise OpenAIApiError("방금 저장한 계좌 스냅샷을 읽을 수 없습니다.")
+                analysis_id, analysis = _save_analysis(store, snapshot, args.env_file)
+                print(f"섀도 분석 저장 완료: #{analysis_id}")
+                print(analysis["result"]["summary"])
             return 0
 
         balance = client.get_domestic_balance()
         _print_balance(balance)
         return 0
-    except (ConfigError, KisApiError) as exc:
+    except (ConfigError, KisApiError, OpenAIApiError) as exc:
         print(f"오류: {exc}", file=sys.stderr)
         return 1

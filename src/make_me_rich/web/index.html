@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Make Me Rich</title>
-  <link rel="stylesheet" href="/styles.css?v=1">
+  <link rel="stylesheet" href="/styles.css?v=2">
 </head>
 <body>
   <header class="topbar">
@@ -37,6 +37,40 @@
       <div class="metric">
         <span>보유 종목</span>
         <strong id="position-count">-</strong>
+      </div>
+      <div class="metric">
+        <span>해외 평가손익</span>
+        <strong id="overseas-profit-loss">-</strong>
+      </div>
+    </section>
+
+    <section class="workspace analysis-section">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">SHADOW ANALYSIS</p>
+          <h2>최근 AI 분석</h2>
+        </div>
+        <span id="analysis-meta" class="muted"></span>
+      </div>
+      <div id="analysis" class="analysis">
+        <div>
+          <span id="analysis-decision" class="decision">분석 없음</span>
+          <p id="analysis-summary">저장된 섀도 분석이 없습니다.</p>
+        </div>
+        <div class="analysis-columns">
+          <section>
+            <h3>관찰</h3>
+            <ul id="analysis-observations"></ul>
+          </section>
+          <section>
+            <h3>위험</h3>
+            <ul id="analysis-risks"></ul>
+          </section>
+          <section>
+            <h3>데이터 부족</h3>
+            <ul id="analysis-gaps"></ul>
+          </section>
+        </div>
       </div>
     </section>
 
@@ -82,6 +116,6 @@
     </section>
   </main>
 
-  <script src="/app.js?v=1"></script>
+  <script src="/app.js?v=2"></script>
 </body>
 </html>

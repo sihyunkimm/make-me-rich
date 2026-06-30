@@ -27,6 +27,19 @@ class SnapshotStore:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ai_analyses (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    snapshot_id INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    response_id TEXT,
+                    result_json TEXT NOT NULL,
+                    FOREIGN KEY (snapshot_id) REFERENCES account_snapshots(id)
+                )
+                """
+            )
 
     def save_balance(
         self,
@@ -75,6 +88,48 @@ class SnapshotStore:
                 "SELECT * FROM account_snapshots ORDER BY id DESC LIMIT ?", (safe_limit,)
             ).fetchall()
         return [self._row_to_snapshot(row, include_positions=False) for row in rows]
+
+    def save_analysis(
+        self,
+        snapshot_id: int,
+        model: str,
+        response_id: str | None,
+        result: dict[str, Any],
+    ) -> int:
+        self.initialize()
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO ai_analyses (
+                    snapshot_id, created_at, model, response_id, result_json
+                ) VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    snapshot_id,
+                    datetime.now(timezone.utc).isoformat(),
+                    model,
+                    response_id,
+                    json.dumps(result, ensure_ascii=False),
+                ),
+            )
+            return int(cursor.lastrowid)
+
+    def latest_analysis(self) -> dict[str, Any] | None:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM ai_analyses ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "id": row["id"],
+            "snapshot_id": row["snapshot_id"],
+            "created_at": row["created_at"],
+            "model": row["model"],
+            "response_id": row["response_id"],
+            "result": json.loads(row["result_json"]),
+        }
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
