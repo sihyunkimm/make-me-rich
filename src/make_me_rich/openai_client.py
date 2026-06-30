@@ -69,7 +69,39 @@ class OpenAIClient:
             result = json.loads(text)
         except json.JSONDecodeError as exc:
             raise OpenAIApiError("OpenAI가 유효한 분석 JSON을 반환하지 않았습니다.") from exc
+        self._validate_analysis_result(result)
         return {"response_id": response.get("id"), "model": self.settings.model, "result": result}
+
+    @staticmethod
+    def _validate_analysis_result(result: Any) -> None:
+        if not isinstance(result, dict):
+            raise OpenAIApiError("OpenAI 분석 결과가 객체가 아닙니다.")
+        if result.get("decision") not in {"hold", "review"}:
+            raise OpenAIApiError("OpenAI 분석 decision 값이 올바르지 않습니다.")
+        if not isinstance(result.get("summary"), str):
+            raise OpenAIApiError("OpenAI 분석 summary 값이 문자열이 아닙니다.")
+
+        confidence = result.get("confidence")
+        if (
+            isinstance(confidence, bool)
+            or not isinstance(confidence, (int, float))
+            or not 0 <= confidence <= 1
+        ):
+            raise OpenAIApiError("OpenAI 분석 confidence 값은 0과 1 사이여야 합니다.")
+
+        observations = result.get("observations")
+        if not isinstance(observations, list) or any(
+            not isinstance(item, dict)
+            or not isinstance(item.get("title"), str)
+            or not isinstance(item.get("detail"), str)
+            for item in observations
+        ):
+            raise OpenAIApiError("OpenAI 분석 observations 형식이 올바르지 않습니다.")
+
+        for field in ("risks", "data_gaps"):
+            values = result.get(field)
+            if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
+                raise OpenAIApiError(f"OpenAI 분석 {field} 형식이 올바르지 않습니다.")
 
     @staticmethod
     def _extract_output_text(response: dict[str, Any]) -> str:
