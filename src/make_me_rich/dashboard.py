@@ -25,6 +25,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/health":
             self._send_json(self.server.store.health())
             return
+        if parsed.path == "/api/risk/latest":
+            self._send_json(self.server.store.latest_risk_evaluation())
+            return
         if parsed.path == "/api/snapshots/latest":
             self._send_json(self.server.store.latest())
             return

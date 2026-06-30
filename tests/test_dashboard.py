@@ -29,6 +29,18 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server.store.health.assert_called_once_with()
         handler._send_json.assert_called_once_with({"status": "ready"})
 
+    def test_latest_risk_route_returns_store_result(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.path = "/api/risk/latest"
+        handler.server = Mock()
+        handler.server.store.latest_risk_evaluation.return_value = {"passed": True}
+        handler._send_json = Mock()
+
+        handler.do_GET()
+
+        handler.server.store.latest_risk_evaluation.assert_called_once_with()
+        handler._send_json.assert_called_once_with({"passed": True})
+
 
 if __name__ == "__main__":
     unittest.main()

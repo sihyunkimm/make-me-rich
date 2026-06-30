@@ -22,6 +22,9 @@ const elements = {
   analysisHistoryCount: document.querySelector("#analysis-history-count"),
   auditHistory: document.querySelector("#audit-history"),
   auditCount: document.querySelector("#audit-count"),
+  riskMeta: document.querySelector("#risk-meta"),
+  riskStatus: document.querySelector("#risk-status"),
+  riskViolations: document.querySelector("#risk-violations"),
 };
 
 const number = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
@@ -215,6 +218,26 @@ function renderAnalysisHistory(history) {
   }
 }
 
+function renderRiskEvaluation(evaluation) {
+  elements.riskViolations.replaceChildren();
+  if (!evaluation) return;
+  elements.riskMeta.textContent = `${new Date(evaluation.created_at).toLocaleString("ko-KR")} · ${evaluation.policy_hash.slice(0, 8)}`;
+  elements.riskStatus.textContent = evaluation.passed ? "PASS" : "BLOCKED";
+  elements.riskStatus.className = `decision ${evaluation.passed ? "hold" : "blocked"}`;
+  const violations = evaluation.violations || [];
+  if (violations.length === 0) {
+    const item = document.createElement("li");
+    item.textContent = "모든 리스크 규칙을 통과했습니다.";
+    elements.riskViolations.append(item);
+    return;
+  }
+  for (const violation of violations) {
+    const item = document.createElement("li");
+    item.textContent = `${violation.code}: ${violation.message}`;
+    elements.riskViolations.append(item);
+  }
+}
+
 function renderAuditHistory(events) {
   elements.auditHistory.replaceChildren();
   elements.auditCount.textContent = `${events.length}건`;
@@ -229,13 +252,19 @@ function renderAuditHistory(events) {
   const labels = {
     "account_snapshot.saved": "계좌 스냅샷",
     "ai_analysis.saved": "AI 분석",
+    "risk_evaluation.completed": "리스크 검사",
   };
   for (const event of events) {
     const item = document.createElement("li");
     const payload = event.payload || {};
-    const detail = event.event_type === "ai_analysis.saved"
-      ? `${String(payload.decision || "-").toUpperCase()} · 신뢰도 ${number.format(Number(payload.confidence || 0) * 100)}%`
-      : `${payload.position_count || 0}종목 · ${payload.environment === "paper" ? "모의" : "실전"}`;
+    let detail;
+    if (event.event_type === "ai_analysis.saved") {
+      detail = `${String(payload.decision || "-").toUpperCase()} · 신뢰도 ${number.format(Number(payload.confidence || 0) * 100)}%`;
+    } else if (event.event_type === "risk_evaluation.completed") {
+      detail = payload.passed ? "PASS" : `BLOCKED · ${(payload.violation_codes || []).length}건`;
+    } else {
+      detail = `${payload.position_count || 0}종목 · ${payload.environment === "paper" ? "모의" : "실전"}`;
+    }
     const values = [
       new Date(event.created_at).toLocaleString("ko-KR"),
       labels[event.event_type] || event.event_type,
@@ -261,6 +290,7 @@ async function loadDashboard() {
       analysisHistoryResponse,
       auditResponse,
       healthResponse,
+      riskResponse,
     ] = await Promise.all([
       fetch("/api/snapshots/latest", { cache: "no-store" }),
       fetch("/api/snapshots?limit=20", { cache: "no-store" }),
@@ -268,6 +298,7 @@ async function loadDashboard() {
       fetch("/api/analyses?limit=20", { cache: "no-store" }),
       fetch("/api/audit?limit=50", { cache: "no-store" }),
       fetch("/api/health", { cache: "no-store" }),
+      fetch("/api/risk/latest", { cache: "no-store" }),
     ]);
     if (
       !latestResponse.ok
@@ -276,6 +307,7 @@ async function loadDashboard() {
       || !analysisHistoryResponse.ok
       || !auditResponse.ok
       || !healthResponse.ok
+      || !riskResponse.ok
     ) {
       throw new Error("API request failed");
     }
@@ -285,6 +317,7 @@ async function loadDashboard() {
     renderAnalysisHistory(await analysisHistoryResponse.json());
     renderAuditHistory(await auditResponse.json());
     renderHealth(await healthResponse.json());
+    renderRiskEvaluation(await riskResponse.json());
   } catch {
     elements.statusDot.className = "status-dot error";
     elements.statusLabel.textContent = "연결 오류";

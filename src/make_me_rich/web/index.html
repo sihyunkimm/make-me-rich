@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Make Me Rich</title>
-  <link rel="stylesheet" href="/styles.css?v=4">
+  <link rel="stylesheet" href="/styles.css?v=5">
 </head>
 <body>
   <header class="topbar">
@@ -85,6 +85,20 @@
       <ol id="analysis-history" class="analysis-history"></ol>
     </section>
 
+    <section class="workspace risk-section">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">RISK ENGINE</p>
+          <h2>최신 리스크 검사</h2>
+        </div>
+        <span id="risk-meta" class="muted"></span>
+      </div>
+      <div class="risk-result">
+        <span id="risk-status" class="decision">검사 없음</span>
+        <ul id="risk-violations"></ul>
+      </div>
+    </section>
+
     <section class="workspace">
       <div class="section-heading">
         <div>
@@ -138,6 +152,6 @@
     </section>
   </main>
 
-  <script src="/app.js?v=5"></script>
+  <script src="/app.js?v=6"></script>
 </body>
 </html>
