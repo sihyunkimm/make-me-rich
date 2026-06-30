@@ -41,6 +41,18 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server.store.latest_risk_evaluation.assert_called_once_with()
         handler._send_json.assert_called_once_with({"passed": True})
 
+    def test_latest_research_route_returns_store_context(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.path = "/api/research/latest"
+        handler.server = Mock()
+        handler.server.store.latest_research_context.return_value = {"id": 1}
+        handler._send_json = Mock()
+
+        handler.do_GET()
+
+        handler.server.store.latest_research_context.assert_called_once_with()
+        handler._send_json.assert_called_once_with({"id": 1})
+
 
 if __name__ == "__main__":
     unittest.main()

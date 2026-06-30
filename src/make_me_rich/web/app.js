@@ -25,6 +25,8 @@ const elements = {
   riskMeta: document.querySelector("#risk-meta"),
   riskStatus: document.querySelector("#risk-status"),
   riskViolations: document.querySelector("#risk-violations"),
+  researchMeta: document.querySelector("#research-meta"),
+  researchItems: document.querySelector("#research-items"),
 };
 
 const number = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
@@ -238,6 +240,37 @@ function renderRiskEvaluation(evaluation) {
   }
 }
 
+function renderResearchContext(storedContext) {
+  elements.researchItems.replaceChildren();
+  if (!storedContext) {
+    const empty = document.createElement("li");
+    empty.className = "research-empty";
+    empty.textContent = "저장된 연구 컨텍스트가 없습니다.";
+    elements.researchItems.append(empty);
+    return;
+  }
+  const context = storedContext.content;
+  elements.researchMeta.textContent = `${new Date(context.captured_at).toLocaleString("ko-KR")} · ${context.items.length}건`;
+  for (const research of context.items) {
+    const item = document.createElement("li");
+    const category = document.createElement("span");
+    category.className = "research-category";
+    category.textContent = research.category.toUpperCase();
+    const title = document.createElement("strong");
+    title.textContent = research.title;
+    const source = document.createElement("a");
+    source.href = research.source.url;
+    source.target = "_blank";
+    source.rel = "noopener noreferrer";
+    source.textContent = research.source.name;
+    const published = document.createElement("time");
+    published.dateTime = research.source.published_at;
+    published.textContent = new Date(research.source.published_at).toLocaleString("ko-KR");
+    item.append(category, title, source, published);
+    elements.researchItems.append(item);
+  }
+}
+
 function renderAuditHistory(events) {
   elements.auditHistory.replaceChildren();
   elements.auditCount.textContent = `${events.length}건`;
@@ -253,6 +286,7 @@ function renderAuditHistory(events) {
     "account_snapshot.saved": "계좌 스냅샷",
     "ai_analysis.saved": "AI 분석",
     "risk_evaluation.completed": "리스크 검사",
+    "research_context.saved": "연구 데이터",
   };
   for (const event of events) {
     const item = document.createElement("li");
@@ -262,6 +296,8 @@ function renderAuditHistory(events) {
       detail = `${String(payload.decision || "-").toUpperCase()} · 신뢰도 ${number.format(Number(payload.confidence || 0) * 100)}%`;
     } else if (event.event_type === "risk_evaluation.completed") {
       detail = payload.passed ? "PASS" : `BLOCKED · ${(payload.violation_codes || []).length}건`;
+    } else if (event.event_type === "research_context.saved") {
+      detail = `${payload.item_count || 0}건 · ${(payload.categories || []).join(", ")}`;
     } else {
       detail = `${payload.position_count || 0}종목 · ${payload.environment === "paper" ? "모의" : "실전"}`;
     }
@@ -291,6 +327,7 @@ async function loadDashboard() {
       auditResponse,
       healthResponse,
       riskResponse,
+      researchResponse,
     ] = await Promise.all([
       fetch("/api/snapshots/latest", { cache: "no-store" }),
       fetch("/api/snapshots?limit=20", { cache: "no-store" }),
@@ -299,6 +336,7 @@ async function loadDashboard() {
       fetch("/api/audit?limit=50", { cache: "no-store" }),
       fetch("/api/health", { cache: "no-store" }),
       fetch("/api/risk/latest", { cache: "no-store" }),
+      fetch("/api/research/latest", { cache: "no-store" }),
     ]);
     if (
       !latestResponse.ok
@@ -308,6 +346,7 @@ async function loadDashboard() {
       || !auditResponse.ok
       || !healthResponse.ok
       || !riskResponse.ok
+      || !researchResponse.ok
     ) {
       throw new Error("API request failed");
     }
@@ -318,6 +357,7 @@ async function loadDashboard() {
     renderAuditHistory(await auditResponse.json());
     renderHealth(await healthResponse.json());
     renderRiskEvaluation(await riskResponse.json());
+    renderResearchContext(await researchResponse.json());
   } catch {
     elements.statusDot.className = "status-dot error";
     elements.statusLabel.textContent = "연결 오류";
