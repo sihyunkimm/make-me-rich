@@ -1,0 +1,171 @@
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from make_me_rich.config import KisSettings
+
+
+class KisApiError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class KisResponse:
+    body: dict[str, Any]
+    headers: dict[str, str]
+
+
+class KisClient:
+    def __init__(self, settings: KisSettings, cache_dir: Path = Path(".cache")) -> None:
+        self.settings = settings
+        self.cache_dir = cache_dir
+
+    @property
+    def token_cache_path(self) -> Path:
+        return self.cache_dir / f"kis_token_{self.settings.environment}.json"
+
+    def get_access_token(self, force_refresh: bool = False) -> str:
+        if not force_refresh:
+            cached = self._read_cached_token()
+            if cached:
+                return cached
+
+        response = self._request_json(
+            "POST",
+            "/oauth2/tokenP",
+            body={
+                "grant_type": "client_credentials",
+                "appkey": self.settings.app_key,
+                "appsecret": self.settings.app_secret,
+            },
+        )
+        token = response.body.get("access_token")
+        if not token:
+            raise KisApiError("KIS 토큰 응답에 access_token이 없습니다.")
+
+        expires_at = self._parse_expiry(response.body)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.token_cache_path.write_text(
+            json.dumps({"access_token": token, "expires_at": expires_at.isoformat()}),
+            encoding="utf-8",
+        )
+        return str(token)
+
+    def get_domestic_balance(self) -> dict[str, Any]:
+        token = self.get_access_token()
+        positions: list[dict[str, Any]] = []
+        summary: list[dict[str, Any]] = []
+        fk100 = ""
+        nk100 = ""
+        tr_cont = ""
+
+        for _ in range(10):
+            response = self._request_json(
+                "GET",
+                "/uapi/domestic-stock/v1/trading/inquire-balance",
+                headers={
+                    "authorization": f"Bearer {token}",
+                    "appkey": self.settings.app_key,
+                    "appsecret": self.settings.app_secret,
+                    "tr_id": self.settings.balance_tr_id,
+                    "custtype": "P",
+                    "tr_cont": tr_cont,
+                },
+                query={
+                    "CANO": self.settings.account_number,
+                    "ACNT_PRDT_CD": self.settings.account_product_code,
+                    "AFHR_FLPR_YN": "N",
+                    "OFL_YN": "",
+                    "INQR_DVSN": "02",
+                    "UNPR_DVSN": "01",
+                    "FUND_STTL_ICLD_YN": "N",
+                    "FNCG_AMT_AUTO_RDPT_YN": "N",
+                    "PRCS_DVSN": "00",
+                    "CTX_AREA_FK100": fk100,
+                    "CTX_AREA_NK100": nk100,
+                },
+            )
+            self._ensure_success(response.body)
+            positions.extend(response.body.get("output1") or [])
+            summary = response.body.get("output2") or summary
+
+            continuation = response.headers.get("tr_cont", "").upper()
+            if continuation not in {"M", "F"}:
+                break
+            fk100 = str(response.body.get("ctx_area_fk100", ""))
+            nk100 = str(response.body.get("ctx_area_nk100", ""))
+            tr_cont = "N"
+        else:
+            raise KisApiError("KIS 잔고 연속조회가 10회를 초과했습니다.")
+
+        return {"positions": positions, "summary": summary}
+
+    def _read_cached_token(self) -> str | None:
+        try:
+            cached = json.loads(self.token_cache_path.read_text(encoding="utf-8"))
+            expires_at = datetime.fromisoformat(cached["expires_at"])
+            if expires_at > datetime.now(timezone.utc) + timedelta(minutes=5):
+                return str(cached["access_token"])
+        except (FileNotFoundError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+            return None
+        return None
+
+    @staticmethod
+    def _parse_expiry(body: dict[str, Any]) -> datetime:
+        explicit = body.get("access_token_token_expired")
+        if explicit:
+            try:
+                return datetime.strptime(str(explicit), "%Y-%m-%d %H:%M:%S").replace(
+                    tzinfo=timezone(timedelta(hours=9))
+                ).astimezone(timezone.utc)
+            except ValueError:
+                pass
+        seconds = int(body.get("expires_in", 86400))
+        return datetime.now(timezone.utc) + timedelta(seconds=seconds)
+
+    @staticmethod
+    def _ensure_success(body: dict[str, Any]) -> None:
+        if str(body.get("rt_cd", "0")) != "0":
+            code = body.get("msg_cd", "UNKNOWN")
+            message = body.get("msg1", "KIS API 요청이 실패했습니다.")
+            raise KisApiError(f"KIS API 오류 [{code}]: {message}")
+
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        headers: dict[str, str] | None = None,
+        query: dict[str, str] | None = None,
+        body: dict[str, str] | None = None,
+    ) -> KisResponse:
+        url = f"{self.settings.base_url}{path}"
+        if query:
+            url = f"{url}?{urlencode(query)}"
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        request_headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        request_headers.update(headers or {})
+        request = Request(url, data=data, headers=request_headers, method=method)
+        try:
+            with urlopen(request, timeout=15) as raw_response:
+                response_body = json.loads(raw_response.read().decode("utf-8"))
+                response_headers = {key.lower(): value for key, value in raw_response.headers.items()}
+                return KisResponse(response_body, response_headers)
+        except HTTPError as exc:
+            try:
+                detail = json.loads(exc.read().decode("utf-8"))
+                message = detail.get("msg1") or detail.get("error_description") or "HTTP 오류"
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                message = "HTTP 오류"
+            raise KisApiError(f"KIS API HTTP {exc.code}: {message}") from exc
+        except URLError as exc:
+            raise KisApiError(f"KIS API에 연결할 수 없습니다: {exc.reason}") from exc
+        except json.JSONDecodeError as exc:
+            raise KisApiError("KIS API가 유효한 JSON을 반환하지 않았습니다.") from exc

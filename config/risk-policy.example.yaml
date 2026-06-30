@@ -1,0 +1,24 @@
+version: 1
+
+portfolio:
+  max_position_weight: 0.10
+  max_country_weight: 0.70
+  max_currency_weight: 0.80
+  min_cash_weight: 0.05
+
+trading:
+  max_orders_per_trading_day: 10
+  max_daily_turnover: 0.20
+  allow_market_orders: false
+  require_fresh_quote: true
+  max_quote_age_seconds: 30
+
+loss_limits:
+  max_daily_loss: 0.02
+  max_drawdown: 0.10
+
+automation:
+  default_mode: shadow
+  require_source_attribution: true
+  require_risk_approval: true
+  allow_ai_policy_changes: false
