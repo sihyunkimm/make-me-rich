@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -126,6 +127,28 @@ def _save_analysis(
     return analysis_id, analysis
 
 
+def _ensure_snapshot_fresh(
+    snapshot: dict[str, Any],
+    max_age_minutes: int,
+    now: datetime | None = None,
+) -> None:
+    if max_age_minutes < 1:
+        raise OpenAIApiError("스냅샷 최대 허용 시간은 1분 이상이어야 합니다.")
+    try:
+        captured_at = datetime.fromisoformat(str(snapshot["captured_at"]))
+        if captured_at.tzinfo is None:
+            raise ValueError
+    except (KeyError, TypeError, ValueError) as exc:
+        raise OpenAIApiError("스냅샷 수집 시각이 올바르지 않습니다.") from exc
+
+    current_time = now or datetime.now(timezone.utc)
+    age = current_time.astimezone(timezone.utc) - captured_at.astimezone(timezone.utc)
+    if age > timedelta(minutes=max_age_minutes):
+        raise OpenAIApiError(
+            f"스냅샷이 {max_age_minutes}분보다 오래되었습니다. snapshot을 다시 실행하세요."
+        )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="KIS 읽기 전용 계좌 관리 도구")
     parser.add_argument(
@@ -148,6 +171,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--exchange", default="NASD", help="KIS 해외거래소 코드")
     parser.add_argument("--currency", default="USD", help="거래 통화 코드")
+    parser.add_argument(
+        "--max-snapshot-age-minutes",
+        type=int,
+        default=30,
+        help="AI 분석에 허용할 계좌 스냅샷 최대 나이(분)",
+    )
     parser.add_argument("--force-refresh", action="store_true", help="캐시를 무시하고 토큰 재발급")
     return parser
 
@@ -164,6 +193,7 @@ def main(argv: list[str] | None = None) -> int:
             snapshot = store.latest()
             if not snapshot:
                 raise OpenAIApiError("분석할 계좌 스냅샷이 없습니다.")
+            _ensure_snapshot_fresh(snapshot, args.max_snapshot_age_minutes)
             analysis_id, analysis = _save_analysis(store, snapshot, args.env_file)
             print(f"섀도 분석 저장 완료: #{analysis_id}")
             print(analysis["result"]["summary"])
