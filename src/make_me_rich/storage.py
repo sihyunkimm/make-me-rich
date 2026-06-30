@@ -120,8 +120,19 @@ class SnapshotStore:
             row = connection.execute(
                 "SELECT * FROM ai_analyses ORDER BY id DESC LIMIT 1"
             ).fetchone()
-        if not row:
-            return None
+        return self._row_to_analysis(row) if row else None
+
+    def analysis_history(self, limit: int = 20) -> list[dict[str, Any]]:
+        self.initialize()
+        safe_limit = max(1, min(limit, 100))
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM ai_analyses ORDER BY id DESC LIMIT ?", (safe_limit,)
+            ).fetchall()
+        return [self._row_to_analysis(row) for row in rows]
+
+    @staticmethod
+    def _row_to_analysis(row: sqlite3.Row) -> dict[str, Any]:
         return {
             "id": row["id"],
             "snapshot_id": row["snapshot_id"],

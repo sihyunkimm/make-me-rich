@@ -56,6 +56,21 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual(snapshot_id, analysis["snapshot_id"])
         self.assertEqual("hold", analysis["result"]["decision"])
 
+    def test_analysis_history_returns_newest_first(self):
+        snapshot_id = self.store.save_balance({"positions": [], "summary": []}, "paper")
+        first_id = self.store.save_analysis(
+            snapshot_id, "model-a", "resp-a", {"decision": "hold"}
+        )
+        second_id = self.store.save_analysis(
+            snapshot_id, "model-b", "resp-b", {"decision": "review"}
+        )
+
+        history = self.store.analysis_history(limit=1)
+
+        self.assertEqual(1, len(history))
+        self.assertEqual(second_id, history[0]["id"])
+        self.assertNotEqual(first_id, history[0]["id"])
+
 
 if __name__ == "__main__":
     unittest.main()

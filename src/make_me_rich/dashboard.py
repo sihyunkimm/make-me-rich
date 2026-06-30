@@ -39,6 +39,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/analyses/latest":
             self._send_json(self.server.store.latest_analysis())
             return
+        if parsed.path == "/api/analyses":
+            query = parse_qs(parsed.query)
+            try:
+                limit = int(query.get("limit", ["20"])[0])
+            except ValueError:
+                limit = 20
+            self._send_json(self.server.store.analysis_history(limit))
+            return
 
         static_files = {
             "/": ("index.html", "text/html; charset=utf-8"),

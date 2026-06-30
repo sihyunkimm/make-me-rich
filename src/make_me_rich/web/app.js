@@ -18,6 +18,8 @@ const elements = {
   analysisObservations: document.querySelector("#analysis-observations"),
   analysisRisks: document.querySelector("#analysis-risks"),
   analysisGaps: document.querySelector("#analysis-gaps"),
+  analysisHistory: document.querySelector("#analysis-history"),
+  analysisHistoryCount: document.querySelector("#analysis-history-count"),
 };
 
 const number = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
@@ -163,18 +165,58 @@ function renderAnalysis(analysis) {
   renderList(elements.analysisGaps, result.data_gaps);
 }
 
+function renderAnalysisHistory(history) {
+  elements.analysisHistory.replaceChildren();
+  elements.analysisHistoryCount.textContent = `${history.length}건`;
+  if (history.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "analysis-history-empty";
+    empty.textContent = "저장된 AI 판단이 없습니다.";
+    elements.analysisHistory.append(empty);
+    return;
+  }
+  for (const analysis of history) {
+    const item = document.createElement("li");
+    const result = analysis.result;
+    const decision = document.createElement("span");
+    decision.className = `decision ${result.decision}`;
+    decision.textContent = result.decision === "hold" ? "HOLD" : "REVIEW";
+    const confidence = Number(result.confidence);
+    const values = [
+      new Date(analysis.created_at).toLocaleString("ko-KR"),
+      decision,
+      Number.isFinite(confidence) ? `${number.format(confidence * 100)}%` : "-",
+      result.summary || "-",
+    ];
+    for (const value of values) {
+      if (value instanceof HTMLElement) {
+        item.append(value);
+      } else {
+        const span = document.createElement("span");
+        span.textContent = value;
+        item.append(span);
+      }
+    }
+    elements.analysisHistory.append(item);
+  }
+}
+
 async function loadDashboard() {
   elements.refresh.disabled = true;
   try {
-    const [latestResponse, historyResponse, analysisResponse] = await Promise.all([
+    const [latestResponse, historyResponse, analysisResponse, analysisHistoryResponse] = await Promise.all([
       fetch("/api/snapshots/latest", { cache: "no-store" }),
       fetch("/api/snapshots?limit=20", { cache: "no-store" }),
       fetch("/api/analyses/latest", { cache: "no-store" }),
+      fetch("/api/analyses?limit=20", { cache: "no-store" }),
     ]);
-    if (!latestResponse.ok || !historyResponse.ok || !analysisResponse.ok) throw new Error("API request failed");
+    if (!latestResponse.ok || !historyResponse.ok || !analysisResponse.ok || !analysisHistoryResponse.ok) {
+      throw new Error("API request failed");
+    }
     renderSnapshot(await latestResponse.json());
     renderHistory(await historyResponse.json());
     renderAnalysis(await analysisResponse.json());
+    renderAnalysisHistory(await analysisHistoryResponse.json());
   } catch {
     elements.statusDot.className = "status-dot error";
     elements.statusLabel.textContent = "연결 오류";
