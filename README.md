@@ -24,10 +24,12 @@ AI는 시장 데이터, 뉴스, 공시, 환율, 컨센서스와 계좌 상태를
 
 - KIS OAuth 토큰 발급과 로컬 캐시
 - 국내 주식 잔고 읽기
+- 계좌 스냅샷 SQLite 저장
+- 보유 종목과 수집 이력을 보는 로컬 관리 페이지
 - 모의투자와 실전투자 조회 환경 분리
 - 실제 API를 호출하지 않는 단위 테스트
 
-주문, 해외 주식 조회, OpenAI 연동과 관리 페이지는 아직 구현하지 않았습니다.
+주문, 해외 주식 조회와 OpenAI 연동은 아직 구현하지 않았습니다.
 
 ## KIS 연결 확인
 
@@ -41,6 +43,17 @@ python scripts/kis_check.py balance
 ```
 
 기본값은 모의투자(`KIS_ENV=paper`)입니다. 실전 계좌의 읽기 전용 연결을 확인할 때만 `KIS_ENV=live`와 실전용 키를 사용하세요. 토큰은 재발급 제한을 피하기 위해 `.cache/kis_token_*.json`에 저장되며 Git에서 제외됩니다.
+
+## 계좌 스냅샷과 관리 페이지
+
+현재 잔고를 로컬 SQLite에 저장하고 관리 페이지를 실행합니다.
+
+```powershell
+python scripts/kis_check.py snapshot
+python scripts/kis_check.py serve
+```
+
+브라우저에서 `http://127.0.0.1:8000`을 여세요. 페이지는 저장된 데이터만 읽으며 KIS API를 직접 호출하거나 주문을 제출하지 않습니다.
 
 단위 테스트는 실제 API를 호출하지 않습니다.
 

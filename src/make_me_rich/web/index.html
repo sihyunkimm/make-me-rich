@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Make Me Rich</title>
+  <link rel="stylesheet" href="/styles.css?v=1">
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <p class="product-name">MAKE ME RICH</p>
+      <h1>포트폴리오 현황</h1>
+    </div>
+    <div class="header-actions">
+      <span id="environment" class="environment">확인 중</span>
+      <button id="refresh" type="button">새로고침</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="status-line" aria-live="polite">
+      <span id="status-dot" class="status-dot"></span>
+      <strong id="status-label">데이터 확인 중</strong>
+      <span id="captured-at">최근 수집 시각을 불러오고 있습니다.</span>
+    </section>
+
+    <section class="metrics" aria-label="계좌 요약">
+      <div class="metric">
+        <span>총 평가금액</span>
+        <strong id="total-value">-</strong>
+      </div>
+      <div class="metric">
+        <span>평가손익</span>
+        <strong id="profit-loss">-</strong>
+      </div>
+      <div class="metric">
+        <span>보유 종목</span>
+        <strong id="position-count">-</strong>
+      </div>
+    </section>
+
+    <section class="workspace">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">POSITIONS</p>
+          <h2>보유 종목</h2>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">종목</th>
+              <th scope="col">수량</th>
+              <th scope="col">평균단가</th>
+              <th scope="col">현재가</th>
+              <th scope="col">평가금액</th>
+              <th scope="col">평가손익</th>
+              <th scope="col">수익률</th>
+            </tr>
+          </thead>
+          <tbody id="positions"></tbody>
+        </table>
+        <div id="empty-state" class="empty-state" hidden>
+          <strong>저장된 계좌 스냅샷이 없습니다.</strong>
+          <span><code>python scripts/kis_check.py snapshot</code>을 실행하세요.</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="workspace history-section">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">HISTORY</p>
+          <h2>수집 이력</h2>
+        </div>
+        <span id="history-count" class="muted"></span>
+      </div>
+      <ol id="history" class="history"></ol>
+    </section>
+  </main>
+
+  <script src="/app.js?v=1"></script>
+</body>
+</html>

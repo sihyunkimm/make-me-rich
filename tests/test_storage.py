@@ -1,0 +1,46 @@
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+from make_me_rich.storage import SnapshotStore
+
+
+class SnapshotStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary_directory.cleanup)
+        self.store = SnapshotStore(Path(self.temporary_directory.name) / "snapshots.db")
+
+    def test_save_and_load_latest_snapshot(self):
+        balance = {
+            "positions": [
+                {"pdno": "005930", "prdt_name": "삼성전자", "hldg_qty": "2"},
+                {"pdno": "000660", "prdt_name": "SK하이닉스", "hldg_qty": "0"},
+            ],
+            "summary": [{"tot_evlu_amt": "150000", "evlu_pfls_smtl_amt": "12000"}],
+        }
+        captured_at = datetime(2026, 6, 30, 3, 0, tzinfo=timezone.utc)
+
+        snapshot_id = self.store.save_balance(balance, "paper", captured_at)
+        snapshot = self.store.latest()
+
+        self.assertEqual(1, snapshot_id)
+        self.assertIsNotNone(snapshot)
+        self.assertEqual("150000", snapshot["total_evaluation_amount"])
+        self.assertEqual(1, snapshot["position_count"])
+        self.assertEqual("005930", snapshot["positions"][0]["pdno"])
+
+    def test_history_returns_newest_first_without_positions(self):
+        balance = {"positions": [], "summary": []}
+        self.store.save_balance(balance, "paper")
+        second_id = self.store.save_balance(balance, "paper")
+
+        history = self.store.history()
+
+        self.assertEqual(second_id, history[0]["id"])
+        self.assertNotIn("positions", history[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

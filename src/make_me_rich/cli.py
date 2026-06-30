@@ -6,7 +6,9 @@ from pathlib import Path
 from typing import Any
 
 from make_me_rich.config import ConfigError, KisSettings
+from make_me_rich.dashboard import serve_dashboard
 from make_me_rich.kis import KisApiError, KisClient
+from make_me_rich.storage import SnapshotStore
 
 
 def _number(value: Any) -> str:
@@ -32,9 +34,14 @@ def _print_balance(result: dict[str, Any]) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="KIS Open API 읽기 전용 연결 테스트")
-    parser.add_argument("command", choices=("token", "balance"), nargs="?", default="balance")
+    parser = argparse.ArgumentParser(description="KIS 읽기 전용 계좌 관리 도구")
+    parser.add_argument(
+        "command", choices=("token", "balance", "snapshot", "serve"), nargs="?", default="balance"
+    )
     parser.add_argument("--env-file", type=Path, default=Path(".env"))
+    parser.add_argument("--db", type=Path, default=Path("data/make-me-rich.db"))
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--force-refresh", action="store_true", help="캐시를 무시하고 토큰 재발급")
     return parser
 
@@ -42,13 +49,22 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.command == "serve":
+            serve_dashboard(args.db, args.host, args.port)
+            return 0
+
         settings = KisSettings.from_env(args.env_file)
         client = KisClient(settings)
         if args.command == "token":
             client.get_access_token(force_refresh=args.force_refresh)
             print(f"KIS 토큰 확인 성공 ({settings.environment})")
-        else:
-            _print_balance(client.get_domestic_balance())
+            return 0
+
+        balance = client.get_domestic_balance()
+        _print_balance(balance)
+        if args.command == "snapshot":
+            snapshot_id = SnapshotStore(args.db).save_balance(balance, settings.environment)
+            print(f"스냅샷 저장 완료: #{snapshot_id}")
         return 0
     except (ConfigError, KisApiError) as exc:
         print(f"오류: {exc}", file=sys.stderr)
