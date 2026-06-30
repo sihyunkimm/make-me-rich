@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlparse
 
@@ -43,6 +43,24 @@ def validate_research_context(context: Any) -> dict[str, Any]:
             raise ResearchContextError(f"items[{index}].source.url 값이 올바르지 않습니다.")
         _aware_datetime(source.get("published_at"), f"items[{index}].source.published_at")
     return context
+
+
+def ensure_research_context_fresh(
+    context: dict[str, Any],
+    max_age_minutes: int,
+    now: datetime | None = None,
+) -> None:
+    if max_age_minutes < 1:
+        raise ResearchContextError("연구 컨텍스트 최대 허용 시간은 1분 이상이어야 합니다.")
+    captured_at = _aware_datetime(context.get("captured_at"), "captured_at")
+    current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    age = current_time - captured_at.astimezone(timezone.utc)
+    if age > timedelta(minutes=max_age_minutes):
+        raise ResearchContextError(
+            f"연구 컨텍스트가 {max_age_minutes}분보다 오래되었습니다. 새 데이터를 수집하세요."
+        )
+    if age < timedelta(minutes=-5):
+        raise ResearchContextError("연구 컨텍스트 수집 시각이 현재보다 5분 이상 미래입니다.")
 
 
 def _aware_datetime(value: Any, field: str) -> datetime:

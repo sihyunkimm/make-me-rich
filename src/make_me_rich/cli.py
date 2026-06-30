@@ -14,7 +14,11 @@ from make_me_rich.dashboard import serve_dashboard
 from make_me_rich.kis import KisApiError, KisClient
 from make_me_rich.openai_client import OpenAIApiError, OpenAIClient
 from make_me_rich.risk import RiskEngine, RiskPolicy, RiskPolicyError
-from make_me_rich.research import ResearchContextError, validate_research_context
+from make_me_rich.research import (
+    ResearchContextError,
+    ensure_research_context_fresh,
+    validate_research_context,
+)
 from make_me_rich.storage import SnapshotStore
 
 
@@ -150,9 +154,15 @@ def _save_analysis(
     store: SnapshotStore,
     snapshot: dict[str, Any],
     env_file: Path,
+    max_context_age_minutes: int,
 ) -> tuple[int, dict[str, Any]]:
     openai_settings = OpenAISettings.from_env(env_file)
-    analysis = OpenAIClient(openai_settings).analyze_snapshot(snapshot)
+    stored_context = store.latest_research_context()
+    research_context = None
+    if stored_context:
+        research_context = stored_context["content"]
+        ensure_research_context_fresh(research_context, max_context_age_minutes)
+    analysis = OpenAIClient(openai_settings).analyze_snapshot(snapshot, research_context)
     analysis_id = store.save_analysis(
         snapshot["id"],
         analysis["model"],
@@ -213,6 +223,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=30,
         help="AI 분석에 허용할 계좌 스냅샷 최대 나이(분)",
+    )
+    parser.add_argument(
+        "--max-context-age-minutes",
+        type=int,
+        default=120,
+        help="AI 분석에 허용할 연구 컨텍스트 최대 나이(분)",
     )
     parser.add_argument("--force-refresh", action="store_true", help="캐시를 무시하고 토큰 재발급")
     parser.add_argument("--plan", type=Path, help="검사할 리스크 계획 JSON 파일")
@@ -279,7 +295,9 @@ def main(argv: list[str] | None = None) -> int:
             if not snapshot:
                 raise OpenAIApiError("분석할 계좌 스냅샷이 없습니다.")
             _ensure_snapshot_fresh(snapshot, args.max_snapshot_age_minutes)
-            analysis_id, analysis = _save_analysis(store, snapshot, args.env_file)
+            analysis_id, analysis = _save_analysis(
+                store, snapshot, args.env_file, args.max_context_age_minutes
+            )
             print(f"섀도 분석 저장 완료: #{analysis_id}")
             print(analysis["result"]["summary"])
             return 0
@@ -308,7 +326,9 @@ def main(argv: list[str] | None = None) -> int:
                 snapshot = store.latest()
                 if not snapshot or snapshot["id"] != snapshot_id:
                     raise OpenAIApiError("방금 저장한 계좌 스냅샷을 읽을 수 없습니다.")
-                analysis_id, analysis = _save_analysis(store, snapshot, args.env_file)
+                analysis_id, analysis = _save_analysis(
+                    store, snapshot, args.env_file, args.max_context_age_minutes
+                )
                 print(f"섀도 분석 저장 완료: #{analysis_id}")
                 print(analysis["result"]["summary"])
             return 0

@@ -4,13 +4,48 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from make_me_rich.cli import _add_market_context, _ensure_snapshot_fresh, main
+from make_me_rich.cli import (
+    _add_market_context,
+    _ensure_snapshot_fresh,
+    _save_analysis,
+    main,
+)
 from make_me_rich.openai_client import OpenAIApiError
 from make_me_rich.config import KisSettings, OpenAISettings
 from make_me_rich.storage import SnapshotStore
 
 
 class CliTests(unittest.TestCase):
+    def test_saved_research_context_is_passed_to_analysis(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            store = SnapshotStore(Path(temporary_directory) / "analysis.db")
+            snapshot_id = store.save_balance({"positions": [], "summary": []}, "paper")
+            context = {
+                "captured_at": datetime.now(timezone.utc).isoformat(),
+                "items": [{"category": "news"}],
+            }
+            store.save_research_context(context)
+            analysis = {
+                "response_id": "resp_test",
+                "model": "gpt-5.4-mini",
+                "result": {"decision": "hold"},
+            }
+
+            with (
+                patch(
+                    "make_me_rich.cli.OpenAISettings.from_env",
+                    return_value=OpenAISettings("test-key"),
+                ),
+                patch("make_me_rich.cli.OpenAIClient") as openai_client,
+            ):
+                openai_client.return_value.analyze_snapshot.return_value = analysis
+                _save_analysis(store, store.latest(), Path(".env"), 120)
+
+            openai_client.return_value.analyze_snapshot.assert_called_once_with(
+                store.latest(), context
+            )
+            self.assertEqual(snapshot_id, store.latest_analysis()["snapshot_id"])
+
     @patch("make_me_rich.cli.time.sleep")
     def test_market_context_is_added_to_held_positions(self, sleep):
         client = Mock()

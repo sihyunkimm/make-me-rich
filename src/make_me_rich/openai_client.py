@@ -42,7 +42,15 @@ class OpenAIClient:
     def __init__(self, settings: OpenAISettings) -> None:
         self.settings = settings
 
-    def analyze_snapshot(self, snapshot: dict[str, Any]) -> dict[str, Any]:
+    def analyze_snapshot(
+        self,
+        snapshot: dict[str, Any],
+        research_context: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        analysis_input = {
+            "account_snapshot": snapshot,
+            "research_context": research_context,
+        }
         response = self._request_json(
             {
                 "model": self.settings.model,
@@ -51,9 +59,10 @@ class OpenAIClient:
                     "당신은 읽기 전용 포트폴리오 리스크 분석가다. 제공된 계좌 스냅샷만 사용한다. "
                     "자료에 없는 시장 상황, 뉴스, 가격 전망을 만들지 않는다. 주문이나 매수·매도 지시를 "
                     "생성하지 않는다. 데이터가 부족하면 decision을 hold로 하고 data_gaps에 명시한다. "
+                    "연구 항목은 source가 명시된 내용만 근거로 사용하고 사실과 요약을 구분한다. "
                     "결과는 한국어로 작성한다."
                 ),
-                "input": json.dumps(snapshot, ensure_ascii=False),
+                "input": json.dumps(analysis_input, ensure_ascii=False),
                 "text": {
                     "format": {
                         "type": "json_schema",

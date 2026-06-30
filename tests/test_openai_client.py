@@ -31,11 +31,17 @@ class OpenAIClientTests(unittest.TestCase):
             }
         )
 
-        analysis = self.client.analyze_snapshot({"id": 1, "positions": []})
+        analysis = self.client.analyze_snapshot(
+            {"id": 1, "positions": []},
+            {"captured_at": "2026-07-01T09:00:00+09:00", "items": []},
+        )
 
         payload = self.client._request_json.call_args.args[0]
+        analysis_input = json.loads(payload["input"])
         self.assertFalse(payload["store"])
         self.assertEqual("json_schema", payload["text"]["format"]["type"])
+        self.assertEqual(1, analysis_input["account_snapshot"]["id"])
+        self.assertIsNotNone(analysis_input["research_context"])
         self.assertEqual("hold", analysis["result"]["decision"])
 
     def test_missing_output_text_is_rejected(self):

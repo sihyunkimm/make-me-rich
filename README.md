@@ -126,6 +126,7 @@ python scripts/kis_check.py context-import --context-file config/research-contex
 ```
 
 허용 카테고리는 `market`, `news`, `fx`, `consensus`, `filing`이며 출처나 시간대가 없는 항목은 저장하지 않습니다.
+최신 컨텍스트가 있으면 `analyze`와 `shadow-run` 입력에 포함되며 기본 120분보다 오래된 데이터는 분석 전에 거부합니다.
 
 ## 권장 실행 주기
 

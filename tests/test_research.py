@@ -1,6 +1,11 @@
 import unittest
+from datetime import datetime, timedelta, timezone
 
-from make_me_rich.research import ResearchContextError, validate_research_context
+from make_me_rich.research import (
+    ResearchContextError,
+    ensure_research_context_fresh,
+    validate_research_context,
+)
 
 
 def valid_context():
@@ -40,6 +45,14 @@ class ResearchContextTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ResearchContextError, "시간대"):
             validate_research_context(context)
+
+    def test_stale_context_is_rejected(self):
+        now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
+        context = valid_context()
+        context["captured_at"] = (now - timedelta(minutes=121)).isoformat()
+
+        with self.assertRaisesRegex(ResearchContextError, "120분보다 오래"):
+            ensure_research_context_fresh(context, 120, now)
 
 
 if __name__ == "__main__":
