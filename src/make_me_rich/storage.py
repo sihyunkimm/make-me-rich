@@ -91,6 +91,16 @@ class SnapshotStore:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS scheduler_status (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    status TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    next_run_at TEXT
+                )
+                """
+            )
 
     def save_balance(
         self,
@@ -414,6 +424,56 @@ class SnapshotStore:
                 "SELECT * FROM operation_runs ORDER BY id DESC LIMIT ?", (safe_limit,)
             ).fetchall()
         return [self._row_to_operation(row) for row in rows]
+
+    def save_scheduler_status(
+        self,
+        status: str,
+        next_run_at: str | None,
+        *,
+        updated_at: datetime | None = None,
+    ) -> None:
+        if status not in {"running", "stopped"}:
+            raise ValueError(f"지원하지 않는 스케줄러 상태입니다: {status}")
+        self.initialize()
+        timestamp = (updated_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        with self._connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO scheduler_status (id, status, updated_at, next_run_at)
+                VALUES (1, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    status = excluded.status,
+                    updated_at = excluded.updated_at,
+                    next_run_at = excluded.next_run_at
+                """,
+                (status, timestamp.isoformat(), next_run_at),
+            )
+
+    def scheduler_status(
+        self,
+        *,
+        now: datetime | None = None,
+        stale_after_seconds: int = 120,
+    ) -> dict[str, Any]:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM scheduler_status WHERE id = 1"
+            ).fetchone()
+        if not row:
+            return {"status": "not_started", "updated_at": None, "next_run_at": None}
+        status = row["status"]
+        current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        updated_at = datetime.fromisoformat(row["updated_at"]).astimezone(timezone.utc)
+        if status == "running" and (
+            current_time - updated_at
+        ).total_seconds() > stale_after_seconds:
+            status = "unresponsive"
+        return {
+            "status": status,
+            "updated_at": row["updated_at"],
+            "next_run_at": row["next_run_at"],
+        }
 
     def health(
         self,

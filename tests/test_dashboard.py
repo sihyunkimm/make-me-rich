@@ -84,13 +84,17 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.path = "/api/schedule"
         handler.server = Mock()
         handler.server.schedule_config = Path("config/schedule.toml")
+        handler.server.store.scheduler_status.return_value = {"status": "running"}
         handler._send_json = Mock()
         status.return_value = {"configured": True}
 
         handler.do_GET()
 
         status.assert_called_once_with(Path("config/schedule.toml"))
-        handler._send_json.assert_called_once_with({"configured": True})
+        handler.server.store.scheduler_status.assert_called_once_with()
+        handler._send_json.assert_called_once_with(
+            {"configured": True, "runtime": {"status": "running"}}
+        )
 
 
 if __name__ == "__main__":

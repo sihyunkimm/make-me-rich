@@ -184,6 +184,30 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual("collecting_snapshot", run["stage"])
         self.assertEqual("KIS 잔고 조회 실패", run["error"])
 
+    def test_scheduler_heartbeat_reports_running_and_stopped(self):
+        now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
+        self.store.save_scheduler_status(
+            "running",
+            "2026-07-02T09:10:00+09:00",
+            updated_at=now,
+        )
+
+        running = self.store.scheduler_status(now=now + timedelta(seconds=30))
+        self.store.save_scheduler_status("stopped", None, updated_at=now)
+        stopped = self.store.scheduler_status(now=now + timedelta(seconds=30))
+
+        self.assertEqual("running", running["status"])
+        self.assertEqual("2026-07-02T09:10:00+09:00", running["next_run_at"])
+        self.assertEqual("stopped", stopped["status"])
+
+    def test_scheduler_heartbeat_reports_unresponsive(self):
+        now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
+        self.store.save_scheduler_status("running", None, updated_at=now)
+
+        status = self.store.scheduler_status(now=now + timedelta(seconds=121))
+
+        self.assertEqual("unresponsive", status["status"])
+
 
 if __name__ == "__main__":
     unittest.main()

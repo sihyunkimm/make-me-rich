@@ -17,6 +17,37 @@ from make_me_rich.storage import SnapshotStore
 
 
 class CliTests(unittest.TestCase):
+    @patch("make_me_rich.cli.time.sleep", side_effect=KeyboardInterrupt)
+    def test_scheduler_records_stopped_status_on_exit(self, sleep):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            database = root / "schedule.db"
+            schedule = root / "schedule.toml"
+            schedule.write_text(
+                """
+[schedule]
+timezone = "Asia/Seoul"
+times = ["09:10"]
+weekdays = [1, 2, 3, 4, 5]
+poll_interval_seconds = 30
+""".strip(),
+                encoding="utf-8",
+            )
+
+            exit_code = main(
+                [
+                    "schedule",
+                    "--db",
+                    str(database),
+                    "--schedule-config",
+                    str(schedule),
+                ]
+            )
+
+            self.assertEqual(0, exit_code)
+            self.assertEqual("stopped", SnapshotStore(database).scheduler_status()["status"])
+            sleep.assert_called_once_with(30)
+
     def test_proposed_portfolio_is_saved_as_risk_evaluation(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             store = SnapshotStore(Path(temporary_directory) / "risk.db")

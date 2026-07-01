@@ -33,7 +33,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(self.server.store.health())
             return
         if parsed.path == "/api/schedule":
-            self._send_json(schedule_status(self.server.schedule_config))
+            status = schedule_status(self.server.schedule_config)
+            status["runtime"] = self.server.store.scheduler_status()
+            self._send_json(status)
             return
         if parsed.path == "/api/risk/latest":
             self._send_json(self.server.store.latest_risk_evaluation())

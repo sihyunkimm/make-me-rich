@@ -254,7 +254,15 @@ function renderSchedule(schedule) {
     && schedule.weekdays.every((value, index) => value === index + 1)
     ? "평일"
     : schedule.weekdays.join(", ");
-  elements.scheduleSummary.textContent = `${weekdays} ${schedule.times.join(", ")} · 다음 ${new Date(schedule.next_run_at).toLocaleString("ko-KR")}`;
+  const runtimeLabels = {
+    running: "실행 중",
+    stopped: "중지됨",
+    unresponsive: "응답 없음",
+    not_started: "시작 안 됨",
+  };
+  const runtime = schedule.runtime?.status || "not_started";
+  const nextRun = schedule.runtime?.next_run_at || schedule.next_run_at;
+  elements.scheduleSummary.textContent = `${runtimeLabels[runtime] || runtime} · ${weekdays} ${schedule.times.join(", ")} · 다음 ${new Date(nextRun).toLocaleString("ko-KR")}`;
 }
 
 function renderList(container, items, mapItem = (item) => item) {

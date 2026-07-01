@@ -255,6 +255,7 @@ def _save_proposal_risk_evaluation(
 def _run_scheduler(args: argparse.Namespace) -> None:
     settings = ScheduleSettings.from_toml(args.schedule_config)
     scheduler = ShadowScheduler(settings)
+    store = SnapshotStore(args.db)
     next_run = settings.next_run()
     print(
         f"섀도 스케줄러 시작: {settings.timezone_name} "
@@ -274,10 +275,16 @@ def _run_scheduler(args: argparse.Namespace) -> None:
 
     try:
         while True:
-            scheduler.run_pending(datetime.now(timezone.utc), run_shadow)
+            current_time = datetime.now(timezone.utc)
+            store.save_scheduler_status(
+                "running", settings.next_run(current_time).isoformat()
+            )
+            scheduler.run_pending(current_time, run_shadow)
             time.sleep(settings.poll_interval_seconds)
     except KeyboardInterrupt:
         print("섀도 스케줄러 종료")
+    finally:
+        store.save_scheduler_status("stopped", None)
 
 
 def build_parser() -> argparse.ArgumentParser:
