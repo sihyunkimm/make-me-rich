@@ -187,6 +187,23 @@ main { padding-bottom: 48px; }
 .analysis-columns { margin-top: 20px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px; }
 .analysis-columns section { min-width: 0; }
 .analysis-columns ul { margin: 0; padding-left: 18px; color: var(--muted); font-size: 0.78rem; line-height: 1.6; }
+.proposal-block { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--border); }
+.proposal-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.proposal-allocations { margin: 10px 0 0; padding: 0; list-style: none; }
+.proposal-allocations li {
+  min-height: 48px;
+  padding: 9px 0;
+  display: grid;
+  grid-template-columns: 0.7fr 0.8fr 0.55fr 2.4fr 0.7fr;
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 0.76rem;
+}
+.proposal-allocations li > strong:nth-child(3) { text-align: right; color: var(--green); }
+.proposal-sources { display: flex; justify-content: flex-end; gap: 8px; }
+.proposal-sources a { color: var(--green); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+.proposal-allocations .proposal-empty { display: block; color: var(--muted); }
 .analysis-history-section { margin-top: 38px; }
 .analysis-history { margin: 0; padding: 0; list-style: none; background: var(--surface); }
 .analysis-history li {
@@ -328,6 +345,10 @@ th:first-child, td:first-child { text-align: left; }
   .operation-history li span:last-child { grid-column: 1 / -1; text-align: left; }
   .operation-history li span:nth-child(4) { text-align: right; }
   .analysis-columns { grid-template-columns: 1fr; gap: 18px; }
+  .proposal-allocations li { grid-template-columns: 1fr auto; gap: 5px 12px; }
+  .proposal-allocations li > span:nth-child(4),
+  .proposal-sources { grid-column: 1 / -1; }
+  .proposal-sources { justify-content: flex-start; }
   .analysis-history li { grid-template-columns: 1fr auto auto; gap: 7px 12px; }
   .analysis-history li > span:last-child { grid-column: 1 / -1; }
   .risk-result { flex-direction: column; gap: 8px; }

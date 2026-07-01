@@ -18,6 +18,8 @@ const elements = {
   analysisObservations: document.querySelector("#analysis-observations"),
   analysisRisks: document.querySelector("#analysis-risks"),
   analysisGaps: document.querySelector("#analysis-gaps"),
+  proposalCash: document.querySelector("#proposal-cash"),
+  proposalAllocations: document.querySelector("#proposal-allocations"),
   analysisHistory: document.querySelector("#analysis-history"),
   analysisHistoryCount: document.querySelector("#analysis-history-count"),
   auditHistory: document.querySelector("#audit-history"),
@@ -273,6 +275,43 @@ function renderAnalysis(analysis) {
   renderList(elements.analysisObservations, result.observations, (item) => `${item.title}: ${item.detail}`);
   renderList(elements.analysisRisks, result.risks);
   renderList(elements.analysisGaps, result.data_gaps);
+  renderProposal(result.proposal);
+}
+
+function renderProposal(proposal) {
+  elements.proposalAllocations.replaceChildren();
+  if (!proposal || proposal.status !== "proposed") {
+    elements.proposalCash.textContent = "제안 없음";
+    const empty = document.createElement("li");
+    empty.className = "proposal-empty";
+    empty.textContent = "충분한 근거가 없어 목표 비중을 제안하지 않았습니다.";
+    elements.proposalAllocations.append(empty);
+    return;
+  }
+  elements.proposalCash.textContent = `현금 목표 ${number.format(Number(proposal.cash_weight) * 100)}%`;
+  for (const allocation of proposal.allocations) {
+    const item = document.createElement("li");
+    const instrument = document.createElement("strong");
+    instrument.textContent = allocation.symbol;
+    const market = document.createElement("span");
+    market.textContent = `${allocation.market} · ${allocation.currency}`;
+    const weight = document.createElement("strong");
+    weight.textContent = `${number.format(Number(allocation.target_weight) * 100)}%`;
+    const rationale = document.createElement("span");
+    rationale.textContent = allocation.rationale;
+    const sources = document.createElement("span");
+    sources.className = "proposal-sources";
+    for (const [index, url] of allocation.source_urls.entries()) {
+      const link = document.createElement("a");
+      link.href = url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = `근거 ${index + 1}`;
+      sources.append(link);
+    }
+    item.append(instrument, market, weight, rationale, sources);
+    elements.proposalAllocations.append(item);
+  }
 }
 
 function renderAnalysisHistory(history) {

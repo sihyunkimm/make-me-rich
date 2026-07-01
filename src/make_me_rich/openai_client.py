@@ -32,8 +32,55 @@ ANALYSIS_SCHEMA = {
         },
         "risks": {"type": "array", "items": {"type": "string"}},
         "data_gaps": {"type": "array", "items": {"type": "string"}},
+        "proposal": {
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "enum": ["none", "proposed"]},
+                "cash_weight": {"type": "number", "minimum": 0, "maximum": 1},
+                "allocations": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "symbol": {"type": "string"},
+                            "market": {"type": "string"},
+                            "currency": {"type": "string"},
+                            "target_weight": {
+                                "type": "number",
+                                "minimum": 0,
+                                "maximum": 1,
+                            },
+                            "rationale": {"type": "string"},
+                            "source_urls": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                            },
+                        },
+                        "required": [
+                            "symbol",
+                            "market",
+                            "currency",
+                            "target_weight",
+                            "rationale",
+                            "source_urls",
+                        ],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["status", "cash_weight", "allocations"],
+            "additionalProperties": False,
+        },
     },
-    "required": ["decision", "summary", "confidence", "observations", "risks", "data_gaps"],
+    "required": [
+        "decision",
+        "summary",
+        "confidence",
+        "observations",
+        "risks",
+        "data_gaps",
+        "proposal",
+    ],
     "additionalProperties": False,
 }
 
@@ -60,6 +107,10 @@ class OpenAIClient:
                     "자료에 없는 시장 상황, 뉴스, 가격 전망을 만들지 않는다. 주문이나 매수·매도 지시를 "
                     "생성하지 않는다. 데이터가 부족하면 decision을 hold로 하고 data_gaps에 명시한다. "
                     "연구 항목은 source가 명시된 내용만 근거로 사용하고 사실과 요약을 구분한다. "
+                    "충분한 근거가 있을 때만 현재 보유 종목에 한정한 목표 비중을 proposal로 제안한다. "
+                    "새 종목을 추가하지 않으며 각 제안은 입력에 있는 source URL을 근거로 포함한다. "
+                    "제안이 없으면 proposal.status를 none, allocations를 빈 배열로 작성한다. "
+                    "proposal은 주문이 아니며 매수·매도 수량이나 주문 유형을 생성하지 않는다. "
                     "결과는 한국어로 작성한다."
                 ),
                 "input": json.dumps(analysis_input, ensure_ascii=False),
@@ -78,11 +129,15 @@ class OpenAIClient:
             result = json.loads(text)
         except json.JSONDecodeError as exc:
             raise OpenAIApiError("OpenAI가 유효한 분석 JSON을 반환하지 않았습니다.") from exc
-        self._validate_analysis_result(result)
+        self._validate_analysis_result(result, snapshot, research_context)
         return {"response_id": response.get("id"), "model": self.settings.model, "result": result}
 
     @staticmethod
-    def _validate_analysis_result(result: Any) -> None:
+    def _validate_analysis_result(
+        result: Any,
+        snapshot: dict[str, Any] | None = None,
+        research_context: dict[str, Any] | None = None,
+    ) -> None:
         if not isinstance(result, dict):
             raise OpenAIApiError("OpenAI 분석 결과가 객체가 아닙니다.")
         if result.get("decision") not in {"hold", "review"}:
@@ -111,6 +166,92 @@ class OpenAIClient:
             values = result.get(field)
             if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
                 raise OpenAIApiError(f"OpenAI 분석 {field} 형식이 올바르지 않습니다.")
+
+        proposal = result.get("proposal")
+        if isinstance(proposal, dict) and proposal.get("status") == "proposed":
+            if result["decision"] != "review":
+                raise OpenAIApiError("목표 포트폴리오 제안은 review 판단이어야 합니다.")
+        OpenAIClient._validate_proposal(proposal, snapshot or {}, research_context)
+
+    @staticmethod
+    def _validate_proposal(
+        proposal: Any,
+        snapshot: dict[str, Any],
+        research_context: dict[str, Any] | None,
+    ) -> None:
+        if not isinstance(proposal, dict) or proposal.get("status") not in {
+            "none",
+            "proposed",
+        }:
+            raise OpenAIApiError("OpenAI 분석 proposal 형식이 올바르지 않습니다.")
+        cash_weight = proposal.get("cash_weight")
+        allocations = proposal.get("allocations")
+        if (
+            isinstance(cash_weight, bool)
+            or not isinstance(cash_weight, (int, float))
+            or not 0 <= cash_weight <= 1
+            or not isinstance(allocations, list)
+        ):
+            raise OpenAIApiError("OpenAI 분석 proposal 비중 형식이 올바르지 않습니다.")
+        if proposal["status"] == "none":
+            if allocations:
+                raise OpenAIApiError("제안 없음 proposal에는 목표 비중을 포함할 수 없습니다.")
+            return
+        if not allocations:
+            raise OpenAIApiError("목표 포트폴리오 제안이 비어 있습니다.")
+
+        held_positions = {
+            str(position.get("pdno")): position
+            for position in snapshot.get("positions") or []
+            if float(position.get("hldg_qty") or 0) != 0
+        }
+        allowed_sources = {
+            str(item.get("source", {}).get("url"))
+            for item in (research_context or {}).get("items") or []
+        }
+        symbols: set[str] = set()
+        total_weight = float(cash_weight)
+        for allocation in allocations:
+            if not isinstance(allocation, dict):
+                raise OpenAIApiError("OpenAI 분석 allocation 형식이 올바르지 않습니다.")
+            symbol = str(allocation.get("symbol") or "")
+            weight = allocation.get("target_weight")
+            source_urls = allocation.get("source_urls")
+            if symbol not in held_positions:
+                raise OpenAIApiError(f"보유 종목이 아닌 제안입니다: {symbol or '-'}")
+            if symbol in symbols:
+                raise OpenAIApiError(f"목표 포트폴리오에 종목이 중복됐습니다: {symbol}")
+            if (
+                isinstance(weight, bool)
+                or not isinstance(weight, (int, float))
+                or not 0 <= weight <= 1
+            ):
+                raise OpenAIApiError(f"{symbol} 목표 비중이 올바르지 않습니다.")
+            if not isinstance(allocation.get("market"), str) or not isinstance(
+                allocation.get("currency"), str
+            ):
+                raise OpenAIApiError(f"{symbol} 시장 또는 통화가 올바르지 않습니다.")
+            position = held_positions[symbol]
+            if allocation["market"] != position.get("market") or allocation[
+                "currency"
+            ] != position.get("currency"):
+                raise OpenAIApiError(f"{symbol} 시장 또는 통화가 계좌 정보와 다릅니다.")
+            if not isinstance(allocation.get("rationale"), str):
+                raise OpenAIApiError(f"{symbol} 제안 근거가 올바르지 않습니다.")
+            if (
+                not isinstance(source_urls, list)
+                or not source_urls
+                or any(
+                    not isinstance(url, str) or url not in allowed_sources
+                    for url in source_urls
+                )
+            ):
+                raise OpenAIApiError(f"{symbol} 제안에 확인되지 않은 출처가 있습니다.")
+            symbols.add(symbol)
+            total_weight += float(weight)
+
+        if abs(total_weight - 1.0) > 0.0001:
+            raise OpenAIApiError("목표 비중과 현금 비중의 합이 100%가 아닙니다.")
 
     @staticmethod
     def _extract_output_text(response: dict[str, Any]) -> str:
