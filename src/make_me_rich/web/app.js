@@ -186,6 +186,7 @@ function renderOperations(latest, history) {
     collecting_snapshot: "계좌 수집",
     enriching_market_data: "시세 보강",
     analyzing: "AI 분석",
+    risk_checking: "제안 리스크 검사",
     completed: "완료",
   };
 
@@ -353,7 +354,10 @@ function renderAnalysisHistory(history) {
 function renderRiskEvaluation(evaluation) {
   elements.riskViolations.replaceChildren();
   if (!evaluation) return;
-  elements.riskMeta.textContent = `${new Date(evaluation.created_at).toLocaleString("ko-KR")} · ${evaluation.policy_hash.slice(0, 8)}`;
+  const scope = evaluation.plan?.evaluation_scope === "proposal"
+    ? "제안 사전검사"
+    : "주문 계획 검사";
+  elements.riskMeta.textContent = `${scope} · ${new Date(evaluation.created_at).toLocaleString("ko-KR")} · ${evaluation.policy_hash.slice(0, 8)}`;
   elements.riskStatus.textContent = evaluation.passed ? "PASS" : "BLOCKED";
   elements.riskStatus.className = `decision ${evaluation.passed ? "hold" : "blocked"}`;
   const violations = evaluation.violations || [];

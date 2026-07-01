@@ -1,8 +1,14 @@
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from make_me_rich.risk import RiskEngine, RiskPolicy, RiskPolicyError
+from make_me_rich.risk import (
+    RiskEngine,
+    RiskPolicy,
+    RiskPolicyError,
+    build_proposal_risk_plan,
+)
 
 
 POLICY = """
@@ -89,6 +95,80 @@ class RiskEngineTests(unittest.TestCase):
 
         with self.assertRaisesRegex(RiskPolicyError, "리스크 정책 파일"):
             RiskPolicy.from_toml(path)
+
+    def test_proposal_check_only_requires_portfolio_fields(self):
+        plan = {
+            "evaluation_scope": "proposal",
+            "allocations": valid_plan()["allocations"],
+            "cash_weight": 0.9,
+            "all_sources_attributed": True,
+        }
+
+        self.assertEqual([], self.engine.evaluate_proposal(plan))
+
+    def test_build_proposal_plan_uses_account_market_data(self):
+        now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
+        snapshot = {
+            "positions": [
+                {
+                    "pdno": "005930",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "hldg_qty": "2",
+                    "market_data": {
+                        "captured_at": (now - timedelta(seconds=5)).isoformat()
+                    },
+                }
+            ]
+        }
+        proposal = {
+            "status": "proposed",
+            "cash_weight": 0.9,
+            "allocations": [
+                {
+                    "symbol": "005930",
+                    "market": "WRONG",
+                    "currency": "WRONG",
+                    "target_weight": 0.1,
+                    "source_urls": ["https://example.com/source"],
+                }
+            ],
+        }
+
+        plan = build_proposal_risk_plan(snapshot, proposal, now)
+
+        self.assertEqual("proposal", plan["evaluation_scope"])
+        self.assertEqual("KR", plan["allocations"][0]["country"])
+        self.assertEqual("KRW", plan["allocations"][0]["currency"])
+        self.assertEqual(5, plan["allocations"][0]["quote_age_seconds"])
+
+    def test_missing_quote_is_stale_in_proposal_plan(self):
+        snapshot = {
+            "positions": [
+                {
+                    "pdno": "005930",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "hldg_qty": "2",
+                }
+            ]
+        }
+        proposal = {
+            "status": "proposed",
+            "cash_weight": 0.9,
+            "allocations": [
+                {
+                    "symbol": "005930",
+                    "target_weight": 0.1,
+                    "source_urls": ["https://example.com/source"],
+                }
+            ],
+        }
+
+        plan = build_proposal_risk_plan(snapshot, proposal)
+        codes = {item.code for item in self.engine.evaluate_proposal(plan)}
+
+        self.assertIn("stale_quote", codes)
 
 
 if __name__ == "__main__":

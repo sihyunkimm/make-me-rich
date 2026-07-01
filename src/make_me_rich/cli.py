@@ -13,7 +13,12 @@ from make_me_rich.config import ConfigError, KisSettings, OpenAISettings
 from make_me_rich.dashboard import serve_dashboard
 from make_me_rich.kis import KisApiError, KisClient
 from make_me_rich.openai_client import OpenAIApiError, OpenAIClient
-from make_me_rich.risk import RiskEngine, RiskPolicy, RiskPolicyError
+from make_me_rich.risk import (
+    RiskEngine,
+    RiskPolicy,
+    RiskPolicyError,
+    build_proposal_risk_plan,
+)
 from make_me_rich.research import (
     ResearchContextError,
     ensure_research_context_fresh,
@@ -215,6 +220,11 @@ def _run_shadow(args: argparse.Namespace) -> None:
         analysis_id, analysis = _save_analysis(
             store, snapshot, args.env_file, args.max_context_age_minutes
         )
+        if analysis["result"].get("proposal", {}).get("status") == "proposed":
+            store.update_operation(operation_id, "risk_checking")
+            _save_proposal_risk_evaluation(
+                store, snapshot, analysis["result"]["proposal"], args.risk_policy
+            )
         store.complete_operation(operation_id, analysis_id=analysis_id)
     except Exception as exc:
         store.fail_operation(operation_id, str(exc))
@@ -223,6 +233,23 @@ def _run_shadow(args: argparse.Namespace) -> None:
     print(f"스냅샷 저장 완료: #{snapshot_id}")
     print(f"섀도 분석 저장 완료: #{analysis_id}")
     print(analysis["result"]["summary"])
+
+
+def _save_proposal_risk_evaluation(
+    store: SnapshotStore,
+    snapshot: dict[str, Any],
+    proposal: dict[str, Any],
+    policy_path: Path,
+) -> int:
+    policy = RiskPolicy.from_toml(policy_path)
+    plan = build_proposal_risk_plan(snapshot, proposal)
+    violations = RiskEngine(policy).evaluate_proposal(plan)
+    serialized_violations = [
+        {"code": violation.code, "message": violation.message}
+        for violation in violations
+    ]
+    policy_hash = hashlib.sha256(policy_path.read_bytes()).hexdigest()
+    return store.save_risk_evaluation(policy_hash, plan, serialized_violations)
 
 
 def _run_scheduler(args: argparse.Namespace) -> None:

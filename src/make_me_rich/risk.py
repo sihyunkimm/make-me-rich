@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import tomllib
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -103,6 +104,22 @@ class RiskEngine:
         self.policy = policy
 
     def evaluate(self, plan: dict[str, Any]) -> list[RiskViolation]:
+        violations = self.evaluate_proposal(plan)
+        if self._number(plan, "order_count") > self.policy.max_orders_per_trading_day:
+            violations.append(RiskViolation("max_orders", "거래일 최대 주문 횟수를 초과합니다."))
+        if self._number(plan, "turnover") > self.policy.max_daily_turnover:
+            violations.append(RiskViolation("max_turnover", "거래일 최대 회전율을 초과합니다."))
+        if self._number(plan, "daily_loss") > self.policy.max_daily_loss:
+            violations.append(RiskViolation("max_daily_loss", "거래일 손실 제한을 초과합니다."))
+        if self._number(plan, "drawdown") > self.policy.max_drawdown:
+            violations.append(RiskViolation("max_drawdown", "최대 낙폭 제한을 초과합니다."))
+        if not self.policy.allow_market_orders and plan.get("contains_market_order") is True:
+            violations.append(RiskViolation("market_order", "시장가 주문은 허용되지 않습니다."))
+        if not self.policy.allow_ai_policy_changes and plan.get("ai_policy_changed") is True:
+            violations.append(RiskViolation("ai_policy_change", "AI는 리스크 정책을 변경할 수 없습니다."))
+        return violations
+
+    def evaluate_proposal(self, plan: dict[str, Any]) -> list[RiskViolation]:
         allocations = plan.get("allocations")
         if not isinstance(allocations, list) or any(not isinstance(item, dict) for item in allocations):
             raise RiskPolicyError("리스크 계획 allocations는 객체 배열이어야 합니다.")
@@ -144,20 +161,8 @@ class RiskEngine:
         self._check_group_limits(country_weights, self.policy.max_country_weight, "max_country_weight", violations)
         self._check_group_limits(currency_weights, self.policy.max_currency_weight, "max_currency_weight", violations)
 
-        if self._number(plan, "order_count") > self.policy.max_orders_per_trading_day:
-            violations.append(RiskViolation("max_orders", "거래일 최대 주문 횟수를 초과합니다."))
-        if self._number(plan, "turnover") > self.policy.max_daily_turnover:
-            violations.append(RiskViolation("max_turnover", "거래일 최대 회전율을 초과합니다."))
-        if self._number(plan, "daily_loss") > self.policy.max_daily_loss:
-            violations.append(RiskViolation("max_daily_loss", "거래일 손실 제한을 초과합니다."))
-        if self._number(plan, "drawdown") > self.policy.max_drawdown:
-            violations.append(RiskViolation("max_drawdown", "최대 낙폭 제한을 초과합니다."))
-        if not self.policy.allow_market_orders and plan.get("contains_market_order") is True:
-            violations.append(RiskViolation("market_order", "시장가 주문은 허용되지 않습니다."))
         if self.policy.require_source_attribution and plan.get("all_sources_attributed") is not True:
             violations.append(RiskViolation("source_attribution", "출처가 없는 판단이 포함되어 있습니다."))
-        if not self.policy.allow_ai_policy_changes and plan.get("ai_policy_changed") is True:
-            violations.append(RiskViolation("ai_policy_change", "AI는 리스크 정책을 변경할 수 없습니다."))
         return violations
 
     @staticmethod
@@ -180,3 +185,65 @@ class RiskEngine:
         for name, weight in weights.items():
             if weight > limit:
                 violations.append(RiskViolation(code, f"{name} 비중 {weight:.2%}가 한도를 초과합니다."))
+
+
+MARKET_COUNTRIES = {
+    "KRX": "KR",
+    "NASD": "US",
+    "NYSE": "US",
+    "AMEX": "US",
+    "SEHK": "HK",
+    "SHAA": "CN",
+    "SZAA": "CN",
+    "TKSE": "JP",
+    "HASE": "VN",
+    "VNSE": "VN",
+}
+
+
+def build_proposal_risk_plan(
+    snapshot: dict[str, Any],
+    proposal: dict[str, Any],
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    positions = {
+        str(position.get("pdno")): position
+        for position in snapshot.get("positions") or []
+        if float(position.get("hldg_qty") or 0) != 0
+    }
+    allocations = []
+    for proposed in proposal.get("allocations") or []:
+        symbol = str(proposed.get("symbol") or "")
+        position = positions.get(symbol)
+        if not position:
+            raise RiskPolicyError(f"제안 종목을 계좌에서 찾을 수 없습니다: {symbol or '-'}")
+        market = str(position.get("market") or "UNKNOWN")
+        quote_age = _quote_age_seconds(position, current_time)
+        allocations.append(
+            {
+                "symbol": symbol,
+                "country": MARKET_COUNTRIES.get(market, "UNKNOWN"),
+                "currency": str(position.get("currency") or "UNKNOWN"),
+                "target_weight": proposed.get("target_weight"),
+                "quote_age_seconds": quote_age,
+            }
+        )
+    return {
+        "evaluation_scope": "proposal",
+        "allocations": allocations,
+        "cash_weight": proposal.get("cash_weight"),
+        "all_sources_attributed": all(
+            bool(item.get("source_urls")) for item in proposal.get("allocations") or []
+        ),
+    }
+
+
+def _quote_age_seconds(position: dict[str, Any], now: datetime) -> int:
+    try:
+        captured_at = datetime.fromisoformat(
+            str(position["market_data"]["captured_at"])
+        ).astimezone(timezone.utc)
+    except (KeyError, TypeError, ValueError):
+        return 10**9
+    return max(0, int((now - captured_at).total_seconds()))
