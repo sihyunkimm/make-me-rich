@@ -208,6 +208,13 @@ class SnapshotStoreTests(unittest.TestCase):
 
         self.assertEqual("unresponsive", status["status"])
 
+    def test_schedule_slot_can_only_be_claimed_once(self):
+        first = self.store.claim_schedule_slot("2026-07-02@09:10")
+        second = self.store.claim_schedule_slot("2026-07-02@09:10")
+
+        self.assertTrue(first)
+        self.assertFalse(second)
+
 
 if __name__ == "__main__":
     unittest.main()

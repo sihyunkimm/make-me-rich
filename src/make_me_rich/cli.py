@@ -279,7 +279,10 @@ def _run_scheduler(args: argparse.Namespace) -> None:
             store.save_scheduler_status(
                 "running", settings.next_run(current_time).isoformat()
             )
-            scheduler.run_pending(current_time, run_shadow)
+            slot = settings.due_slot(current_time)
+            if slot:
+                callback = run_shadow if store.claim_schedule_slot(slot) else lambda: None
+                scheduler.run_pending(current_time, callback)
             time.sleep(settings.poll_interval_seconds)
     except KeyboardInterrupt:
         print("섀도 스케줄러 종료")

@@ -101,6 +101,14 @@ class SnapshotStore:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS schedule_slots (
+                    slot_key TEXT PRIMARY KEY,
+                    claimed_at TEXT NOT NULL
+                )
+                """
+            )
 
     def save_balance(
         self,
@@ -474,6 +482,24 @@ class SnapshotStore:
             "updated_at": row["updated_at"],
             "next_run_at": row["next_run_at"],
         }
+
+    def claim_schedule_slot(
+        self,
+        slot_key: str,
+        *,
+        claimed_at: datetime | None = None,
+    ) -> bool:
+        self.initialize()
+        timestamp = (claimed_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        with self._connect() as connection:
+            try:
+                connection.execute(
+                    "INSERT INTO schedule_slots (slot_key, claimed_at) VALUES (?, ?)",
+                    (slot_key, timestamp.isoformat()),
+                )
+            except sqlite3.IntegrityError:
+                return False
+        return True
 
     def health(
         self,
