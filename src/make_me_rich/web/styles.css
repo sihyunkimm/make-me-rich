@@ -147,6 +147,8 @@ main { padding-bottom: 48px; }
   border-bottom: 1px solid var(--border);
 }
 .operation-current p { margin: 1px 0 0; color: #334139; font-size: 0.82rem; line-height: 1.55; }
+.operation-copy { min-width: 0; }
+.operation-copy p + p { margin-top: 5px; color: var(--muted); font-size: 0.75rem; }
 .operation-history { margin: 0; padding: 0; list-style: none; background: var(--surface); }
 .operation-history li {
   min-height: 52px;

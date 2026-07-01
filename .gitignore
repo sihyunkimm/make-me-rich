@@ -20,3 +20,4 @@ build/
 *.sqlite3
 logs/
 data/private/
+config/schedule.toml

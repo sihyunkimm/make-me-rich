@@ -79,6 +79,17 @@ python scripts/kis_check.py shadow-run
 
 이 명령도 읽기 전용이며 KIS 주문 API를 호출하지 않습니다.
 
+## 섀도 스케줄러
+
+평일 지정 시각에 `shadow-run`을 자동 실행하려면 예시 설정을 복사한 뒤 스케줄러를 실행합니다. 기본 예시는 `Asia/Seoul` 기준 평일 09:10 하루 1회이며 주문을 제출하지 않습니다.
+
+```powershell
+Copy-Item config/schedule.example.toml config/schedule.toml
+python scripts/kis_check.py schedule
+```
+
+`schedule` 프로세스가 실행 중일 때만 예약 작업이 동작합니다. 관리 페이지는 설정된 실행 시각과 다음 예정 시각, 각 실행의 성공·실패 단계를 표시합니다. 동일한 스케줄러 프로세스에서는 같은 예약 분에 한 번만 실행합니다.
+
 단위 테스트는 실제 API를 호출하지 않습니다.
 
 ```powershell

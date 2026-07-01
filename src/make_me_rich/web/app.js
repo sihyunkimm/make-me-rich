@@ -31,6 +31,7 @@ const elements = {
   operationStatus: document.querySelector("#operation-status"),
   operationSummary: document.querySelector("#operation-summary"),
   operationHistory: document.querySelector("#operation-history"),
+  scheduleSummary: document.querySelector("#schedule-summary"),
 };
 
 const number = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
@@ -239,6 +240,20 @@ function renderOperations(latest, history) {
   }
 }
 
+function renderSchedule(schedule) {
+  if (!schedule?.configured) {
+    elements.scheduleSummary.textContent = schedule?.error
+      ? `스케줄 오류 · ${schedule.error}`
+      : "스케줄 미설정 · config/schedule.toml 파일이 필요합니다.";
+    return;
+  }
+  const weekdays = schedule.weekdays.length === 5
+    && schedule.weekdays.every((value, index) => value === index + 1)
+    ? "평일"
+    : schedule.weekdays.join(", ");
+  elements.scheduleSummary.textContent = `${weekdays} ${schedule.times.join(", ")} · 다음 ${new Date(schedule.next_run_at).toLocaleString("ko-KR")}`;
+}
+
 function renderList(container, items, mapItem = (item) => item) {
   container.replaceChildren();
   for (const item of items || []) {
@@ -406,6 +421,7 @@ async function loadDashboard() {
       researchResponse,
       latestOperationResponse,
       operationHistoryResponse,
+      scheduleResponse,
     ] = await Promise.all([
       fetch("/api/snapshots/latest", { cache: "no-store" }),
       fetch("/api/snapshots?limit=20", { cache: "no-store" }),
@@ -417,6 +433,7 @@ async function loadDashboard() {
       fetch("/api/research/latest", { cache: "no-store" }),
       fetch("/api/operations/latest", { cache: "no-store" }),
       fetch("/api/operations?limit=20", { cache: "no-store" }),
+      fetch("/api/schedule", { cache: "no-store" }),
     ]);
     if (
       !latestResponse.ok
@@ -429,6 +446,7 @@ async function loadDashboard() {
       || !researchResponse.ok
       || !latestOperationResponse.ok
       || !operationHistoryResponse.ok
+      || !scheduleResponse.ok
     ) {
       throw new Error("API request failed");
     }
@@ -444,6 +462,7 @@ async function loadDashboard() {
       await latestOperationResponse.json(),
       await operationHistoryResponse.json(),
     );
+    renderSchedule(await scheduleResponse.json());
   } catch {
     elements.statusDot.className = "status-dot error";
     elements.statusLabel.textContent = "연결 오류";

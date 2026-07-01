@@ -1,0 +1,5 @@
+[schedule]
+timezone = "Asia/Seoul"
+times = ["09:10"]
+weekdays = [1, 2, 3, 4, 5]
+poll_interval_seconds = 30

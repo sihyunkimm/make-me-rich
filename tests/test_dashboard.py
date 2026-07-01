@@ -1,5 +1,6 @@
 import unittest
-from unittest.mock import Mock
+from pathlib import Path
+from unittest.mock import Mock, patch
 
 from make_me_rich.dashboard import DashboardHandler
 
@@ -76,6 +77,20 @@ class DashboardHandlerTests(unittest.TestCase):
 
         handler.server.store.latest_operation.assert_called_once_with()
         handler._send_json.assert_called_once_with({"status": "completed"})
+
+    @patch("make_me_rich.dashboard.schedule_status")
+    def test_schedule_route_uses_server_config(self, status):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.path = "/api/schedule"
+        handler.server = Mock()
+        handler.server.schedule_config = Path("config/schedule.toml")
+        handler._send_json = Mock()
+        status.return_value = {"configured": True}
+
+        handler.do_GET()
+
+        status.assert_called_once_with(Path("config/schedule.toml"))
+        handler._send_json.assert_called_once_with({"configured": True})
 
 
 if __name__ == "__main__":

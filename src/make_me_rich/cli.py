@@ -19,6 +19,7 @@ from make_me_rich.research import (
     ensure_research_context_fresh,
     validate_research_context,
 )
+from make_me_rich.scheduler import ScheduleError, ScheduleSettings, ShadowScheduler
 from make_me_rich.storage import SnapshotStore
 
 
@@ -224,6 +225,34 @@ def _run_shadow(args: argparse.Namespace) -> None:
     print(analysis["result"]["summary"])
 
 
+def _run_scheduler(args: argparse.Namespace) -> None:
+    settings = ScheduleSettings.from_toml(args.schedule_config)
+    scheduler = ShadowScheduler(settings)
+    next_run = settings.next_run()
+    print(
+        f"섀도 스케줄러 시작: {settings.timezone_name} "
+        f"{', '.join(settings.times)} (다음 실행 {next_run.isoformat()})"
+    )
+
+    def run_shadow() -> None:
+        try:
+            _run_shadow(args)
+        except (
+            ConfigError,
+            KisApiError,
+            OpenAIApiError,
+            ResearchContextError,
+        ) as exc:
+            print(f"예약 실행 오류: {exc}", file=sys.stderr)
+
+    try:
+        while True:
+            scheduler.run_pending(datetime.now(timezone.utc), run_shadow)
+            time.sleep(settings.poll_interval_seconds)
+    except KeyboardInterrupt:
+        print("섀도 스케줄러 종료")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="KIS 읽기 전용 계좌 관리 도구")
     parser.add_argument(
@@ -235,6 +264,7 @@ def build_parser() -> argparse.ArgumentParser:
             "snapshot",
             "analyze",
             "shadow-run",
+            "schedule",
             "risk-check",
             "context-import",
             "serve",
@@ -264,6 +294,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--plan", type=Path, help="검사할 리스크 계획 JSON 파일")
     parser.add_argument("--context-file", type=Path, help="가져올 연구 컨텍스트 JSON 파일")
     parser.add_argument(
+        "--schedule-config",
+        type=Path,
+        default=Path("config/schedule.toml"),
+        help="섀도 실행 스케줄 TOML 파일",
+    )
+    parser.add_argument(
         "--risk-policy",
         type=Path,
         default=Path("config/risk-policy.example.toml"),
@@ -276,7 +312,11 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.command == "serve":
-            serve_dashboard(args.db, args.host, args.port)
+            serve_dashboard(args.db, args.host, args.port, args.schedule_config)
+            return 0
+
+        if args.command == "schedule":
+            _run_scheduler(args)
             return 0
 
         if args.command == "risk-check":
@@ -365,6 +405,7 @@ def main(argv: list[str] | None = None) -> int:
         OpenAIApiError,
         RiskPolicyError,
         ResearchContextError,
+        ScheduleError,
     ) as exc:
         print(f"오류: {exc}", file=sys.stderr)
         return 1

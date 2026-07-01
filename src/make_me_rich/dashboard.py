@@ -6,15 +6,22 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from make_me_rich.storage import SnapshotStore
+from make_me_rich.scheduler import schedule_status
 
 
 WEB_ROOT = Path(__file__).parent / "web"
 
 
 class DashboardServer(ThreadingHTTPServer):
-    def __init__(self, address: tuple[str, int], store: SnapshotStore) -> None:
+    def __init__(
+        self,
+        address: tuple[str, int],
+        store: SnapshotStore,
+        schedule_config: Path,
+    ) -> None:
         super().__init__(address, DashboardHandler)
         self.store = store
+        self.schedule_config = schedule_config
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -24,6 +31,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         if parsed.path == "/api/health":
             self._send_json(self.server.store.health())
+            return
+        if parsed.path == "/api/schedule":
+            self._send_json(schedule_status(self.server.schedule_config))
             return
         if parsed.path == "/api/risk/latest":
             self._send_json(self.server.store.latest_risk_evaluation())
@@ -102,10 +112,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return
 
 
-def serve_dashboard(database: Path, host: str = "127.0.0.1", port: int = 8000) -> None:
+def serve_dashboard(
+    database: Path,
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    schedule_config: Path = Path("config/schedule.toml"),
+) -> None:
     store = SnapshotStore(database)
     store.initialize()
-    server = DashboardServer((host, port), store)
+    server = DashboardServer((host, port), store, schedule_config)
     print(f"관리 페이지: http://{host}:{port}")
     try:
         server.serve_forever()
