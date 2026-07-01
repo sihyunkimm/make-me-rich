@@ -155,6 +155,35 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual("research_context.saved", event["event_type"])
         self.assertEqual(["fx", "news"], event["payload"]["categories"])
 
+    def test_operation_run_tracks_successful_workflow(self):
+        run_id = self.store.start_operation("shadow-run")
+        snapshot_id = self.store.save_balance({"positions": [], "summary": []}, "paper")
+        self.store.update_operation(run_id, "analyzing", snapshot_id=snapshot_id)
+        analysis_id = self.store.save_analysis(
+            snapshot_id, "model", "response", {"decision": "hold"}
+        )
+        self.store.complete_operation(run_id, analysis_id=analysis_id)
+
+        run = self.store.latest_operation()
+
+        self.assertEqual(run_id, run["id"])
+        self.assertEqual("completed", run["status"])
+        self.assertEqual("completed", run["stage"])
+        self.assertEqual(snapshot_id, run["snapshot_id"])
+        self.assertEqual(analysis_id, run["analysis_id"])
+        self.assertIsNotNone(run["completed_at"])
+
+    def test_operation_run_tracks_failure(self):
+        run_id = self.store.start_operation("shadow-run")
+
+        self.store.update_operation(run_id, "collecting_snapshot")
+        self.store.fail_operation(run_id, "KIS 잔고 조회 실패")
+
+        run = self.store.operation_history(limit=1)[0]
+        self.assertEqual("failed", run["status"])
+        self.assertEqual("collecting_snapshot", run["stage"])
+        self.assertEqual("KIS 잔고 조회 실패", run["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

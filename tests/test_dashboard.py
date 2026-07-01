@@ -53,6 +53,30 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server.store.latest_research_context.assert_called_once_with()
         handler._send_json.assert_called_once_with({"id": 1})
 
+    def test_operation_history_route_uses_requested_limit(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.path = "/api/operations?limit=7"
+        handler.server = Mock()
+        handler.server.store.operation_history.return_value = [{"id": 1}]
+        handler._send_json = Mock()
+
+        handler.do_GET()
+
+        handler.server.store.operation_history.assert_called_once_with(7)
+        handler._send_json.assert_called_once_with([{"id": 1}])
+
+    def test_latest_operation_route_returns_store_result(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.path = "/api/operations/latest"
+        handler.server = Mock()
+        handler.server.store.latest_operation.return_value = {"status": "completed"}
+        handler._send_json = Mock()
+
+        handler.do_GET()
+
+        handler.server.store.latest_operation.assert_called_once_with()
+        handler._send_json.assert_called_once_with({"status": "completed"})
+
 
 if __name__ == "__main__":
     unittest.main()

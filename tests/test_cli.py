@@ -121,6 +121,31 @@ class CliTests(unittest.TestCase):
             self.assertEqual(1, store.latest()["id"])
             self.assertEqual(1, store.latest_analysis()["snapshot_id"])
             self.assertEqual("hold", store.latest_analysis()["result"]["decision"])
+            self.assertEqual("completed", store.latest_operation()["status"])
+            self.assertEqual(1, store.latest_operation()["snapshot_id"])
+            self.assertEqual(1, store.latest_operation()["analysis_id"])
+
+    def test_shadow_run_records_failure_stage(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            database = Path(temporary_directory) / "shadow.db"
+            with (
+                patch(
+                    "make_me_rich.cli.KisSettings.from_env",
+                    return_value=KisSettings("paper", "key", "secret", "12345678"),
+                ),
+                patch("make_me_rich.cli.KisClient"),
+                patch(
+                    "make_me_rich.cli._collect_snapshot",
+                    side_effect=OpenAIApiError("잔고 조회 실패"),
+                ),
+            ):
+                exit_code = main(["shadow-run", "--db", str(database)])
+
+            run = SnapshotStore(database).latest_operation()
+            self.assertEqual(1, exit_code)
+            self.assertEqual("failed", run["status"])
+            self.assertEqual("collecting_snapshot", run["stage"])
+            self.assertEqual("잔고 조회 실패", run["error"])
 
 
 if __name__ == "__main__":

@@ -27,6 +27,10 @@ const elements = {
   riskViolations: document.querySelector("#risk-violations"),
   researchMeta: document.querySelector("#research-meta"),
   researchItems: document.querySelector("#research-items"),
+  operationMeta: document.querySelector("#operation-meta"),
+  operationStatus: document.querySelector("#operation-status"),
+  operationSummary: document.querySelector("#operation-summary"),
+  operationHistory: document.querySelector("#operation-history"),
 };
 
 const number = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
@@ -161,6 +165,78 @@ function renderHealth(health) {
   const [className, label] = states[health?.status] || ["error", "상태 오류"];
   elements.statusDot.className = `status-dot ${className}`;
   elements.statusLabel.textContent = label;
+}
+
+function renderOperations(latest, history) {
+  const statusLabels = {
+    running: "RUNNING",
+    completed: "COMPLETED",
+    failed: "FAILED",
+  };
+  const statusClasses = {
+    running: "review",
+    completed: "hold",
+    failed: "blocked",
+  };
+  const stageLabels = {
+    starting: "시작 준비",
+    collecting_snapshot: "계좌 수집",
+    enriching_market_data: "시세 보강",
+    analyzing: "AI 분석",
+    completed: "완료",
+  };
+
+  elements.operationHistory.replaceChildren();
+  if (!latest) {
+    elements.operationMeta.textContent = "";
+    elements.operationStatus.textContent = "실행 없음";
+    elements.operationStatus.className = "decision";
+    elements.operationSummary.textContent = "저장된 자동 운용 실행이 없습니다.";
+    return;
+  }
+
+  elements.operationMeta.textContent = `#${latest.id} · ${new Date(latest.started_at).toLocaleString("ko-KR")}`;
+  elements.operationStatus.textContent = statusLabels[latest.status] || latest.status.toUpperCase();
+  elements.operationStatus.className = `decision ${statusClasses[latest.status] || ""}`;
+  if (latest.status === "failed") {
+    elements.operationSummary.textContent = `${stageLabels[latest.stage] || latest.stage} 실패 · ${latest.error || "원인 미상"}`;
+  } else if (latest.status === "running") {
+    elements.operationSummary.textContent = `${stageLabels[latest.stage] || latest.stage} 단계가 진행 중입니다.`;
+  } else {
+    const references = [
+      latest.snapshot_id ? `스냅샷 #${latest.snapshot_id}` : null,
+      latest.analysis_id ? `분석 #${latest.analysis_id}` : null,
+    ].filter(Boolean);
+    elements.operationSummary.textContent = references.join(" · ") || "자동 운용이 완료됐습니다.";
+  }
+
+  for (const operation of history) {
+    const item = document.createElement("li");
+    const started = new Date(operation.started_at);
+    const completed = operation.completed_at ? new Date(operation.completed_at) : null;
+    const elapsed = completed
+      ? `${Math.max(0, Math.round((completed - started) / 1000))}초`
+      : "진행 중";
+    const detail = operation.error
+      || [operation.snapshot_id ? `스냅샷 #${operation.snapshot_id}` : null, operation.analysis_id ? `분석 #${operation.analysis_id}` : null]
+        .filter(Boolean)
+        .join(" · ")
+      || stageLabels[operation.stage]
+      || operation.stage;
+    for (const value of [
+      started.toLocaleString("ko-KR"),
+      statusLabels[operation.status] || operation.status.toUpperCase(),
+      stageLabels[operation.stage] || operation.stage,
+      elapsed,
+      detail,
+    ]) {
+      const span = document.createElement("span");
+      span.textContent = value;
+      item.append(span);
+    }
+    item.classList.add(operation.status);
+    elements.operationHistory.append(item);
+  }
 }
 
 function renderList(container, items, mapItem = (item) => item) {
@@ -328,6 +404,8 @@ async function loadDashboard() {
       healthResponse,
       riskResponse,
       researchResponse,
+      latestOperationResponse,
+      operationHistoryResponse,
     ] = await Promise.all([
       fetch("/api/snapshots/latest", { cache: "no-store" }),
       fetch("/api/snapshots?limit=20", { cache: "no-store" }),
@@ -337,6 +415,8 @@ async function loadDashboard() {
       fetch("/api/health", { cache: "no-store" }),
       fetch("/api/risk/latest", { cache: "no-store" }),
       fetch("/api/research/latest", { cache: "no-store" }),
+      fetch("/api/operations/latest", { cache: "no-store" }),
+      fetch("/api/operations?limit=20", { cache: "no-store" }),
     ]);
     if (
       !latestResponse.ok
@@ -347,6 +427,8 @@ async function loadDashboard() {
       || !healthResponse.ok
       || !riskResponse.ok
       || !researchResponse.ok
+      || !latestOperationResponse.ok
+      || !operationHistoryResponse.ok
     ) {
       throw new Error("API request failed");
     }
@@ -358,6 +440,10 @@ async function loadDashboard() {
     renderHealth(await healthResponse.json());
     renderRiskEvaluation(await riskResponse.json());
     renderResearchContext(await researchResponse.json());
+    renderOperations(
+      await latestOperationResponse.json(),
+      await operationHistoryResponse.json(),
+    );
   } catch {
     elements.statusDot.className = "status-dot error";
     elements.statusLabel.textContent = "연결 오류";

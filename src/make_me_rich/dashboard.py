@@ -31,6 +31,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/research/latest":
             self._send_json(self.server.store.latest_research_context())
             return
+        if parsed.path == "/api/operations/latest":
+            self._send_json(self.server.store.latest_operation())
+            return
+        if parsed.path == "/api/operations":
+            query = parse_qs(parsed.query)
+            try:
+                limit = int(query.get("limit", ["20"])[0])
+            except ValueError:
+                limit = 20
+            self._send_json(self.server.store.operation_history(limit))
+            return
         if parsed.path == "/api/snapshots/latest":
             self._send_json(self.server.store.latest())
             return

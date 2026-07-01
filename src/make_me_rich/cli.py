@@ -194,6 +194,36 @@ def _ensure_snapshot_fresh(
         )
 
 
+def _run_shadow(args: argparse.Namespace) -> None:
+    store = SnapshotStore(args.db)
+    operation_id = store.start_operation("shadow-run")
+    try:
+        settings = KisSettings.from_env(args.env_file)
+        client = KisClient(settings)
+        store.update_operation(operation_id, "collecting_snapshot")
+        balance = _collect_snapshot(client, settings.environment)
+        store.update_operation(operation_id, "enriching_market_data")
+        _add_market_context(client, balance["positions"])
+        snapshot_id = store.save_balance(balance, settings.environment)
+        store.update_operation(
+            operation_id, "analyzing", snapshot_id=snapshot_id
+        )
+        snapshot = store.latest()
+        if not snapshot or snapshot["id"] != snapshot_id:
+            raise OpenAIApiError("방금 저장한 계좌 스냅샷을 읽을 수 없습니다.")
+        analysis_id, analysis = _save_analysis(
+            store, snapshot, args.env_file, args.max_context_age_minutes
+        )
+        store.complete_operation(operation_id, analysis_id=analysis_id)
+    except Exception as exc:
+        store.fail_operation(operation_id, str(exc))
+        raise
+
+    print(f"스냅샷 저장 완료: #{snapshot_id}")
+    print(f"섀도 분석 저장 완료: #{analysis_id}")
+    print(analysis["result"]["summary"])
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="KIS 읽기 전용 계좌 관리 도구")
     parser.add_argument(
@@ -302,6 +332,10 @@ def main(argv: list[str] | None = None) -> int:
             print(analysis["result"]["summary"])
             return 0
 
+        if args.command == "shadow-run":
+            _run_shadow(args)
+            return 0
+
         settings = KisSettings.from_env(args.env_file)
         client = KisClient(settings)
         if args.command == "token":
@@ -315,22 +349,11 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 0
 
-        if args.command in {"snapshot", "shadow-run"}:
+        if args.command == "snapshot":
             balance = _collect_snapshot(client, settings.environment)
-            if args.command == "shadow-run":
-                _add_market_context(client, balance["positions"])
             store = SnapshotStore(args.db)
             snapshot_id = store.save_balance(balance, settings.environment)
             print(f"스냅샷 저장 완료: #{snapshot_id}")
-            if args.command == "shadow-run":
-                snapshot = store.latest()
-                if not snapshot or snapshot["id"] != snapshot_id:
-                    raise OpenAIApiError("방금 저장한 계좌 스냅샷을 읽을 수 없습니다.")
-                analysis_id, analysis = _save_analysis(
-                    store, snapshot, args.env_file, args.max_context_age_minutes
-                )
-                print(f"섀도 분석 저장 완료: #{analysis_id}")
-                print(analysis["result"]["summary"])
             return 0
 
         balance = client.get_domestic_balance()

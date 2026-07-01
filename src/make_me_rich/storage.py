@@ -74,6 +74,23 @@ class SnapshotStore:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS operation_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    command TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    stage TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    completed_at TEXT,
+                    snapshot_id INTEGER,
+                    analysis_id INTEGER,
+                    error TEXT,
+                    FOREIGN KEY (snapshot_id) REFERENCES account_snapshots(id),
+                    FOREIGN KEY (analysis_id) REFERENCES ai_analyses(id)
+                )
+                """
+            )
 
     def save_balance(
         self,
@@ -312,6 +329,92 @@ class SnapshotStore:
             "content": json.loads(row["content_json"]),
         }
 
+    def start_operation(self, command: str) -> int:
+        self.initialize()
+        timestamp = datetime.now(timezone.utc).isoformat()
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO operation_runs (
+                    command, status, stage, started_at
+                ) VALUES (?, 'running', 'starting', ?)
+                """,
+                (command, timestamp),
+            )
+            return int(cursor.lastrowid)
+
+    def update_operation(
+        self,
+        operation_id: int,
+        stage: str,
+        *,
+        snapshot_id: int | None = None,
+        analysis_id: int | None = None,
+    ) -> None:
+        self.initialize()
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE operation_runs
+                SET stage = ?,
+                    snapshot_id = COALESCE(?, snapshot_id),
+                    analysis_id = COALESCE(?, analysis_id)
+                WHERE id = ? AND status = 'running'
+                """,
+                (stage, snapshot_id, analysis_id, operation_id),
+            )
+
+    def complete_operation(
+        self,
+        operation_id: int,
+        *,
+        snapshot_id: int | None = None,
+        analysis_id: int | None = None,
+    ) -> None:
+        self.initialize()
+        timestamp = datetime.now(timezone.utc).isoformat()
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE operation_runs
+                SET status = 'completed', stage = 'completed', completed_at = ?,
+                    snapshot_id = COALESCE(?, snapshot_id),
+                    analysis_id = COALESCE(?, analysis_id), error = NULL
+                WHERE id = ? AND status = 'running'
+                """,
+                (timestamp, snapshot_id, analysis_id, operation_id),
+            )
+
+    def fail_operation(self, operation_id: int, error: str) -> None:
+        self.initialize()
+        timestamp = datetime.now(timezone.utc).isoformat()
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE operation_runs
+                SET status = 'failed', completed_at = ?, error = ?
+                WHERE id = ? AND status = 'running'
+                """,
+                (timestamp, error[:500], operation_id),
+            )
+
+    def latest_operation(self) -> dict[str, Any] | None:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM operation_runs ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        return self._row_to_operation(row) if row else None
+
+    def operation_history(self, limit: int = 20) -> list[dict[str, Any]]:
+        self.initialize()
+        safe_limit = max(1, min(limit, 100))
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM operation_runs ORDER BY id DESC LIMIT ?", (safe_limit,)
+            ).fetchall()
+        return [self._row_to_operation(row) for row in rows]
+
     def health(
         self,
         max_snapshot_age_minutes: int = 30,
@@ -348,6 +451,20 @@ class SnapshotStore:
             "model": row["model"],
             "response_id": row["response_id"],
             "result": json.loads(row["result_json"]),
+        }
+
+    @staticmethod
+    def _row_to_operation(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "command": row["command"],
+            "status": row["status"],
+            "stage": row["stage"],
+            "started_at": row["started_at"],
+            "completed_at": row["completed_at"],
+            "snapshot_id": row["snapshot_id"],
+            "analysis_id": row["analysis_id"],
+            "error": row["error"],
         }
 
     @staticmethod

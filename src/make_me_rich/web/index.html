@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Make Me Rich</title>
-  <link rel="stylesheet" href="/styles.css?v=6">
+  <link rel="stylesheet" href="/styles.css?v=7">
 </head>
 <body>
   <header class="topbar">
@@ -42,6 +42,21 @@
         <span>해외 평가손익</span>
         <strong id="overseas-profit-loss">-</strong>
       </div>
+    </section>
+
+    <section class="workspace operation-section">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">AUTOMATION RUNS</p>
+          <h2>자동 운용 상태</h2>
+        </div>
+        <span id="operation-meta" class="muted"></span>
+      </div>
+      <div class="operation-current">
+        <span id="operation-status" class="decision">실행 없음</span>
+        <p id="operation-summary">저장된 자동 운용 실행이 없습니다.</p>
+      </div>
+      <ol id="operation-history" class="operation-history"></ol>
     </section>
 
     <section class="workspace analysis-section">
@@ -163,6 +178,6 @@
     </section>
   </main>
 
-  <script src="/app.js?v=7"></script>
+  <script src="/app.js?v=8"></script>
 </body>
 </html>
