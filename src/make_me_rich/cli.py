@@ -13,6 +13,7 @@ from make_me_rich.config import ConfigError, KisSettings, OpenAISettings
 from make_me_rich.dashboard import serve_dashboard
 from make_me_rich.kis import KisApiError, KisClient
 from make_me_rich.openai_client import OpenAIApiError, OpenAIClient
+from make_me_rich.official_sources import OfficialDataError, collect_official_context
 from make_me_rich.risk import (
     RiskEngine,
     RiskPolicy,
@@ -204,6 +205,12 @@ def _run_shadow(args: argparse.Namespace) -> None:
     store = SnapshotStore(args.db)
     operation_id = store.start_operation("shadow-run")
     try:
+        if args.official_research_config.exists():
+            store.update_operation(operation_id, "collecting_research")
+            context = collect_official_context(
+                args.official_research_config, args.env_file
+            )
+            store.save_research_context(context)
         settings = KisSettings.from_env(args.env_file)
         client = KisClient(settings)
         store.update_operation(operation_id, "collecting_snapshot")
@@ -304,6 +311,7 @@ def build_parser() -> argparse.ArgumentParser:
             "schedule",
             "risk-check",
             "context-import",
+            "official-collect",
             "serve",
         ),
         nargs="?",
@@ -335,6 +343,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=Path("config/schedule.toml"),
         help="섀도 실행 스케줄 TOML 파일",
+    )
+    parser.add_argument(
+        "--official-research-config",
+        type=Path,
+        default=Path("config/official-research.toml"),
+        help="ECOS·OpenDART·SEC 공식 데이터 수집 TOML 파일",
     )
     parser.add_argument(
         "--risk-policy",
@@ -396,6 +410,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"연구 컨텍스트 저장 완료: #{context_id}")
             return 0
 
+        if args.command == "official-collect":
+            context = collect_official_context(
+                args.official_research_config, args.env_file
+            )
+            context_id = SnapshotStore(args.db).save_research_context(context)
+            print(f"공식 연구 데이터 저장 완료: #{context_id} ({len(context['items'])}건)")
+            return 0
+
         if args.command == "analyze":
             store = SnapshotStore(args.db)
             snapshot = store.latest()
@@ -440,6 +462,7 @@ def main(argv: list[str] | None = None) -> int:
         ConfigError,
         KisApiError,
         OpenAIApiError,
+        OfficialDataError,
         RiskPolicyError,
         ResearchContextError,
         ScheduleError,

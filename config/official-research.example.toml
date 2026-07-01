@@ -1,0 +1,20 @@
+version = 1
+
+# Confirm series and item codes in the ECOS statistics search before use.
+[ecos]
+series = [
+  { stat_code = "731Y001", cycle = "D", item_code = "0000001", category = "fx", lookback_days = 7 }
+]
+
+[dart]
+lookback_days = 3
+companies = [
+  { symbol = "005930", corp_code = "00126380" }
+]
+
+[sec]
+lookback_days = 3
+max_items_per_company = 20
+companies = [
+  { symbol = "AAPL", cik = "0000320193", forms = ["8-K", "10-Q", "10-K"] }
+]

@@ -21,3 +21,4 @@ build/
 logs/
 data/private/
 config/schedule.toml
+config/official-research.toml

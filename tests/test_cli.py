@@ -17,6 +17,42 @@ from make_me_rich.storage import SnapshotStore
 
 
 class CliTests(unittest.TestCase):
+    @patch("make_me_rich.cli.collect_official_context")
+    def test_official_collect_saves_context(self, collect):
+        context = {
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+            "items": [
+                {
+                    "category": "filing",
+                    "title": "Apple 8-K",
+                    "summary": "공식 공시",
+                    "symbols": ["AAPL"],
+                    "source": {
+                        "name": "U.S. SEC EDGAR",
+                        "url": "https://www.sec.gov/example",
+                        "published_at": datetime.now(timezone.utc).isoformat(),
+                    },
+                }
+            ],
+        }
+        collect.return_value = context
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            database = Path(temporary_directory) / "official.db"
+            config = Path(temporary_directory) / "official.toml"
+            config.write_text("version = 1", encoding="utf-8")
+
+            exit_code = main(
+                [
+                    "official-collect",
+                    "--db",
+                    str(database),
+                    "--official-research-config",
+                    str(config),
+                ]
+            )
+
+            self.assertEqual(0, exit_code)
+            self.assertEqual(context, SnapshotStore(database).latest_research_context()["content"])
     @patch("make_me_rich.cli.time.sleep", side_effect=KeyboardInterrupt)
     def test_scheduler_records_stopped_status_on_exit(self, sleep):
         with tempfile.TemporaryDirectory() as temporary_directory:

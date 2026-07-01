@@ -29,6 +29,7 @@ AI는 시장 데이터, 뉴스, 공시, 환율, 컨센서스와 계좌 상태를
 - 보유 종목과 수집 이력을 보는 로컬 관리 페이지
 - OpenAI Responses API 기반 읽기 전용 섀도 분석
 - 출처가 확인된 연구 컨텍스트 적재와 AI 입력 연결
+- 한국은행 ECOS·금융감독원 OpenDART·미국 SEC EDGAR 공식 데이터 수집
 - 현재 보유 종목 범위의 출처 기반 목표 포트폴리오 제안
 - 목표 제안의 집중도·현금·시세 신선도 사전 리스크 검사
 - 섀도 실행 성공·실패 단계 기록과 평일 예약 실행
@@ -143,6 +144,24 @@ python scripts/kis_check.py context-import --context-file config/research-contex
 
 허용 카테고리는 `market`, `news`, `fx`, `consensus`, `filing`이며 출처나 시간대가 없는 항목은 저장하지 않습니다.
 최신 컨텍스트가 있으면 `analyze`와 `shadow-run` 입력에 포함되며 기본 120분보다 오래된 데이터는 분석 전에 거부합니다.
+
+### 공식 데이터 자동 수집
+
+기사 본문 스크래핑이나 불명확한 뉴스 집계를 사용하지 않고 기관이 제공하는 공식 API의 경제통계와 공시 사실만 수집합니다.
+
+1. [한국은행 ECOS](https://ecos.bok.or.kr/)에서 인증키를 발급받아 `.env`의 `ECOS_API_KEY`에 입력합니다.
+2. [금융감독원 OpenDART](https://opendart.fss.or.kr/)에서 인증키를 발급받아 `.env`의 `DART_API_KEY`에 입력합니다.
+3. SEC는 API 키가 없지만 공식 호출 정책에 따라 `.env`의 `SEC_USER_AGENT`를 `앱이름 연락이메일` 형식으로 설정합니다.
+4. 예시 설정을 복사하고 추적할 통계·회사만 남긴 뒤 수집합니다.
+
+```powershell
+Copy-Item config/official-research.example.toml config/official-research.toml
+python scripts/kis_check.py official-collect
+```
+
+`config/official-research.toml`이 있으면 `shadow-run`과 스케줄러가 분석 전에 자동 수집합니다. ECOS 통계·항목 코드는 ECOS 통계검색에서 확인해야 하며, 국내 종목은 OpenDART 고유번호, 미국 종목은 SEC CIK가 필요합니다. 로컬 설정 파일과 API 키는 Git에서 제외됩니다.
+
+저장하는 내용은 짧은 사실 요약, 기준 시각, 종목 코드와 공식 원문 링크입니다. 공시 본문을 복제하지 않으며 무료 공식 출처가 아닌 뉴스 기사와 증권사 컨센서스는 포함하지 않습니다. 각 API의 약관과 호출 제한은 사용자가 발급 시 동의한 최신 조건을 따릅니다.
 
 ## 권장 실행 주기
 

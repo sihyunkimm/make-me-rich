@@ -1,8 +1,17 @@
+import os
+import tempfile
 import unittest
 from datetime import datetime, timezone
-from unittest.mock import Mock
+from pathlib import Path
+from unittest.mock import Mock, patch
 
-from make_me_rich.official_sources import DartClient, EcosClient, SecClient
+from make_me_rich.official_sources import (
+    DartClient,
+    EcosClient,
+    OfficialDataError,
+    SecClient,
+    collect_official_context,
+)
 
 
 class EcosClientTests(unittest.TestCase):
@@ -87,6 +96,86 @@ class SecClientTests(unittest.TestCase):
         self.assertIn("320193", items[0]["source"]["url"])
         headers = client._get_json.call_args.args[1]
         self.assertEqual("make-me-rich test@example.com", headers["User-Agent"])
+
+
+class OfficialContextCollectorTests(unittest.TestCase):
+    @patch("make_me_rich.official_sources.SecClient.fetch_filings")
+    def test_collects_only_configured_official_sources(self, fetch_filings):
+        fetch_filings.return_value = [
+            {
+                "category": "filing",
+                "title": "Apple Inc. 8-K",
+                "summary": "SEC EDGAR 8-K filing",
+                "symbols": ["AAPL"],
+                "source": {
+                    "name": "U.S. SEC EDGAR",
+                    "url": "https://www.sec.gov/Archives/example.htm",
+                    "published_at": "2026-07-01T00:00:00+00:00",
+                },
+            }
+        ]
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "official.toml"
+            path.write_text(
+                """
+version = 1
+[sec]
+lookback_days = 3
+companies = [
+  { symbol = "AAPL", cik = "0000320193", forms = ["8-K"] }
+]
+""".strip(),
+                encoding="utf-8",
+            )
+            with patch.dict(
+                os.environ,
+                {"SEC_USER_AGENT": "make-me-rich test@example.com"},
+                clear=True,
+            ):
+                context = collect_official_context(
+                    path,
+                    Path("missing.env"),
+                    now=datetime(2026, 7, 1, 3, tzinfo=timezone.utc),
+                )
+
+        self.assertEqual(1, len(context["items"]))
+        self.assertEqual("AAPL", context["items"][0]["symbols"][0])
+        fetch_filings.assert_called_once_with(
+            "0000320193", "AAPL", forms={"8-K"}
+        )
+
+    def test_missing_provider_credential_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "official.toml"
+            path.write_text(
+                'version = 1\n[ecos]\nseries = [{ stat_code = "x", cycle = "D", item_code = "y" }]',
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {}, clear=True):
+                with self.assertRaisesRegex(OfficialDataError, "ECOS_API_KEY"):
+                    collect_official_context(path, Path("missing.env"))
+
+    @patch("make_me_rich.official_sources.SecClient.fetch_filings", return_value=[])
+    def test_records_successful_no_filing_result(self, fetch_filings):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            path = Path(temporary_directory) / "official.toml"
+            path.write_text(
+                'version = 1\n[sec]\ncompanies = [{ symbol = "AAPL", cik = "0000320193" }]',
+                encoding="utf-8",
+            )
+            with patch.dict(
+                os.environ,
+                {"SEC_USER_AGENT": "make-me-rich test@example.com"},
+                clear=True,
+            ):
+                context = collect_official_context(
+                    path,
+                    Path("missing.env"),
+                    now=datetime(2026, 7, 1, 3, tzinfo=timezone.utc),
+                )
+
+        self.assertEqual(1, len(context["items"]))
+        self.assertIn("공시 없음", context["items"][0]["summary"])
 
 
 if __name__ == "__main__":

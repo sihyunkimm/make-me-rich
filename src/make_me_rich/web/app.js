@@ -183,6 +183,7 @@ function renderOperations(latest, history) {
   };
   const stageLabels = {
     starting: "시작 준비",
+    collecting_research: "공식 데이터 수집",
     collecting_snapshot: "계좌 수집",
     enriching_market_data: "시세 보강",
     analyzing: "AI 분석",

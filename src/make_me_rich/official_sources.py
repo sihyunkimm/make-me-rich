@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+import os
+import time
+import tomllib
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+
+from make_me_rich.config import load_dotenv
+from make_me_rich.research import validate_research_context
 
 
 class OfficialDataError(RuntimeError):
@@ -162,10 +169,7 @@ class SecClient(_JsonClient):
         normalized_cik = cik.zfill(10)
         payload = self._get_json(
             f"{self.BASE_URL}/CIK{normalized_cik}.json",
-            {
-                "User-Agent": self.user_agent,
-                "Accept-Encoding": "gzip, deflate",
-            },
+            {"User-Agent": self.user_agent},
         )
         recent = payload.get("filings", {}).get("recent", {})
         accessions = recent.get("accessionNumber") or []
@@ -213,3 +217,157 @@ def _compact_date(value: str) -> str:
     except ValueError as exc:
         raise OfficialDataError(f"공시 접수일이 올바르지 않습니다: {value}") from exc
     return parsed.isoformat()
+
+
+def collect_official_context(
+    config_path: Path,
+    env_path: Path,
+    *,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    try:
+        config = tomllib.loads(config_path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, tomllib.TOMLDecodeError) as exc:
+        raise OfficialDataError(f"공식 데이터 설정을 읽을 수 없습니다: {config_path}") from exc
+    if config.get("version") != 1:
+        raise OfficialDataError("지원하지 않는 공식 데이터 설정 버전입니다.")
+
+    load_dotenv(env_path)
+    captured_at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    items: list[dict[str, Any]] = []
+    configured = False
+
+    ecos = config.get("ecos")
+    if isinstance(ecos, dict) and ecos.get("series"):
+        configured = True
+        client = EcosClient(os.getenv("ECOS_API_KEY", ""))
+        for series in _object_list(ecos, "series"):
+            lookback = _positive_int(series.get("lookback_days", 7), "ecos.lookback_days")
+            start = (captured_at - timedelta(days=lookback)).strftime("%Y%m%d")
+            end = captured_at.strftime("%Y%m%d")
+            items.append(
+                client.fetch_latest(
+                    _required_string(series, "stat_code"),
+                    _required_string(series, "cycle"),
+                    _required_string(series, "item_code"),
+                    start,
+                    end,
+                    category=str(series.get("category") or "fx"),
+                    now=captured_at,
+                )
+            )
+
+    dart = config.get("dart")
+    if isinstance(dart, dict) and dart.get("companies"):
+        configured = True
+        client = DartClient(os.getenv("DART_API_KEY", ""))
+        lookback = _positive_int(dart.get("lookback_days", 3), "dart.lookback_days")
+        start = (captured_at - timedelta(days=lookback)).strftime("%Y%m%d")
+        end = captured_at.strftime("%Y%m%d")
+        for company in _object_list(dart, "companies"):
+            symbol = _required_string(company, "symbol")
+            filings = client.fetch_filings(
+                _required_string(company, "corp_code"), symbol, start, end
+            )
+            items.extend(
+                filings
+                or [
+                    _no_filing_item(
+                        "금융감독원 OpenDART",
+                        symbol,
+                        f"{start}~{end} 조회 기간 내 새 공시 없음",
+                        "https://dart.fss.or.kr/",
+                        captured_at,
+                    )
+                ]
+            )
+
+    sec = config.get("sec")
+    if isinstance(sec, dict) and sec.get("companies"):
+        configured = True
+        client = SecClient(os.getenv("SEC_USER_AGENT", ""))
+        lookback = _positive_int(sec.get("lookback_days", 3), "sec.lookback_days")
+        cutoff = (captured_at - timedelta(days=lookback)).date().isoformat()
+        max_items = _positive_int(sec.get("max_items_per_company", 20), "sec.max_items_per_company")
+        companies = _object_list(sec, "companies")
+        for index, company in enumerate(companies):
+            if index:
+                time.sleep(0.11)
+            raw_forms = company.get("forms", ["8-K", "10-Q", "10-K", "6-K", "20-F"])
+            if not isinstance(raw_forms, list) or any(
+                not isinstance(value, str) or not value for value in raw_forms
+            ):
+                raise OfficialDataError("sec.companies.forms는 문자열 배열이어야 합니다.")
+            filings = client.fetch_filings(
+                _required_string(company, "cik"),
+                _required_string(company, "symbol"),
+                forms=set(raw_forms),
+            )
+            recent = [
+                item
+                for item in filings
+                if str(item.get("source", {}).get("published_at", ""))[:10] >= cutoff
+            ]
+            items.extend(
+                recent[:max_items]
+                or [
+                    _no_filing_item(
+                        "U.S. SEC EDGAR",
+                        _required_string(company, "symbol"),
+                        f"최근 {lookback}일 내 지정 양식 공시 없음",
+                        (
+                            "https://data.sec.gov/submissions/"
+                            f"CIK{_required_string(company, 'cik').zfill(10)}.json"
+                        ),
+                        captured_at,
+                    )
+                ]
+            )
+
+    if not configured:
+        raise OfficialDataError("공식 데이터 설정에 수집할 시계열이나 회사가 없습니다.")
+    if not items:
+        raise OfficialDataError("공식 데이터 공급자에서 새 연구 항목을 찾지 못했습니다.")
+    return validate_research_context(
+        {"captured_at": captured_at.isoformat(), "items": items}
+    )
+
+
+def _object_list(section: dict[str, Any], key: str) -> list[dict[str, Any]]:
+    value = section.get(key)
+    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
+        raise OfficialDataError(f"{key}는 객체 배열이어야 합니다.")
+    return value
+
+
+def _required_string(values: dict[str, Any], key: str) -> str:
+    value = values.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise OfficialDataError(f"공식 데이터 설정에 {key} 값이 필요합니다.")
+    return value.strip()
+
+
+def _positive_int(value: Any, field: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise OfficialDataError(f"{field} 값은 1 이상의 정수여야 합니다.")
+    return value
+
+
+def _no_filing_item(
+    source_name: str,
+    symbol: str,
+    summary: str,
+    url: str,
+    captured_at: datetime,
+) -> dict[str, Any]:
+    return {
+        "category": "filing",
+        "title": f"{symbol} 공식 공시 확인",
+        "summary": summary,
+        "symbols": [symbol],
+        "source": {
+            "name": source_name,
+            "url": url,
+            "published_at": captured_at.isoformat(),
+        },
+    }
