@@ -394,7 +394,10 @@ function renderOrderPlan(orderPlan) {
     const quantityValue = document.createElement("span");
     quantityValue.textContent = quantity(order.quantity);
     const price = document.createElement("span");
-    price.textContent = `${money(order.limit_price, order.currency)} 지정가`;
+    const basePrice = order.currency === order.base_currency
+      ? ""
+      : ` · 환산 ${money(order.base_price, order.base_currency)}`;
+    price.textContent = `${money(order.limit_price, order.currency)} 지정가${basePrice}`;
     const transition = document.createElement("span");
     transition.textContent = `${quantity(order.current_quantity)} → ${quantity(order.target_quantity)}`;
     item.append(side, name, quantityValue, price, transition);

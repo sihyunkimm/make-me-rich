@@ -54,6 +54,9 @@ class EcosClient(_JsonClient):
         end: str,
         *,
         category: str = "fx",
+        currency: str | None = None,
+        base_currency: str = "KRW",
+        quote_unit: int = 1,
         now: datetime | None = None,
     ) -> dict[str, Any]:
         url = "/".join(
@@ -81,7 +84,7 @@ class EcosClient(_JsonClient):
         value = str(row.get("DATA_VALUE") or "-")
         unit = str(row.get("UNIT_NAME") or "").strip()
         period = str(row.get("TIME") or end)
-        return {
+        item = {
             "category": category,
             "title": name,
             "summary": f"{period} 기준 {value}{(' ' + unit) if unit else ''}",
@@ -92,6 +95,15 @@ class EcosClient(_JsonClient):
                 "published_at": captured_at.isoformat(),
             },
         }
+        if currency:
+            item["data"] = {
+                "value": value,
+                "period": period,
+                "currency": currency,
+                "base_currency": base_currency,
+                "quote_unit": quote_unit,
+            }
+        return item
 
 
 class DartClient(_JsonClient):
@@ -271,6 +283,15 @@ def collect_official_context(
                     start,
                     end,
                     category=str(series.get("category") or "fx"),
+                    currency=(
+                        _required_string(series, "currency")
+                        if series.get("currency") is not None
+                        else None
+                    ),
+                    base_currency=str(series.get("base_currency") or "KRW"),
+                    quote_unit=_positive_int(
+                        series.get("quote_unit", 1), "ecos.quote_unit"
+                    ),
                     now=captured_at,
                 )
             )

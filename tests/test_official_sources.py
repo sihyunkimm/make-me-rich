@@ -38,11 +38,15 @@ class EcosClientTests(unittest.TestCase):
             "0000001",
             "20260701",
             "20260701",
+            currency="USD",
             now=datetime(2026, 7, 1, 3, tzinfo=timezone.utc),
         )
 
         self.assertEqual("fx", item["category"])
         self.assertIn("1380.5", item["summary"])
+        self.assertEqual("USD", item["data"]["currency"])
+        self.assertEqual("1380.5", item["data"]["value"])
+        self.assertEqual(1, item["data"]["quote_unit"])
         self.assertNotIn("secret-ecos-key", item["source"]["url"])
 
 

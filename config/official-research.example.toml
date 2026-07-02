@@ -3,7 +3,7 @@ version = 1
 # Confirm series and item codes in the ECOS statistics search before use.
 [ecos]
 series = [
-  { stat_code = "731Y001", cycle = "D", item_code = "0000001", category = "fx", lookback_days = 7 }
+  { stat_code = "731Y001", cycle = "D", item_code = "0000001", category = "fx", currency = "USD", base_currency = "KRW", quote_unit = 1, lookback_days = 7 }
 ]
 
 [dart]

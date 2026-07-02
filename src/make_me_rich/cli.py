@@ -6,6 +6,7 @@ import json
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -160,6 +161,47 @@ def _add_market_context(client: KisClient, positions: list[dict[str, Any]]) -> N
         }
 
 
+def _add_fx_valuation(
+    positions: list[dict[str, Any]],
+    research_context: dict[str, Any] | None,
+) -> None:
+    rates = {}
+    for item in (research_context or {}).get("items") or []:
+        data = item.get("data") or {}
+        if item.get("category") != "fx" or data.get("base_currency") != "KRW":
+            continue
+        currency = str(data.get("currency") or "")
+        try:
+            value = Decimal(str(data.get("value")))
+            unit = Decimal(str(data.get("quote_unit")))
+        except (InvalidOperation, ValueError):
+            continue
+        if currency and value > 0 and unit > 0:
+            rates[currency] = (value, unit, item.get("source", {}).get("published_at"))
+
+    for position in positions:
+        currency = str(position.get("currency") or "")
+        if currency == "KRW" or currency not in rates:
+            continue
+        market_data = position.get("market_data")
+        if not isinstance(market_data, dict):
+            continue
+        try:
+            local_price = Decimal(str(market_data.get("price")))
+        except (InvalidOperation, ValueError):
+            continue
+        rate, unit, published_at = rates[currency]
+        market_data.update(
+            {
+                "base_currency": "KRW",
+                "base_price": format(local_price * rate / unit, "f"),
+                "fx_rate": format(rate, "f"),
+                "fx_quote_unit": int(unit),
+                "fx_captured_at": published_at,
+            }
+        )
+
+
 def _save_analysis(
     store: SnapshotStore,
     snapshot: dict[str, Any],
@@ -220,6 +262,11 @@ def _run_shadow(args: argparse.Namespace) -> None:
         balance = _collect_snapshot(client, settings.environment)
         store.update_operation(operation_id, "enriching_market_data")
         _add_market_context(client, balance["positions"])
+        stored_context = store.latest_research_context()
+        _add_fx_valuation(
+            balance["positions"],
+            stored_context["content"] if stored_context else None,
+        )
         snapshot_id = store.save_balance(balance, settings.environment)
         store.update_operation(
             operation_id, "analyzing", snapshot_id=snapshot_id

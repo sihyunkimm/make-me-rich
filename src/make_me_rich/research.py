@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any
 from urllib.parse import urlparse
 
@@ -42,7 +43,35 @@ def validate_research_context(context: Any) -> dict[str, Any]:
         if not parsed_url or parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
             raise ResearchContextError(f"items[{index}].source.url 값이 올바르지 않습니다.")
         _aware_datetime(source.get("published_at"), f"items[{index}].source.published_at")
+        data = item.get("data")
+        if data is not None:
+            _validate_structured_data(data, item["category"], index)
     return context
+
+
+def _validate_structured_data(data: Any, category: str, index: int) -> None:
+    if not isinstance(data, dict):
+        raise ResearchContextError(f"items[{index}].data는 객체여야 합니다.")
+    if category != "fx":
+        return
+    for field in ("currency", "base_currency", "period"):
+        if not isinstance(data.get(field), str) or not data[field].strip():
+            raise ResearchContextError(f"items[{index}].data.{field} 값이 필요합니다.")
+    quote_unit = data.get("quote_unit")
+    if isinstance(quote_unit, bool) or not isinstance(quote_unit, int) or quote_unit < 1:
+        raise ResearchContextError(
+            f"items[{index}].data.quote_unit 값은 1 이상의 정수여야 합니다."
+        )
+    try:
+        value = Decimal(str(data.get("value")))
+    except (InvalidOperation, ValueError) as exc:
+        raise ResearchContextError(
+            f"items[{index}].data.value 값이 숫자가 아닙니다."
+        ) from exc
+    if not value.is_finite() or value <= 0:
+        raise ResearchContextError(
+            f"items[{index}].data.value 값은 0보다 큰 유한한 숫자여야 합니다."
+        )
 
 
 def ensure_research_context_fresh(

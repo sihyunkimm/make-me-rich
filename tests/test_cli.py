@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from make_me_rich.cli import (
+    _add_fx_valuation,
     _add_market_context,
     _collect_snapshot,
     _ensure_snapshot_fresh,
@@ -18,6 +19,36 @@ from make_me_rich.storage import SnapshotStore
 
 
 class CliTests(unittest.TestCase):
+    def test_fx_context_adds_krw_base_price_to_overseas_quote(self):
+        positions = [
+            {
+                "pdno": "AAPL",
+                "currency": "USD",
+                "market_data": {"price": "200"},
+            }
+        ]
+        context = {
+            "items": [
+                {
+                    "category": "fx",
+                    "data": {
+                        "value": "1500",
+                        "currency": "USD",
+                        "base_currency": "KRW",
+                        "quote_unit": 1,
+                    },
+                    "source": {"published_at": "2026-07-02T00:00:00+00:00"},
+                }
+            ]
+        }
+
+        _add_fx_valuation(positions, context)
+
+        market_data = positions[0]["market_data"]
+        self.assertEqual("300000", market_data["base_price"])
+        self.assertEqual("1500", market_data["fx_rate"])
+        self.assertEqual("KRW", market_data["base_currency"])
+
     def test_snapshot_collection_includes_overseas_krw_summary(self):
         client = Mock()
         client.get_domestic_balance.return_value = {

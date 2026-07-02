@@ -46,6 +46,24 @@ class ResearchContextTests(unittest.TestCase):
         with self.assertRaisesRegex(ResearchContextError, "시간대"):
             validate_research_context(context)
 
+    def test_fx_data_requires_positive_numeric_value(self):
+        context = valid_context()
+        context["items"][0].update(
+            {
+                "category": "fx",
+                "data": {
+                    "value": "invalid",
+                    "period": "20260701",
+                    "currency": "USD",
+                    "base_currency": "KRW",
+                    "quote_unit": 1,
+                },
+            }
+        )
+
+        with self.assertRaisesRegex(ResearchContextError, "data.value"):
+            validate_research_context(context)
+
     def test_stale_context_is_rejected(self):
         now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
         context = valid_context()

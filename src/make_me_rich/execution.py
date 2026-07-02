@@ -32,15 +32,16 @@ def build_order_draft(
         for symbol in positions | targets
         if _quantity(positions.get(symbol, {}), "hldg_qty") > 0 or symbol in targets
     }
-    non_krw = sorted(
+    unsupported_currencies = sorted(
         symbol
         for symbol in involved
         if str(positions.get(symbol, {}).get("currency") or "KRW") != "KRW"
+        and not (positions.get(symbol, {}).get("market_data") or {}).get("base_price")
     )
-    if non_krw:
+    if unsupported_currencies:
         blockers.append(
             "해외 자산의 원화 환산 평가금액이 없어 주문 수량을 계산할 수 없습니다: "
-            + ", ".join(non_krw)
+            + ", ".join(unsupported_currencies)
         )
 
     total_value = _decimal(snapshot.get("total_evaluation_amount"), "총 평가금액")
@@ -54,14 +55,16 @@ def build_order_draft(
             if not position:
                 raise OrderPlanError(f"계좌 스냅샷에서 제안 종목을 찾을 수 없습니다: {symbol}")
             price = _quote_price(position)
+            base_price = _base_price(position, price)
             current_quantity = _quantity(position, "hldg_qty")
             target_weight = _target_weight(targets.get(symbol))
-            target_quantity = math.floor(total_value * target_weight / price)
+            target_quantity = math.floor(total_value * target_weight / base_price)
             delta = target_quantity - current_quantity
             if delta == 0:
                 continue
             side = "BUY" if delta > 0 else "SELL"
             quantity = abs(delta)
+            market_data = position.get("market_data") or {}
             key_source = (
                 f"{approval.get('analysis_id')}:{snapshot.get('id')}:{symbol}:"
                 f"{side}:{quantity}:{price}"
@@ -74,10 +77,15 @@ def build_order_draft(
                     "symbol": symbol,
                     "name": position.get("prdt_name") or symbol,
                     "market": position.get("market") or "KRX",
-                    "currency": "KRW",
+                    "currency": str(position.get("currency") or "KRW"),
                     "side": side,
                     "quantity": quantity,
                     "limit_price": str(price),
+                    "base_price": str(base_price),
+                    "base_currency": "KRW",
+                    "fx_rate": market_data.get("fx_rate"),
+                    "fx_quote_unit": market_data.get("fx_quote_unit"),
+                    "fx_captured_at": market_data.get("fx_captured_at"),
                     "current_quantity": current_quantity,
                     "target_quantity": target_quantity,
                     "target_weight": float(target_weight),
@@ -102,6 +110,18 @@ def _quote_price(position: dict[str, Any]) -> Decimal:
     if price <= 0:
         raise OrderPlanError(
             f"현재가가 0보다 커야 합니다: {position.get('pdno') or '-'}"
+        )
+    return price
+
+
+def _base_price(position: dict[str, Any], local_price: Decimal) -> Decimal:
+    if str(position.get("currency") or "KRW") == "KRW":
+        return local_price
+    market_data = position.get("market_data") or {}
+    price = _decimal(market_data.get("base_price"), "원화 환산 현재가")
+    if price <= 0:
+        raise OrderPlanError(
+            f"원화 환산 현재가가 0보다 커야 합니다: {position.get('pdno') or '-'}"
         )
     return price
 
