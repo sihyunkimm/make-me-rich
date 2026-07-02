@@ -169,6 +169,38 @@ class KisClient:
             "summary": summary,
         }
 
+    def get_overseas_present_balance(self) -> dict[str, list[dict[str, Any]]]:
+        token = self.get_access_token()
+        response = self._request_json(
+            "GET",
+            "/uapi/overseas-stock/v1/trading/inquire-present-balance",
+            headers={
+                "authorization": f"Bearer {token}",
+                "appkey": self.settings.app_key,
+                "appsecret": self.settings.app_secret,
+                "tr_id": (
+                    "VTRP6504R"
+                    if self.settings.environment == "paper"
+                    else "CTRP6504R"
+                ),
+                "custtype": "P",
+            },
+            query={
+                "CANO": self.settings.account_number,
+                "ACNT_PRDT_CD": self.settings.account_product_code,
+                "WCRC_FRCR_DVSN_CD": "01",
+                "NATN_CD": "000",
+                "TR_MKET_CD": "00",
+                "INQR_DVSN_CD": "00",
+            },
+        )
+        self._ensure_success(response.body)
+        return {
+            "positions": self._as_list(response.body.get("output1")),
+            "cash": self._as_list(response.body.get("output2")),
+            "summary": self._as_list(response.body.get("output3")),
+        }
+
     def get_domestic_quote(self, symbol: str) -> dict[str, Any]:
         token = self.get_access_token()
         response = self._request_json(

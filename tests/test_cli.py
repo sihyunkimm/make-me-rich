@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from make_me_rich.cli import (
     _add_market_context,
+    _collect_snapshot,
     _ensure_snapshot_fresh,
     _save_proposal_risk_evaluation,
     _save_analysis,
@@ -17,6 +18,29 @@ from make_me_rich.storage import SnapshotStore
 
 
 class CliTests(unittest.TestCase):
+    def test_snapshot_collection_includes_overseas_krw_summary(self):
+        client = Mock()
+        client.get_domestic_balance.return_value = {
+            "positions": [],
+            "summary": [{"tot_evlu_amt": "1000000"}],
+        }
+        client.get_overseas_balance.return_value = {
+            "exchange": "NASD",
+            "currency": "USD",
+            "positions": [],
+            "summary": [],
+        }
+        client.get_overseas_present_balance.return_value = {
+            "positions": [],
+            "cash": [],
+            "summary": [{"tot_asst_amt": "320000"}],
+        }
+
+        balance = _collect_snapshot(client, "paper")
+
+        self.assertEqual("320000", balance["overseas_summary"][0]["tot_asst_amt"])
+        client.get_overseas_present_balance.assert_called_once_with()
+
     @patch("make_me_rich.cli.collect_official_context")
     def test_official_collect_saves_context(self, collect):
         context = {

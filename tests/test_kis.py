@@ -66,6 +66,28 @@ class KisClientTests(unittest.TestCase):
         self.assertEqual("USD", request["query"]["TR_CRCY_CD"])
         self.assertEqual("AAPL", result["positions"][0]["ovrs_pdno"])
 
+    def test_overseas_present_balance_requests_krw_summary(self):
+        self.client.get_access_token = Mock(return_value="token")
+        self.client._request_json = Mock(
+            return_value=KisResponse(
+                {
+                    "rt_cd": "0",
+                    "output1": [],
+                    "output2": [],
+                    "output3": {"tot_asst_amt": "320000"},
+                },
+                {},
+            )
+        )
+
+        result = self.client.get_overseas_present_balance()
+
+        request = self.client._request_json.call_args.kwargs
+        self.assertEqual("VTRP6504R", request["headers"]["tr_id"])
+        self.assertEqual("01", request["query"]["WCRC_FRCR_DVSN_CD"])
+        self.assertEqual("000", request["query"]["NATN_CD"])
+        self.assertEqual("320000", result["summary"][0]["tot_asst_amt"])
+
     def test_overseas_positions_are_normalized_for_dashboard(self):
         positions = _normalize_overseas_positions(
             {

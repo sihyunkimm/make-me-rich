@@ -31,6 +31,28 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual(1, snapshot["position_count"])
         self.assertEqual("005930", snapshot["positions"][0]["pdno"])
 
+    def test_snapshot_combines_domestic_and_overseas_krw_totals(self):
+        self.store.save_balance(
+            {
+                "positions": [],
+                "summary": [
+                    {"tot_evlu_amt": "1000000", "evlu_pfls_smtl_amt": "10000"}
+                ],
+                "overseas_summary": [
+                    {"tot_asst_amt": "320000", "tot_evlu_pfls_amt": "-5000"}
+                ],
+            },
+            "paper",
+        )
+
+        snapshot = self.store.latest()
+
+        self.assertEqual("1320000", snapshot["total_evaluation_amount"])
+        self.assertEqual("1000000", snapshot["domestic_evaluation_amount"])
+        self.assertEqual("320000", snapshot["overseas_evaluation_amount"])
+        self.assertEqual("5000", snapshot["evaluation_profit_loss"])
+        self.assertEqual("-5000", snapshot["overseas_profit_loss"])
+
     def test_history_returns_newest_first_without_positions(self):
         balance = {"positions": [], "summary": []}
         self.store.save_balance(balance, "paper")

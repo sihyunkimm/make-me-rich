@@ -4,6 +4,7 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -27,6 +28,22 @@ class SnapshotStore:
                 )
                 """
             )
+            snapshot_columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(account_snapshots)"
+                ).fetchall()
+            }
+            if "overseas_evaluation_amount" not in snapshot_columns:
+                connection.execute(
+                    "ALTER TABLE account_snapshots ADD COLUMN "
+                    "overseas_evaluation_amount TEXT NOT NULL DEFAULT '0'"
+                )
+            if "overseas_profit_loss" not in snapshot_columns:
+                connection.execute(
+                    "ALTER TABLE account_snapshots ADD COLUMN "
+                    "overseas_profit_loss TEXT NOT NULL DEFAULT '0'"
+                )
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS ai_analyses (
@@ -148,6 +165,8 @@ class SnapshotStore:
         self.initialize()
         summary = balance.get("summary") or [{}]
         totals = summary[0]
+        overseas_summary = balance.get("overseas_summary") or [{}]
+        overseas_totals = overseas_summary[0]
         timestamp = captured_at or datetime.now(timezone.utc)
         with self._connect() as connection:
             cursor = connection.execute(
@@ -157,14 +176,18 @@ class SnapshotStore:
                     environment,
                     total_evaluation_amount,
                     evaluation_profit_loss,
+                    overseas_evaluation_amount,
+                    overseas_profit_loss,
                     positions_json
-                ) VALUES (?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     timestamp.astimezone(timezone.utc).isoformat(),
                     environment,
                     str(totals.get("tot_evlu_amt") or "0"),
                     str(totals.get("evlu_pfls_smtl_amt") or "0"),
+                    str(overseas_totals.get("tot_asst_amt") or "0"),
+                    str(overseas_totals.get("tot_evlu_pfls_amt") or "0"),
                     json.dumps(balance.get("positions") or [], ensure_ascii=False),
                 ),
             )
@@ -770,12 +793,24 @@ class SnapshotStore:
     def _row_to_snapshot(
         row: sqlite3.Row, *, include_positions: bool = True
     ) -> dict[str, Any]:
+        domestic_evaluation = str(row["total_evaluation_amount"])
+        overseas_evaluation = str(row["overseas_evaluation_amount"])
+        domestic_profit_loss = str(row["evaluation_profit_loss"])
+        overseas_profit_loss = str(row["overseas_profit_loss"])
         snapshot = {
             "id": row["id"],
             "captured_at": row["captured_at"],
             "environment": row["environment"],
-            "total_evaluation_amount": row["total_evaluation_amount"],
-            "evaluation_profit_loss": row["evaluation_profit_loss"],
+            "total_evaluation_amount": SnapshotStore._add_amounts(
+                domestic_evaluation, overseas_evaluation
+            ),
+            "domestic_evaluation_amount": domestic_evaluation,
+            "overseas_evaluation_amount": overseas_evaluation,
+            "evaluation_profit_loss": SnapshotStore._add_amounts(
+                domestic_profit_loss, overseas_profit_loss
+            ),
+            "domestic_profit_loss": domestic_profit_loss,
+            "overseas_profit_loss": overseas_profit_loss,
         }
         positions = json.loads(row["positions_json"])
         snapshot["position_count"] = sum(
@@ -784,3 +819,10 @@ class SnapshotStore:
         if include_positions:
             snapshot["positions"] = positions
         return snapshot
+
+    @staticmethod
+    def _add_amounts(left: str, right: str) -> str:
+        try:
+            return format(Decimal(left) + Decimal(right), "f")
+        except (InvalidOperation, ValueError):
+            return left

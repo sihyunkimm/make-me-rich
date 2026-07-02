@@ -151,11 +151,16 @@ function renderSnapshot(snapshot) {
       (overseasProfit.get(currency) || 0) + Number(position.evlu_pfls_amt || 0),
     );
   }
-  elements.overseasProfitLoss.textContent = overseasProfit.size
-    ? Array.from(overseasProfit, ([currency, amount]) => money(amount, currency)).join(" · ")
-    : "보유 없음";
+  const hasKrwOverseasSummary = Number(snapshot.overseas_evaluation_amount || 0) !== 0;
+  elements.overseasProfitLoss.textContent = hasKrwOverseasSummary
+    ? money(snapshot.overseas_profit_loss)
+    : overseasProfit.size
+      ? Array.from(overseasProfit, ([currency, amount]) => money(amount, currency)).join(" · ")
+      : "보유 없음";
   elements.overseasProfitLoss.classList.remove("positive", "negative");
-  const overseasAmounts = Array.from(overseasProfit.values());
+  const overseasAmounts = hasKrwOverseasSummary
+    ? [Number(snapshot.overseas_profit_loss || 0)]
+    : Array.from(overseasProfit.values());
   if (overseasAmounts.length && overseasAmounts.every((amount) => amount >= 0)) {
     elements.overseasProfitLoss.classList.add("positive");
   } else if (overseasAmounts.length && overseasAmounts.every((amount) => amount <= 0)) {

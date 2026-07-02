@@ -122,7 +122,12 @@ def _collect_snapshot(client: KisClient, environment: str) -> dict[str, Any]:
         overseas = client.get_overseas_balance(exchange, currency)
         positions.extend(_normalize_overseas_positions(overseas))
 
-    return {"positions": positions, "summary": domestic["summary"]}
+    overseas_present = client.get_overseas_present_balance()
+    return {
+        "positions": positions,
+        "summary": domestic["summary"],
+        "overseas_summary": overseas_present["summary"],
+    }
 
 
 def _add_market_context(client: KisClient, positions: list[dict[str, Any]]) -> None:

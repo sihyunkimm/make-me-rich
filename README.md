@@ -58,7 +58,7 @@ python scripts/kis_check.py overseas-balance --exchange NASD --currency USD
 
 ## 계좌 스냅샷과 관리 페이지
 
-국내 및 KIS 지원 해외 시장의 현재 잔고를 하나의 로컬 SQLite 스냅샷에 저장하고 관리 페이지를 실행합니다. 해외 종목은 시장과 거래 통화가 함께 표시됩니다. 환율을 적용하지 않은 단계이므로 상단 평가금액과 평가손익은 국내 잔고만 나타냅니다.
+국내 및 KIS 지원 해외 시장의 현재 잔고를 하나의 로컬 SQLite 스냅샷에 저장하고 관리 페이지를 실행합니다. 해외 종목은 시장과 거래 통화가 함께 표시됩니다. 상단 평가금액과 평가손익은 KIS 해외 체결기준현재잔고의 원화 요약을 사용해 국내·해외를 합산하며, 국내·해외 금액도 스냅샷에 별도로 보존합니다.
 
 ```powershell
 python scripts/kis_check.py snapshot
