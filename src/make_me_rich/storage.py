@@ -109,6 +109,21 @@ class SnapshotStore:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS proposal_approvals (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    analysis_id INTEGER NOT NULL UNIQUE,
+                    risk_evaluation_id INTEGER NOT NULL,
+                    snapshot_id INTEGER NOT NULL,
+                    approved_at TEXT NOT NULL,
+                    proposal_json TEXT NOT NULL,
+                    FOREIGN KEY (analysis_id) REFERENCES ai_analyses(id),
+                    FOREIGN KEY (risk_evaluation_id) REFERENCES risk_evaluations(id),
+                    FOREIGN KEY (snapshot_id) REFERENCES account_snapshots(id)
+                )
+                """
+            )
 
     def save_balance(
         self,
@@ -304,6 +319,69 @@ class SnapshotStore:
             "plan": json.loads(row["plan_json"]),
             "violations": json.loads(row["violations_json"]),
         }
+
+    def approve_proposal(
+        self,
+        analysis_id: int,
+        risk_evaluation_id: int,
+        snapshot_id: int,
+        proposal: dict[str, Any],
+    ) -> dict[str, Any]:
+        self.initialize()
+        timestamp = datetime.now(timezone.utc)
+        with self._connect() as connection:
+            try:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO proposal_approvals (
+                        analysis_id, risk_evaluation_id, snapshot_id,
+                        approved_at, proposal_json
+                    ) VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        analysis_id,
+                        risk_evaluation_id,
+                        snapshot_id,
+                        timestamp.isoformat(),
+                        json.dumps(proposal, ensure_ascii=False),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ValueError("이미 승인된 AI 제안입니다.") from exc
+            approval_id = int(cursor.lastrowid)
+            self._insert_audit_event(
+                connection,
+                "proposal.approved",
+                "proposal_approval",
+                approval_id,
+                {
+                    "analysis_id": analysis_id,
+                    "risk_evaluation_id": risk_evaluation_id,
+                    "snapshot_id": snapshot_id,
+                },
+                timestamp,
+            )
+        approval = self.approval_for_analysis(analysis_id)
+        if not approval:
+            raise RuntimeError("저장한 승인 기록을 읽을 수 없습니다.")
+        return approval
+
+    def approval_for_analysis(self, analysis_id: int) -> dict[str, Any] | None:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM proposal_approvals WHERE analysis_id = ?",
+                (analysis_id,),
+            ).fetchone()
+        return self._row_to_approval(row) if row else None
+
+    def latest_approval(self) -> dict[str, Any] | None:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM proposal_approvals ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        return self._row_to_approval(row) if row else None
 
     def save_research_context(self, context: dict[str, Any]) -> int:
         self.initialize()
@@ -551,6 +629,17 @@ class SnapshotStore:
             "snapshot_id": row["snapshot_id"],
             "analysis_id": row["analysis_id"],
             "error": row["error"],
+        }
+
+    @staticmethod
+    def _row_to_approval(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "analysis_id": row["analysis_id"],
+            "risk_evaluation_id": row["risk_evaluation_id"],
+            "snapshot_id": row["snapshot_id"],
+            "approved_at": row["approved_at"],
+            "proposal": json.loads(row["proposal_json"]),
         }
 
     @staticmethod

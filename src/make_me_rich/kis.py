@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -23,9 +24,20 @@ class KisResponse:
 
 
 class KisClient:
-    def __init__(self, settings: KisSettings, cache_dir: Path = Path(".cache")) -> None:
+    def __init__(
+        self,
+        settings: KisSettings,
+        cache_dir: Path = Path(".cache"),
+        *,
+        monotonic: Any = time.monotonic,
+        sleep: Any = time.sleep,
+    ) -> None:
         self.settings = settings
         self.cache_dir = cache_dir
+        self._monotonic = monotonic
+        self._sleep = sleep
+        self._minimum_request_interval = 1.05 if settings.environment == "paper" else 0.12
+        self._next_request_at = 0.0
 
     @property
     def token_cache_path(self) -> Path:
@@ -262,6 +274,7 @@ class KisClient:
         query: dict[str, str] | None = None,
         body: dict[str, str] | None = None,
     ) -> KisResponse:
+        self._wait_for_rate_limit()
         url = f"{self.settings.base_url}{path}"
         if query:
             url = f"{url}?{urlencode(query)}"
@@ -285,3 +298,11 @@ class KisClient:
             raise KisApiError(f"KIS API에 연결할 수 없습니다: {exc.reason}") from exc
         except json.JSONDecodeError as exc:
             raise KisApiError("KIS API가 유효한 JSON을 반환하지 않았습니다.") from exc
+
+    def _wait_for_rate_limit(self) -> None:
+        now = self._monotonic()
+        wait_seconds = self._next_request_at - now
+        if wait_seconds > 0:
+            self._sleep(wait_seconds)
+            now = self._monotonic()
+        self._next_request_at = max(now, self._next_request_at) + self._minimum_request_interval

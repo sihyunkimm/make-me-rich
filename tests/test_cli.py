@@ -120,12 +120,15 @@ poll_interval_seconds = 30
                 store.latest(),
                 proposal,
                 Path("config/risk-policy.example.toml"),
+                analysis_id=17,
             )
 
             evaluation = store.latest_risk_evaluation()
             self.assertEqual(snapshot_id, store.latest()["id"])
             self.assertEqual(evaluation_id, evaluation["id"])
             self.assertEqual("proposal", evaluation["plan"]["evaluation_scope"])
+            self.assertEqual(snapshot_id, evaluation["plan"]["snapshot_id"])
+            self.assertEqual(17, evaluation["plan"]["analysis_id"])
 
     def test_saved_research_context_is_passed_to_analysis(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -157,8 +160,7 @@ poll_interval_seconds = 30
             )
             self.assertEqual(snapshot_id, store.latest_analysis()["snapshot_id"])
 
-    @patch("make_me_rich.cli.time.sleep")
-    def test_market_context_is_added_to_held_positions(self, sleep):
+    def test_market_context_is_added_to_held_positions(self):
         client = Mock()
         client.get_domestic_quote.return_value = {
             "stck_prpr": "70000",
@@ -176,7 +178,6 @@ poll_interval_seconds = 30
         self.assertEqual("70000", positions[0]["market_data"]["price"])
         self.assertNotIn("market_data", positions[1])
         client.get_domestic_quote.assert_called_once_with("005930")
-        sleep.assert_called_once_with(1)
 
     def test_stale_snapshot_is_rejected_before_analysis(self):
         now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
@@ -225,7 +226,15 @@ poll_interval_seconds = 30
                 patch("make_me_rich.cli.OpenAIClient") as openai_client,
             ):
                 openai_client.return_value.analyze_snapshot = Mock(return_value=analysis)
-                exit_code = main(["shadow-run", "--db", str(database)])
+                exit_code = main(
+                    [
+                        "shadow-run",
+                        "--db",
+                        str(database),
+                        "--official-research-config",
+                        str(Path(temporary_directory) / "missing-official.toml"),
+                    ]
+                )
 
             store = SnapshotStore(database)
             self.assertEqual(0, exit_code)
@@ -250,7 +259,15 @@ poll_interval_seconds = 30
                     side_effect=OpenAIApiError("잔고 조회 실패"),
                 ),
             ):
-                exit_code = main(["shadow-run", "--db", str(database)])
+                exit_code = main(
+                    [
+                        "shadow-run",
+                        "--db",
+                        str(database),
+                        "--official-research-config",
+                        str(Path(temporary_directory) / "missing-official.toml"),
+                    ]
+                )
 
             run = SnapshotStore(database).latest_operation()
             self.assertEqual(1, exit_code)

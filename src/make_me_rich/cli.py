@@ -119,7 +119,6 @@ def _collect_snapshot(client: KisClient, environment: str) -> dict[str, Any]:
     markets = PAPER_OVERSEAS_MARKETS if environment == "paper" else LIVE_OVERSEAS_MARKETS
 
     for exchange, currency in markets:
-        time.sleep(1)
         overseas = client.get_overseas_balance(exchange, currency)
         positions.extend(_normalize_overseas_positions(overseas))
 
@@ -130,7 +129,6 @@ def _add_market_context(client: KisClient, positions: list[dict[str, Any]]) -> N
     for position in positions:
         if float(position.get("hldg_qty") or 0) == 0:
             continue
-        time.sleep(1)
         if position.get("scope") == "overseas":
             quote = client.get_overseas_quote(position["market"], position["pdno"])
             market_data = {
@@ -230,7 +228,11 @@ def _run_shadow(args: argparse.Namespace) -> None:
         if analysis["result"].get("proposal", {}).get("status") == "proposed":
             store.update_operation(operation_id, "risk_checking")
             _save_proposal_risk_evaluation(
-                store, snapshot, analysis["result"]["proposal"], args.risk_policy
+                store,
+                snapshot,
+                analysis["result"]["proposal"],
+                args.risk_policy,
+                analysis_id=analysis_id,
             )
         store.complete_operation(operation_id, analysis_id=analysis_id)
     except Exception as exc:
@@ -247,9 +249,14 @@ def _save_proposal_risk_evaluation(
     snapshot: dict[str, Any],
     proposal: dict[str, Any],
     policy_path: Path,
+    *,
+    analysis_id: int | None = None,
 ) -> int:
     policy = RiskPolicy.from_toml(policy_path)
     plan = build_proposal_risk_plan(snapshot, proposal)
+    plan["snapshot_id"] = snapshot.get("id")
+    if analysis_id is not None:
+        plan["analysis_id"] = analysis_id
     violations = RiskEngine(policy).evaluate_proposal(plan)
     serialized_violations = [
         {"code": violation.code, "message": violation.message}

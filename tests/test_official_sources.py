@@ -97,6 +97,26 @@ class SecClientTests(unittest.TestCase):
         headers = client._get_json.call_args.args[1]
         self.assertEqual("make-me-rich test@example.com", headers["User-Agent"])
 
+    def test_spaces_requests_below_sec_fair_access_limit(self):
+        clock = Mock(side_effect=[0.0, 0.0, 0.11])
+        sleep = Mock()
+        client = SecClient(
+            "make-me-rich test@example.com",
+            monotonic=clock,
+            sleep=sleep,
+        )
+        client._get_json = Mock(
+            return_value={
+                "name": "Apple Inc.",
+                "filings": {"recent": {}},
+            }
+        )
+
+        client.fetch_filings("0000320193", "AAPL")
+        client.fetch_filings("0000320193", "AAPL")
+
+        sleep.assert_called_once_with(0.11)
+
 
 class OfficialContextCollectorTests(unittest.TestCase):
     @patch("make_me_rich.official_sources.SecClient.fetch_filings")

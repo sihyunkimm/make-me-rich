@@ -152,12 +152,21 @@ class DartClient(_JsonClient):
 class SecClient(_JsonClient):
     BASE_URL = "https://data.sec.gov/submissions"
 
-    def __init__(self, user_agent: str) -> None:
+    def __init__(
+        self,
+        user_agent: str,
+        *,
+        monotonic: Any = time.monotonic,
+        sleep: Any = time.sleep,
+    ) -> None:
         if "@" not in user_agent or " " not in user_agent.strip():
             raise OfficialDataError(
-                "SEC_USER_AGENT에는 앱 이름과 연락 이메일이 필요합니다."
+                "SEC_USER_AGENT에는 프로젝트 또는 조직 이름과 연락 이메일이 필요합니다."
             )
         self.user_agent = user_agent.strip()
+        self._monotonic = monotonic
+        self._sleep = sleep
+        self._next_request_at = 0.0
 
     def fetch_filings(
         self,
@@ -166,6 +175,7 @@ class SecClient(_JsonClient):
         *,
         forms: set[str] | None = None,
     ) -> list[dict[str, Any]]:
+        self._wait_for_rate_limit()
         normalized_cik = cik.zfill(10)
         payload = self._get_json(
             f"{self.BASE_URL}/CIK{normalized_cik}.json",
@@ -209,6 +219,14 @@ class SecClient(_JsonClient):
                 }
             )
         return items
+
+    def _wait_for_rate_limit(self) -> None:
+        now = self._monotonic()
+        wait_seconds = self._next_request_at - now
+        if wait_seconds > 0:
+            self._sleep(wait_seconds)
+            now = self._monotonic()
+        self._next_request_at = max(now, self._next_request_at) + 0.11
 
 
 def _compact_date(value: str) -> str:
@@ -290,9 +308,7 @@ def collect_official_context(
         cutoff = (captured_at - timedelta(days=lookback)).date().isoformat()
         max_items = _positive_int(sec.get("max_items_per_company", 20), "sec.max_items_per_company")
         companies = _object_list(sec, "companies")
-        for index, company in enumerate(companies):
-            if index:
-                time.sleep(0.11)
+        for company in companies:
             raw_forms = company.get("forms", ["8-K", "10-Q", "10-K", "6-K", "20-F"])
             if not isinstance(raw_forms, list) or any(
                 not isinstance(value, str) or not value for value in raw_forms

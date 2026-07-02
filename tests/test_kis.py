@@ -121,6 +121,32 @@ class KisClientTests(unittest.TestCase):
         self.assertEqual("AAPL", request.kwargs["query"]["SYMB"])
         self.assertEqual("210.5", quote["last"])
 
+    def test_paper_requests_are_spaced_at_least_one_second_apart(self):
+        clock = Mock(side_effect=[0.0, 0.0, 1.05])
+        sleep = Mock()
+        client = KisClient(
+            self.client.settings,
+            Path(self.temporary_directory.name),
+            monotonic=clock,
+            sleep=sleep,
+        )
+
+        client._wait_for_rate_limit()
+        client._wait_for_rate_limit()
+
+        sleep.assert_called_once_with(1.05)
+
+    def test_live_requests_use_conservative_spacing(self):
+        settings = KisSettings("live", "key", "secret", "12345678")
+        clock = Mock(side_effect=[0.0, 0.0, 0.12])
+        sleep = Mock()
+        client = KisClient(settings, monotonic=clock, sleep=sleep)
+
+        client._wait_for_rate_limit()
+        client._wait_for_rate_limit()
+
+        sleep.assert_called_once_with(0.12)
+
 
 if __name__ == "__main__":
     unittest.main()

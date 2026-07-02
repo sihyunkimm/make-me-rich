@@ -56,6 +56,45 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual(snapshot_id, analysis["snapshot_id"])
         self.assertEqual("hold", analysis["result"]["decision"])
 
+    def test_approval_freezes_proposal_and_creates_audit_event(self):
+        snapshot_id = self.store.save_balance({"positions": [], "summary": []}, "paper")
+        proposal = {
+            "status": "proposed",
+            "cash_weight": 1.0,
+            "allocations": [],
+        }
+        analysis_id = self.store.save_analysis(
+            snapshot_id,
+            "model-a",
+            "resp-a",
+            {"decision": "review", "proposal": proposal},
+        )
+        risk_id = self.store.save_risk_evaluation(
+            "policy-hash",
+            {"evaluation_scope": "proposal"},
+            [],
+        )
+
+        approval = self.store.approve_proposal(
+            analysis_id, risk_id, snapshot_id, proposal
+        )
+
+        self.assertEqual(analysis_id, approval["analysis_id"])
+        self.assertEqual(proposal, approval["proposal"])
+        self.assertEqual(approval, self.store.latest_approval())
+        self.assertEqual("proposal.approved", self.store.audit_history()[0]["event_type"])
+
+    def test_analysis_can_only_be_approved_once(self):
+        snapshot_id = self.store.save_balance({"positions": [], "summary": []}, "paper")
+        analysis_id = self.store.save_analysis(
+            snapshot_id, "model", "response", {"decision": "review"}
+        )
+        risk_id = self.store.save_risk_evaluation("hash", {}, [])
+        self.store.approve_proposal(analysis_id, risk_id, snapshot_id, {})
+
+        with self.assertRaisesRegex(ValueError, "이미 승인"):
+            self.store.approve_proposal(analysis_id, risk_id, snapshot_id, {})
+
     def test_analysis_history_returns_newest_first(self):
         snapshot_id = self.store.save_balance({"positions": [], "summary": []}, "paper")
         first_id = self.store.save_analysis(

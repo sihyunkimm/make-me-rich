@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -41,6 +42,75 @@ class DashboardHandlerTests(unittest.TestCase):
 
         handler.server.store.latest_risk_evaluation.assert_called_once_with()
         handler._send_json.assert_called_once_with({"passed": True})
+
+    def test_latest_approval_route_returns_store_result(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.path = "/api/approvals/latest"
+        handler.server = Mock()
+        handler.server.store.latest_approval.return_value = {"id": 3}
+        handler._send_json = Mock()
+
+        handler.do_GET()
+
+        handler.server.store.latest_approval.assert_called_once_with()
+        handler._send_json.assert_called_once_with({"id": 3})
+
+    def test_approval_requires_matching_latest_analysis_and_risk_check(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        captured_at = datetime.now(timezone.utc).isoformat()
+        proposal = {"status": "proposed", "cash_weight": 1.0, "allocations": []}
+        handler.server.store.latest_analysis.return_value = {
+            "id": 7,
+            "snapshot_id": 4,
+            "result": {"proposal": proposal},
+        }
+        handler.server.store.latest.return_value = {
+            "id": 4,
+            "captured_at": captured_at,
+        }
+        handler.server.store.latest_risk_evaluation.return_value = {
+            "id": 9,
+            "passed": True,
+            "plan": {
+                "evaluation_scope": "proposal",
+                "analysis_id": 7,
+                "snapshot_id": 4,
+            },
+        }
+        handler.server.store.approve_proposal.return_value = {"id": 2}
+
+        approval = handler._approve_latest_proposal(7)
+
+        self.assertEqual({"id": 2}, approval)
+        handler.server.store.approve_proposal.assert_called_once_with(
+            7, 9, 4, proposal
+        )
+
+    def test_approval_rejects_risk_check_for_another_analysis(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.store.latest_analysis.return_value = {
+            "id": 7,
+            "snapshot_id": 4,
+            "result": {"proposal": {"status": "proposed"}},
+        }
+        handler.server.store.latest.return_value = {
+            "id": 4,
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+        }
+        handler.server.store.latest_risk_evaluation.return_value = {
+            "id": 9,
+            "passed": True,
+            "plan": {
+                "evaluation_scope": "proposal",
+                "analysis_id": 6,
+                "snapshot_id": 4,
+            },
+        }
+
+        with self.assertRaisesRegex(ValueError, "리스크 검사"):
+            handler._approve_latest_proposal(7)
 
     def test_latest_research_route_returns_store_context(self):
         handler = DashboardHandler.__new__(DashboardHandler)

@@ -20,6 +20,8 @@ const elements = {
   analysisGaps: document.querySelector("#analysis-gaps"),
   proposalCash: document.querySelector("#proposal-cash"),
   proposalAllocations: document.querySelector("#proposal-allocations"),
+  approvalStatus: document.querySelector("#approval-status"),
+  approveProposal: document.querySelector("#approve-proposal"),
   analysisHistory: document.querySelector("#analysis-history"),
   analysisHistoryCount: document.querySelector("#analysis-history-count"),
   auditHistory: document.querySelector("#audit-history"),
@@ -324,6 +326,34 @@ function renderProposal(proposal) {
   }
 }
 
+function renderApproval(analysis, risk, approval) {
+  elements.approveProposal.disabled = true;
+  elements.approveProposal.dataset.analysisId = "";
+  const proposal = analysis?.result?.proposal;
+  if (!analysis || proposal?.status !== "proposed") {
+    elements.approvalStatus.textContent = "승인할 목표 포트폴리오 제안이 없습니다.";
+    return;
+  }
+  if (approval?.analysis_id === analysis.id) {
+    elements.approvalStatus.textContent = `승인 완료 · ${new Date(approval.approved_at).toLocaleString("ko-KR")} · 주문 미실행`;
+    elements.approveProposal.textContent = "승인 완료";
+    return;
+  }
+  elements.approveProposal.textContent = "최종 주문 승인";
+  const plan = risk?.plan;
+  const matches = risk?.passed
+    && plan?.evaluation_scope === "proposal"
+    && plan?.analysis_id === analysis.id
+    && plan?.snapshot_id === analysis.snapshot_id;
+  if (!matches) {
+    elements.approvalStatus.textContent = "이 제안과 일치하는 리스크 검사 통과가 필요합니다.";
+    return;
+  }
+  elements.approvalStatus.textContent = "승인하면 이 제안이 주문 후보로 고정됩니다. 아직 주문은 실행되지 않습니다.";
+  elements.approveProposal.dataset.analysisId = String(analysis.id);
+  elements.approveProposal.disabled = false;
+}
+
 function renderAnalysisHistory(history) {
   elements.analysisHistory.replaceChildren();
   elements.analysisHistoryCount.textContent = `${history.length}건`;
@@ -429,6 +459,7 @@ function renderAuditHistory(events) {
     "account_snapshot.saved": "계좌 스냅샷",
     "ai_analysis.saved": "AI 분석",
     "risk_evaluation.completed": "리스크 검사",
+    "proposal.approved": "최종 주문 승인",
     "research_context.saved": "연구 데이터",
   };
   for (const event of events) {
@@ -439,6 +470,8 @@ function renderAuditHistory(events) {
       detail = `${String(payload.decision || "-").toUpperCase()} · 신뢰도 ${number.format(Number(payload.confidence || 0) * 100)}%`;
     } else if (event.event_type === "risk_evaluation.completed") {
       detail = payload.passed ? "PASS" : `BLOCKED · ${(payload.violation_codes || []).length}건`;
+    } else if (event.event_type === "proposal.approved") {
+      detail = `분석 #${payload.analysis_id} · 리스크 검사 #${payload.risk_evaluation_id}`;
     } else if (event.event_type === "research_context.saved") {
       detail = `${payload.item_count || 0}건 · ${(payload.categories || []).join(", ")}`;
     } else {
@@ -474,6 +507,7 @@ async function loadDashboard() {
       latestOperationResponse,
       operationHistoryResponse,
       scheduleResponse,
+      approvalResponse,
     ] = await Promise.all([
       fetch("/api/snapshots/latest", { cache: "no-store" }),
       fetch("/api/snapshots?limit=20", { cache: "no-store" }),
@@ -486,6 +520,7 @@ async function loadDashboard() {
       fetch("/api/operations/latest", { cache: "no-store" }),
       fetch("/api/operations?limit=20", { cache: "no-store" }),
       fetch("/api/schedule", { cache: "no-store" }),
+      fetch("/api/approvals/latest", { cache: "no-store" }),
     ]);
     if (
       !latestResponse.ok
@@ -499,22 +534,28 @@ async function loadDashboard() {
       || !latestOperationResponse.ok
       || !operationHistoryResponse.ok
       || !scheduleResponse.ok
+      || !approvalResponse.ok
     ) {
       throw new Error("API request failed");
     }
-    renderSnapshot(await latestResponse.json());
+    const latest = await latestResponse.json();
+    const analysis = await analysisResponse.json();
+    const risk = await riskResponse.json();
+    const approval = await approvalResponse.json();
+    renderSnapshot(latest);
     renderHistory(await historyResponse.json());
-    renderAnalysis(await analysisResponse.json());
+    renderAnalysis(analysis);
     renderAnalysisHistory(await analysisHistoryResponse.json());
     renderAuditHistory(await auditResponse.json());
     renderHealth(await healthResponse.json());
-    renderRiskEvaluation(await riskResponse.json());
+    renderRiskEvaluation(risk);
     renderResearchContext(await researchResponse.json());
     renderOperations(
       await latestOperationResponse.json(),
       await operationHistoryResponse.json(),
     );
     renderSchedule(await scheduleResponse.json());
+    renderApproval(analysis, risk, approval);
   } catch {
     elements.statusDot.className = "status-dot error";
     elements.statusLabel.textContent = "연결 오류";
@@ -525,4 +566,25 @@ async function loadDashboard() {
 }
 
 elements.refresh.addEventListener("click", loadDashboard);
+elements.approveProposal.addEventListener("click", async () => {
+  const analysisId = Number(elements.approveProposal.dataset.analysisId);
+  if (!analysisId) return;
+  elements.approveProposal.disabled = true;
+  elements.approvalStatus.textContent = "승인 기록을 저장하고 있습니다.";
+  try {
+    const response = await fetch("/api/approvals", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ analysis_id: analysisId }),
+    });
+    if (!response.ok) {
+      const error = await response.json();
+      throw new Error(error.error || "승인에 실패했습니다.");
+    }
+    await loadDashboard();
+  } catch (error) {
+    elements.approvalStatus.textContent = error.message;
+    elements.approveProposal.disabled = false;
+  }
+});
 loadDashboard();

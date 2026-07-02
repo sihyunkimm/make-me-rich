@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -39,6 +40,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/risk/latest":
             self._send_json(self.server.store.latest_risk_evaluation())
+            return
+        if parsed.path == "/api/approvals/latest":
+            self._send_json(self.server.store.latest_approval())
             return
         if parsed.path == "/api/research/latest":
             self._send_json(self.server.store.latest_research_context())
@@ -96,12 +100,68 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         self.send_error(404)
 
-    def _send_json(self, payload: object) -> None:
-        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self._send_bytes(data, "application/json; charset=utf-8")
+    def do_POST(self) -> None:
+        parsed = urlparse(self.path)
+        if parsed.path != "/api/approvals":
+            self.send_error(404)
+            return
+        try:
+            content_type = (
+                self.headers.get("Content-Type", "")
+                .split(";", 1)[0]
+                .strip()
+                .lower()
+            )
+            if content_type != "application/json":
+                raise ValueError("application/json 요청만 허용됩니다.")
+            length = int(self.headers.get("Content-Length", "0"))
+            if length < 1 or length > 1024:
+                raise ValueError("요청 본문 크기가 올바르지 않습니다.")
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            analysis_id = payload.get("analysis_id")
+            if isinstance(analysis_id, bool) or not isinstance(analysis_id, int):
+                raise ValueError("analysis_id가 필요합니다.")
+            approval = self._approve_latest_proposal(analysis_id)
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            self._send_json({"error": str(exc)}, status=400)
+            return
+        self._send_json(approval, status=201)
 
-    def _send_bytes(self, data: bytes, content_type: str) -> None:
-        self.send_response(200)
+    def _approve_latest_proposal(self, analysis_id: int) -> dict[str, object]:
+        analysis = self.server.store.latest_analysis()
+        if not analysis or analysis["id"] != analysis_id:
+            raise ValueError("최신 AI 분석만 승인할 수 있습니다.")
+        proposal = analysis["result"].get("proposal")
+        if not isinstance(proposal, dict) or proposal.get("status") != "proposed":
+            raise ValueError("승인할 목표 포트폴리오 제안이 없습니다.")
+
+        snapshot = self.server.store.latest()
+        if not snapshot or snapshot["id"] != analysis["snapshot_id"]:
+            raise ValueError("최신 계좌 스냅샷에 대한 제안만 승인할 수 있습니다.")
+        captured_at = datetime.fromisoformat(snapshot["captured_at"]).astimezone(timezone.utc)
+        if datetime.now(timezone.utc) - captured_at > timedelta(minutes=30):
+            raise ValueError("계좌 스냅샷이 30분보다 오래되어 승인할 수 없습니다.")
+
+        risk = self.server.store.latest_risk_evaluation()
+        plan = risk.get("plan", {}) if risk else {}
+        if (
+            not risk
+            or not risk["passed"]
+            or plan.get("evaluation_scope") != "proposal"
+            or plan.get("analysis_id") != analysis_id
+            or plan.get("snapshot_id") != snapshot["id"]
+        ):
+            raise ValueError("이 제안과 일치하는 통과된 리스크 검사가 필요합니다.")
+        return self.server.store.approve_proposal(
+            analysis_id, risk["id"], snapshot["id"], proposal
+        )
+
+    def _send_json(self, payload: object, *, status: int = 200) -> None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(data, "application/json; charset=utf-8", status=status)
+
+    def _send_bytes(self, data: bytes, content_type: str, *, status: int = 200) -> None:
+        self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
