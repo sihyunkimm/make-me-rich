@@ -1,6 +1,10 @@
 import unittest
 
-from make_me_rich.execution import OrderPlanError, build_order_draft
+from make_me_rich.execution import (
+    OrderPlanError,
+    build_order_draft,
+    build_order_risk_plan,
+)
 
 
 class OrderDraftTests(unittest.TestCase):
@@ -139,6 +143,69 @@ class OrderDraftTests(unittest.TestCase):
 
         with self.assertRaisesRegex(OrderPlanError, "현재가"):
             build_order_draft(snapshot, approval)
+
+    def test_order_risk_plan_calculates_turnover_from_base_notional(self):
+        proposal_plan = {
+            "allocations": [],
+            "cash_weight": 1.0,
+            "all_sources_attributed": True,
+        }
+        order_plan = {
+            "id": 8,
+            "approval_id": 3,
+            "plan": {
+                "orders": [
+                    {
+                        "quantity": 2,
+                        "base_price": "100000",
+                        "order_type": "LIMIT",
+                    }
+                ]
+            },
+        }
+
+        plan = build_order_risk_plan(
+            proposal_plan,
+            order_plan,
+            "1000000",
+            {
+                "daily_loss": 0.01,
+                "drawdown": 0.02,
+                "approved_order_count": 2,
+                "approved_turnover_notional": 100000,
+            },
+        )
+
+        self.assertEqual("order_plan", plan["evaluation_scope"])
+        self.assertEqual(8, plan["order_plan_id"])
+        self.assertEqual(3, plan["order_count"])
+        self.assertEqual(0.3, plan["turnover"])
+        self.assertFalse(plan["contains_market_order"])
+
+    def test_draft_is_blocked_when_target_requires_no_orders(self):
+        snapshot = {
+            "id": 4,
+            "total_evaluation_amount": "1000000",
+            "positions": [
+                {
+                    "pdno": "005930",
+                    "hldg_qty": "1",
+                    "currency": "KRW",
+                    "market_data": {"price": "100000"},
+                }
+            ],
+        }
+        approval = {
+            "analysis_id": 2,
+            "proposal": {
+                "allocations": [{"symbol": "005930", "target_weight": 0.1}]
+            },
+        }
+
+        draft = build_order_draft(snapshot, approval)
+
+        self.assertEqual("BLOCKED", draft["status"])
+        self.assertIn("실행할 주문이 없습니다", draft["blockers"][0])
 
 
 if __name__ == "__main__":

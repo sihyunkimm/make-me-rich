@@ -155,6 +155,19 @@ class SnapshotStore:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS execution_approvals (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    order_plan_id INTEGER NOT NULL UNIQUE,
+                    risk_evaluation_id INTEGER NOT NULL,
+                    approved_at TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    FOREIGN KEY (order_plan_id) REFERENCES order_plans(id),
+                    FOREIGN KEY (risk_evaluation_id) REFERENCES risk_evaluations(id)
+                )
+                """
+            )
 
     def save_balance(
         self,
@@ -485,6 +498,129 @@ class SnapshotStore:
             ).fetchone()
         return self._row_to_order_plan(row) if row else None
 
+    def approve_execution(
+        self,
+        order_plan_id: int,
+        risk_evaluation_id: int,
+    ) -> dict[str, Any]:
+        self.initialize()
+        timestamp = datetime.now(timezone.utc)
+        with self._connect() as connection:
+            try:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO execution_approvals (
+                        order_plan_id, risk_evaluation_id, approved_at, status
+                    ) VALUES (?, ?, ?, 'APPROVED')
+                    """,
+                    (order_plan_id, risk_evaluation_id, timestamp.isoformat()),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ValueError("이미 실행 승인된 주문 계획입니다.") from exc
+            approval_id = int(cursor.lastrowid)
+            self._insert_audit_event(
+                connection,
+                "order_execution.approved",
+                "execution_approval",
+                approval_id,
+                {
+                    "order_plan_id": order_plan_id,
+                    "risk_evaluation_id": risk_evaluation_id,
+                },
+                timestamp,
+            )
+        approval = self.execution_approval_for_plan(order_plan_id)
+        if not approval:
+            raise RuntimeError("저장한 실행 승인을 읽을 수 없습니다.")
+        return approval
+
+    def execution_approval_for_plan(self, order_plan_id: int) -> dict[str, Any] | None:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM execution_approvals WHERE order_plan_id = ?",
+                (order_plan_id,),
+            ).fetchone()
+        return self._row_to_execution_approval(row) if row else None
+
+    def latest_execution_approval(self) -> dict[str, Any] | None:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM execution_approvals ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        return self._row_to_execution_approval(row) if row else None
+
+    def portfolio_risk_metrics(
+        self,
+        now: datetime | None = None,
+    ) -> dict[str, float]:
+        self.initialize()
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT captured_at, total_evaluation_amount,
+                       overseas_evaluation_amount
+                FROM account_snapshots
+                ORDER BY captured_at ASC, id ASC
+                """
+            ).fetchall()
+            approval_rows = connection.execute(
+                """
+                SELECT execution_approvals.approved_at, order_plans.plan_json
+                FROM execution_approvals
+                JOIN order_plans
+                  ON order_plans.id = execution_approvals.order_plan_id
+                WHERE execution_approvals.status = 'APPROVED'
+                """
+            ).fetchall()
+        if not rows:
+            return {
+                "daily_loss": 0.0,
+                "drawdown": 0.0,
+                "approved_order_count": 0,
+                "approved_turnover_notional": 0.0,
+            }
+
+        values = [
+            (
+                datetime.fromisoformat(row["captured_at"]).astimezone(timezone.utc),
+                Decimal(str(row["total_evaluation_amount"]))
+                + Decimal(str(row["overseas_evaluation_amount"])),
+            )
+            for row in rows
+        ]
+        korea_time = timezone(timedelta(hours=9))
+        current_time = (now or values[-1][0]).astimezone(korea_time)
+        trading_date = current_time.date()
+        today_values = [
+            value
+            for captured_at, value in values
+            if captured_at.astimezone(korea_time).date() == trading_date
+        ]
+        latest = values[-1][1]
+        day_start = today_values[0] if today_values else latest
+        peak = max(value for _, value in values)
+        approved_orders = [
+            order
+            for row in approval_rows
+            if datetime.fromisoformat(row["approved_at"]).astimezone(korea_time).date()
+            == trading_date
+            for order in (json.loads(row["plan_json"]).get("orders") or [])
+        ]
+        return {
+            "daily_loss": self._loss_ratio(day_start, latest),
+            "drawdown": self._loss_ratio(peak, latest),
+            "approved_order_count": len(approved_orders),
+            "approved_turnover_notional": float(
+                sum(
+                    Decimal(str(order.get("base_price") or 0))
+                    * Decimal(str(order.get("quantity") or 0))
+                    for order in approved_orders
+                )
+            ),
+        }
+
     def save_research_context(self, context: dict[str, Any]) -> int:
         self.initialize()
         timestamp = datetime.now(timezone.utc)
@@ -754,6 +890,22 @@ class SnapshotStore:
             "status": row["status"],
             "plan": json.loads(row["plan_json"]),
         }
+
+    @staticmethod
+    def _row_to_execution_approval(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "order_plan_id": row["order_plan_id"],
+            "risk_evaluation_id": row["risk_evaluation_id"],
+            "approved_at": row["approved_at"],
+            "status": row["status"],
+        }
+
+    @staticmethod
+    def _loss_ratio(reference: Decimal, current: Decimal) -> float:
+        if reference <= 0 or current >= reference:
+            return 0.0
+        return float((reference - current) / reference)
 
     @staticmethod
     def _insert_audit_event(

@@ -67,6 +67,18 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server.store.latest_order_plan.assert_called_once_with()
         handler._send_json.assert_called_once_with({"id": 5})
 
+    def test_latest_execution_approval_route_returns_store_result(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.path = "/api/execution-approvals/latest"
+        handler.server = Mock()
+        handler.server.store.latest_execution_approval.return_value = {"id": 6}
+        handler._send_json = Mock()
+
+        handler.do_GET()
+
+        handler.server.store.latest_execution_approval.assert_called_once_with()
+        handler._send_json.assert_called_once_with({"id": 6})
+
     def test_approval_requires_matching_latest_analysis_and_risk_check(self):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.server = Mock()
@@ -91,12 +103,20 @@ class DashboardHandlerTests(unittest.TestCase):
             },
         }
         handler.server.store.approve_proposal.return_value = {"id": 2}
-        handler.server.store.save_order_plan.return_value = {"id": 3}
+        handler.server.store.save_order_plan.return_value = {
+            "id": 3,
+            "approval_id": 2,
+            "status": "DRAFT",
+            "plan": {"orders": [], "blockers": []},
+        }
 
-        with patch(
-            "make_me_rich.dashboard.build_order_draft",
-            return_value={"status": "DRAFT", "orders": [], "blockers": []},
-        ) as build_draft:
+        with (
+            patch(
+                "make_me_rich.dashboard.build_order_draft",
+                return_value={"status": "DRAFT", "orders": [], "blockers": []},
+            ) as build_draft,
+            patch.object(handler, "_save_order_plan_risk") as save_risk,
+        ):
             approval = handler._approve_latest_proposal(7)
 
         self.assertEqual({"id": 2}, approval)
@@ -117,6 +137,85 @@ class DashboardHandlerTests(unittest.TestCase):
                 "blockers": [],
             },
         )
+        save_risk.assert_called_once_with(
+            handler.server.store.save_order_plan.return_value,
+            handler.server.store.latest_risk_evaluation.return_value["plan"],
+            handler.server.store.latest.return_value,
+        )
+
+    def test_execution_approval_requires_matching_order_plan_risk(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.store.latest_order_plan.return_value = {
+            "id": 5,
+            "snapshot_id": 4,
+            "status": "DRAFT",
+        }
+        handler.server.store.latest.return_value = {
+            "id": 4,
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+        }
+        handler.server.store.latest_risk_evaluation.return_value = {
+            "id": 9,
+            "passed": True,
+            "plan": {"evaluation_scope": "order_plan", "order_plan_id": 5},
+        }
+        handler.server.store.approve_execution.return_value = {"id": 6}
+
+        approval = handler._approve_order_execution(5)
+
+        self.assertEqual({"id": 6}, approval)
+        handler.server.store.approve_execution.assert_called_once_with(5, 9)
+
+    def test_order_plan_full_risk_is_saved_with_policy_hash(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.risk_policy = Path("config/risk-policy.example.toml")
+        handler.server.store.portfolio_risk_metrics.return_value = {
+            "daily_loss": 0.0,
+            "drawdown": 0.0,
+            "approved_order_count": 0,
+            "approved_turnover_notional": 0.0,
+        }
+        handler.server.store.save_risk_evaluation.return_value = 11
+        proposal_plan = {
+            "allocations": [
+                {
+                    "symbol": "005930",
+                    "country": "KR",
+                    "currency": "KRW",
+                    "target_weight": 0.1,
+                    "quote_age_seconds": 5,
+                }
+            ],
+            "cash_weight": 0.9,
+            "all_sources_attributed": True,
+        }
+        order_plan = {
+            "id": 3,
+            "approval_id": 2,
+            "status": "DRAFT",
+            "plan": {
+                "orders": [
+                    {
+                        "base_price": "100000",
+                        "quantity": 1,
+                        "order_type": "LIMIT",
+                    }
+                ],
+                "blockers": [],
+            },
+        }
+
+        evaluation_id = handler._save_order_plan_risk(
+            order_plan, proposal_plan, {"total_evaluation_amount": "1000000"}
+        )
+
+        self.assertEqual(11, evaluation_id)
+        args = handler.server.store.save_risk_evaluation.call_args.args
+        self.assertEqual(64, len(args[0]))
+        self.assertEqual("order_plan", args[1]["evaluation_scope"])
+        self.assertEqual([], args[2])
 
     def test_approval_rejects_risk_check_for_another_analysis(self):
         handler = DashboardHandler.__new__(DashboardHandler)

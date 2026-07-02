@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from make_me_rich.execution import build_order_draft
+from make_me_rich.execution import build_order_draft, build_order_risk_plan
+from make_me_rich.risk import RiskEngine, RiskPolicy
 from make_me_rich.storage import SnapshotStore
 from make_me_rich.scheduler import schedule_status
 
@@ -20,10 +22,12 @@ class DashboardServer(ThreadingHTTPServer):
         address: tuple[str, int],
         store: SnapshotStore,
         schedule_config: Path,
+        risk_policy: Path,
     ) -> None:
         super().__init__(address, DashboardHandler)
         self.store = store
         self.schedule_config = schedule_config
+        self.risk_policy = risk_policy
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -47,6 +51,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/order-plans/latest":
             self._send_json(self.server.store.latest_order_plan())
+            return
+        if parsed.path == "/api/execution-approvals/latest":
+            self._send_json(self.server.store.latest_execution_approval())
             return
         if parsed.path == "/api/research/latest":
             self._send_json(self.server.store.latest_research_context())
@@ -106,7 +113,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
-        if parsed.path != "/api/approvals":
+        if parsed.path not in {"/api/approvals", "/api/execution-approvals"}:
             self.send_error(404)
             return
         try:
@@ -122,10 +129,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if length < 1 or length > 1024:
                 raise ValueError("요청 본문 크기가 올바르지 않습니다.")
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
-            analysis_id = payload.get("analysis_id")
-            if isinstance(analysis_id, bool) or not isinstance(analysis_id, int):
-                raise ValueError("analysis_id가 필요합니다.")
-            approval = self._approve_latest_proposal(analysis_id)
+            if parsed.path == "/api/approvals":
+                analysis_id = payload.get("analysis_id")
+                if isinstance(analysis_id, bool) or not isinstance(analysis_id, int):
+                    raise ValueError("analysis_id가 필요합니다.")
+                approval = self._approve_latest_proposal(analysis_id)
+            else:
+                order_plan_id = payload.get("order_plan_id")
+                if isinstance(order_plan_id, bool) or not isinstance(order_plan_id, int):
+                    raise ValueError("order_plan_id가 필요합니다.")
+                approval = self._approve_order_execution(order_plan_id)
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             self._send_json({"error": str(exc)}, status=400)
             return
@@ -164,8 +177,72 @@ class DashboardHandler(BaseHTTPRequestHandler):
             analysis_id, risk["id"], snapshot["id"], proposal
         )
         draft["approval_id"] = approval["id"]
-        self.server.store.save_order_plan(approval["id"], snapshot["id"], draft)
+        order_plan = self.server.store.save_order_plan(
+            approval["id"], snapshot["id"], draft
+        )
+        self._save_order_plan_risk(order_plan, plan, snapshot)
         return approval
+
+    def _save_order_plan_risk(
+        self,
+        order_plan: dict[str, object],
+        proposal_plan: dict[str, object],
+        snapshot: dict[str, object],
+    ) -> int:
+        policy = RiskPolicy.from_toml(self.server.risk_policy)
+        plan_data = order_plan.get("plan", {})
+        blockers = plan_data.get("blockers", []) if isinstance(plan_data, dict) else []
+        if order_plan.get("status") == "BLOCKED":
+            risk_plan = {
+                **proposal_plan,
+                "evaluation_scope": "order_plan",
+                "order_plan_id": order_plan.get("id"),
+                "approval_id": order_plan.get("approval_id"),
+            }
+            violations = [
+                {"code": "order_plan_blocked", "message": str(message)}
+                for message in blockers
+            ]
+        else:
+            risk_plan = build_order_risk_plan(
+                proposal_plan,
+                order_plan,
+                snapshot.get("total_evaluation_amount"),
+                self.server.store.portfolio_risk_metrics(),
+            )
+            violations = [
+                {"code": item.code, "message": item.message}
+                for item in RiskEngine(policy).evaluate(risk_plan)
+            ]
+        policy_hash = hashlib.sha256(self.server.risk_policy.read_bytes()).hexdigest()
+        return self.server.store.save_risk_evaluation(
+            policy_hash, risk_plan, violations
+        )
+
+    def _approve_order_execution(self, order_plan_id: int) -> dict[str, object]:
+        order_plan = self.server.store.latest_order_plan()
+        if not order_plan or order_plan["id"] != order_plan_id:
+            raise ValueError("최신 주문 계획만 실행 승인할 수 있습니다.")
+        if order_plan["status"] != "DRAFT":
+            raise ValueError("차단된 주문 계획은 실행 승인할 수 없습니다.")
+
+        snapshot = self.server.store.latest()
+        if not snapshot or snapshot["id"] != order_plan["snapshot_id"]:
+            raise ValueError("최신 계좌 스냅샷에 대한 주문 계획만 승인할 수 있습니다.")
+        captured_at = datetime.fromisoformat(snapshot["captured_at"]).astimezone(timezone.utc)
+        if datetime.now(timezone.utc) - captured_at > timedelta(minutes=30):
+            raise ValueError("계좌 스냅샷이 30분보다 오래되어 실행 승인할 수 없습니다.")
+
+        risk = self.server.store.latest_risk_evaluation()
+        risk_plan = risk.get("plan", {}) if risk else {}
+        if (
+            not risk
+            or not risk["passed"]
+            or risk_plan.get("evaluation_scope") != "order_plan"
+            or risk_plan.get("order_plan_id") != order_plan_id
+        ):
+            raise ValueError("이 주문 계획과 일치하는 통과된 전체 리스크 검사가 필요합니다.")
+        return self.server.store.approve_execution(order_plan_id, risk["id"])
 
     def _send_json(self, payload: object, *, status: int = 200) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -190,10 +267,11 @@ def serve_dashboard(
     host: str = "127.0.0.1",
     port: int = 8000,
     schedule_config: Path = Path("config/schedule.toml"),
+    risk_policy: Path = Path("config/risk-policy.example.toml"),
 ) -> None:
     store = SnapshotStore(database)
     store.initialize()
-    server = DashboardServer((host, port), store, schedule_config)
+    server = DashboardServer((host, port), store, schedule_config, risk_policy)
     print(f"관리 페이지: http://{host}:{port}")
     try:
         server.serve_forever()

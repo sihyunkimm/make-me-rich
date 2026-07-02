@@ -26,6 +26,8 @@ const elements = {
   orderPlanStatus: document.querySelector("#order-plan-status"),
   orderPlanBlockers: document.querySelector("#order-plan-blockers"),
   orderPlanOrders: document.querySelector("#order-plan-orders"),
+  executionApprovalStatus: document.querySelector("#execution-approval-status"),
+  approveExecution: document.querySelector("#approve-execution"),
   analysisHistory: document.querySelector("#analysis-history"),
   analysisHistoryCount: document.querySelector("#analysis-history-count"),
   auditHistory: document.querySelector("#audit-history"),
@@ -363,13 +365,16 @@ function renderApproval(analysis, risk, approval) {
   elements.approveProposal.disabled = false;
 }
 
-function renderOrderPlan(orderPlan) {
+function renderOrderPlan(orderPlan, risk, executionApproval) {
   elements.orderPlanBlockers.replaceChildren();
   elements.orderPlanOrders.replaceChildren();
+  elements.approveExecution.disabled = true;
+  elements.approveExecution.dataset.orderPlanId = "";
   if (!orderPlan) {
     elements.orderPlanMeta.textContent = "";
     elements.orderPlanStatus.textContent = "초안 없음";
     elements.orderPlanStatus.className = "decision";
+    elements.executionApprovalStatus.textContent = "실행 승인할 주문 초안이 없습니다.";
     return;
   }
 
@@ -403,6 +408,28 @@ function renderOrderPlan(orderPlan) {
     item.append(side, name, quantityValue, price, transition);
     elements.orderPlanOrders.append(item);
   }
+
+  if (executionApproval?.order_plan_id === orderPlan.id) {
+    elements.executionApprovalStatus.textContent = `실행 승인 완료 · ${new Date(executionApproval.approved_at).toLocaleString("ko-KR")} · KIS 주문 미전송`;
+    elements.approveExecution.textContent = "실행 승인 완료";
+    return;
+  }
+  elements.approveExecution.textContent = "주문 실행 승인";
+  const riskPlan = risk?.plan;
+  const riskMatches = risk?.passed
+    && riskPlan?.evaluation_scope === "order_plan"
+    && riskPlan?.order_plan_id === orderPlan.id;
+  if (blocked) {
+    elements.executionApprovalStatus.textContent = "차단 사유를 해결해야 실행 승인할 수 있습니다.";
+    return;
+  }
+  if (!riskMatches) {
+    elements.executionApprovalStatus.textContent = "이 초안과 일치하는 전체 리스크 검사 통과가 필요합니다.";
+    return;
+  }
+  elements.executionApprovalStatus.textContent = "승인은 주문 전송 후보를 고정합니다. KIS 주문은 아직 실행되지 않습니다.";
+  elements.approveExecution.dataset.orderPlanId = String(orderPlan.id);
+  elements.approveExecution.disabled = false;
 }
 
 function renderAnalysisHistory(history) {
@@ -512,6 +539,7 @@ function renderAuditHistory(events) {
     "risk_evaluation.completed": "리스크 검사",
     "proposal.approved": "포트폴리오 제안 승인",
     "order_plan.created": "주문 초안 생성",
+    "order_execution.approved": "주문 실행 승인",
     "research_context.saved": "연구 데이터",
   };
   for (const event of events) {
@@ -526,6 +554,8 @@ function renderAuditHistory(events) {
       detail = `분석 #${payload.analysis_id} · 리스크 검사 #${payload.risk_evaluation_id}`;
     } else if (event.event_type === "order_plan.created") {
       detail = `승인 #${payload.approval_id} · ${payload.status} · ${payload.order_count}건`;
+    } else if (event.event_type === "order_execution.approved") {
+      detail = `주문 초안 #${payload.order_plan_id} · 리스크 검사 #${payload.risk_evaluation_id}`;
     } else if (event.event_type === "research_context.saved") {
       detail = `${payload.item_count || 0}건 · ${(payload.categories || []).join(", ")}`;
     } else {
@@ -563,6 +593,7 @@ async function loadDashboard() {
       scheduleResponse,
       approvalResponse,
       orderPlanResponse,
+      executionApprovalResponse,
     ] = await Promise.all([
       fetch("/api/snapshots/latest", { cache: "no-store" }),
       fetch("/api/snapshots?limit=20", { cache: "no-store" }),
@@ -577,6 +608,7 @@ async function loadDashboard() {
       fetch("/api/schedule", { cache: "no-store" }),
       fetch("/api/approvals/latest", { cache: "no-store" }),
       fetch("/api/order-plans/latest", { cache: "no-store" }),
+      fetch("/api/execution-approvals/latest", { cache: "no-store" }),
     ]);
     if (
       !latestResponse.ok
@@ -592,6 +624,7 @@ async function loadDashboard() {
       || !scheduleResponse.ok
       || !approvalResponse.ok
       || !orderPlanResponse.ok
+      || !executionApprovalResponse.ok
     ) {
       throw new Error("API request failed");
     }
@@ -600,6 +633,7 @@ async function loadDashboard() {
     const risk = await riskResponse.json();
     const approval = await approvalResponse.json();
     const orderPlan = await orderPlanResponse.json();
+    const executionApproval = await executionApprovalResponse.json();
     renderSnapshot(latest);
     renderHistory(await historyResponse.json());
     renderAnalysis(analysis);
@@ -614,7 +648,7 @@ async function loadDashboard() {
     );
     renderSchedule(await scheduleResponse.json());
     renderApproval(analysis, risk, approval);
-    renderOrderPlan(orderPlan);
+    renderOrderPlan(orderPlan, risk, executionApproval);
   } catch {
     elements.statusDot.className = "status-dot error";
     elements.statusLabel.textContent = "연결 오류";
@@ -644,6 +678,27 @@ elements.approveProposal.addEventListener("click", async () => {
   } catch (error) {
     elements.approvalStatus.textContent = error.message;
     elements.approveProposal.disabled = false;
+  }
+});
+elements.approveExecution.addEventListener("click", async () => {
+  const orderPlanId = Number(elements.approveExecution.dataset.orderPlanId);
+  if (!orderPlanId) return;
+  elements.approveExecution.disabled = true;
+  elements.executionApprovalStatus.textContent = "실행 승인 기록을 저장하고 있습니다.";
+  try {
+    const response = await fetch("/api/execution-approvals", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ order_plan_id: orderPlanId }),
+    });
+    if (!response.ok) {
+      const error = await response.json();
+      throw new Error(error.error || "실행 승인에 실패했습니다.");
+    }
+    await loadDashboard();
+  } catch (error) {
+    elements.executionApprovalStatus.textContent = error.message;
+    elements.approveExecution.disabled = false;
   }
 });
 loadDashboard();

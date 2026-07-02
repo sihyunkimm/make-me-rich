@@ -142,6 +142,54 @@ class SnapshotStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "이미 주문 계획"):
             self.store.save_order_plan(approval["id"], snapshot_id, plan)
 
+    def test_execution_approval_is_immutable_and_audited(self):
+        snapshot_id = self.store.save_balance({"positions": [], "summary": []}, "paper")
+        analysis_id = self.store.save_analysis(
+            snapshot_id, "model", "response", {"decision": "review"}
+        )
+        risk_id = self.store.save_risk_evaluation("hash", {}, [])
+        proposal_approval = self.store.approve_proposal(
+            analysis_id, risk_id, snapshot_id, {"allocations": []}
+        )
+        order_plan = self.store.save_order_plan(
+            proposal_approval["id"],
+            snapshot_id,
+            {
+                "status": "DRAFT",
+                "orders": [{"base_price": "10000", "quantity": 2}],
+                "blockers": [],
+            },
+        )
+
+        approval = self.store.approve_execution(order_plan["id"], risk_id)
+
+        self.assertEqual(order_plan["id"], approval["order_plan_id"])
+        self.assertEqual(approval, self.store.latest_execution_approval())
+        self.assertEqual("order_execution.approved", self.store.audit_history()[0]["event_type"])
+        metrics = self.store.portfolio_risk_metrics()
+        self.assertEqual(1, metrics["approved_order_count"])
+        self.assertEqual(20000.0, metrics["approved_turnover_notional"])
+        with self.assertRaisesRegex(ValueError, "이미 실행 승인"):
+            self.store.approve_execution(order_plan["id"], risk_id)
+
+    def test_portfolio_risk_metrics_measure_daily_loss_and_drawdown(self):
+        first = datetime(2026, 7, 3, 0, 0, tzinfo=timezone.utc)
+        self.store.save_balance(
+            {"positions": [], "summary": [{"tot_evlu_amt": "1000000"}]},
+            "paper",
+            captured_at=first,
+        )
+        self.store.save_balance(
+            {"positions": [], "summary": [{"tot_evlu_amt": "950000"}]},
+            "paper",
+            captured_at=first + timedelta(hours=1),
+        )
+
+        metrics = self.store.portfolio_risk_metrics(first + timedelta(hours=1))
+
+        self.assertEqual(0.05, metrics["daily_loss"])
+        self.assertEqual(0.05, metrics["drawdown"])
+
     def test_analysis_history_returns_newest_first(self):
         snapshot_id = self.store.save_balance({"positions": [], "summary": []}, "paper")
         first_id = self.store.save_analysis(

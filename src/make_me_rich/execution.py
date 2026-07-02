@@ -93,6 +93,9 @@ def build_order_draft(
                 }
             )
 
+    if not blockers and not orders:
+        blockers.append("현재 수량이 목표 수량과 같아 실행할 주문이 없습니다.")
+
     return {
         "status": "BLOCKED" if blockers else "DRAFT",
         "approval_id": approval.get("id"),
@@ -101,6 +104,40 @@ def build_order_draft(
         "base_currency": "KRW",
         "orders": orders,
         "blockers": blockers,
+    }
+
+
+def build_order_risk_plan(
+    proposal_plan: dict[str, Any],
+    order_plan: dict[str, Any],
+    total_value: Any,
+    metrics: dict[str, float],
+) -> dict[str, Any]:
+    total = _decimal(total_value, "총 평가금액")
+    if total <= 0:
+        raise OrderPlanError("총 평가금액이 0보다 커야 회전율을 계산할 수 있습니다.")
+    orders = order_plan.get("plan", {}).get("orders") or []
+    notional = sum(
+        _decimal(order.get("base_price"), "원화 환산 주문가격")
+        * _decimal(order.get("quantity"), "주문수량")
+        for order in orders
+    )
+    return {
+        **proposal_plan,
+        "evaluation_scope": "order_plan",
+        "order_plan_id": order_plan.get("id"),
+        "approval_id": order_plan.get("approval_id"),
+        "order_count": len(orders) + int(metrics.get("approved_order_count", 0)),
+        "turnover": float(
+            (notional + _decimal(metrics.get("approved_turnover_notional", 0), "기승인 회전금액"))
+            / total
+        ),
+        "daily_loss": metrics["daily_loss"],
+        "drawdown": metrics["drawdown"],
+        "contains_market_order": any(
+            order.get("order_type") == "MARKET" for order in orders
+        ),
+        "ai_policy_changed": False,
     }
 
 

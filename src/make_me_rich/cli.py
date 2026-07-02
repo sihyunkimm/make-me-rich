@@ -464,7 +464,13 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.command == "serve":
-            serve_dashboard(args.db, args.host, args.port, args.schedule_config)
+            serve_dashboard(
+                args.db,
+                args.host,
+                args.port,
+                args.schedule_config,
+                args.risk_policy,
+            )
             return 0
 
         if args.command == "schedule":
