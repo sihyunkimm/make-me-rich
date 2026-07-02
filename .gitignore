@@ -22,3 +22,4 @@ logs/
 data/private/
 config/schedule.toml
 config/official-research.toml
+config/universe.toml

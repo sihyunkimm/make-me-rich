@@ -1,0 +1,13 @@
+version = 1
+
+[[instruments]]
+symbol = "005930"
+name = "삼성전자"
+market = "KRX"
+currency = "KRW"
+
+[[instruments]]
+symbol = "AAPL"
+name = "Apple"
+market = "NASD"
+currency = "USD"

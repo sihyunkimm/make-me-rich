@@ -170,6 +170,36 @@ class RiskEngineTests(unittest.TestCase):
 
         self.assertIn("stale_quote", codes)
 
+    def test_candidate_position_can_be_checked_before_purchase(self):
+        now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
+        snapshot = {
+            "positions": [
+                {
+                    "pdno": "AAPL",
+                    "market": "NASD",
+                    "currency": "USD",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                    "market_data": {"captured_at": now.isoformat()},
+                }
+            ]
+        }
+        proposal = {
+            "cash_weight": 0.9,
+            "allocations": [
+                {
+                    "symbol": "AAPL",
+                    "target_weight": 0.1,
+                    "source_urls": ["https://example.com/source"],
+                }
+            ],
+        }
+
+        plan = build_proposal_risk_plan(snapshot, proposal, now)
+
+        self.assertEqual("AAPL", plan["allocations"][0]["symbol"])
+        self.assertEqual("US", plan["allocations"][0]["country"])
+
 
 if __name__ == "__main__":
     unittest.main()

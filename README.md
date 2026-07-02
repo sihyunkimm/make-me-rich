@@ -86,6 +86,14 @@ python scripts/kis_check.py shadow-run
 ```
 
 이 명령도 읽기 전용이며 KIS 주문 API를 호출하지 않습니다.
+
+AI가 검토할 종목은 `config/universe.example.toml` 형식으로 `config/universe.toml`에 설정합니다. 후보군의 KIS 현재가와 ECOS 원화 환산을 주문 없이 확인하려면 다음 명령을 사용합니다.
+
+```powershell
+python scripts/kis_check.py universe-check
+```
+
+후보군에 없는 신규 종목은 AI 응답 검증 단계에서 거부됩니다.
 목표 비중 제안이 있으면 독립 리스크 엔진이 종목·국가·통화 집중도, 현금 비중, 시세 신선도와 출처를 자동 검사합니다. 이 결과는 주문 승인이 아니라 주문 계획 전 단계의 사전 검사입니다.
 
 ## 섀도 스케줄러

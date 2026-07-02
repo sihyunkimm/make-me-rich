@@ -234,6 +234,25 @@ poll_interval_seconds = 30
         self.assertNotIn("market_data", positions[1])
         client.get_domestic_quote.assert_called_once_with("005930")
 
+    def test_market_context_is_added_to_zero_quantity_candidate(self):
+        client = Mock()
+        client.get_overseas_quote.return_value = {"last": "200"}
+        positions = [
+            {
+                "pdno": "AAPL",
+                "hldg_qty": "0",
+                "market": "NASD",
+                "currency": "USD",
+                "scope": "candidate",
+                "eligible_for_proposal": True,
+            }
+        ]
+
+        _add_market_context(client, positions)
+
+        self.assertEqual("200", positions[0]["market_data"]["price"])
+        client.get_overseas_quote.assert_called_once_with("NASD", "AAPL")
+
     def test_stale_snapshot_is_rejected_before_analysis(self):
         now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
         snapshot = {"captured_at": (now - timedelta(minutes=31)).isoformat()}

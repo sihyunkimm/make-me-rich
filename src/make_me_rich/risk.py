@@ -210,7 +210,6 @@ def build_proposal_risk_plan(
     positions = {
         str(position.get("pdno")): position
         for position in snapshot.get("positions") or []
-        if float(position.get("hldg_qty") or 0) != 0
     }
     allocations = []
     for proposed in proposal.get("allocations") or []:

@@ -28,6 +28,11 @@ from make_me_rich.research import (
 )
 from make_me_rich.scheduler import ScheduleError, ScheduleSettings, ShadowScheduler
 from make_me_rich.storage import SnapshotStore
+from make_me_rich.universe import (
+    UniverseError,
+    add_universe_candidates,
+    load_universe,
+)
 
 
 PAPER_OVERSEAS_MARKETS = (
@@ -133,9 +138,12 @@ def _collect_snapshot(client: KisClient, environment: str) -> dict[str, Any]:
 
 def _add_market_context(client: KisClient, positions: list[dict[str, Any]]) -> None:
     for position in positions:
-        if float(position.get("hldg_qty") or 0) == 0:
+        if (
+            float(position.get("hldg_qty") or 0) == 0
+            and position.get("eligible_for_proposal") is not True
+        ):
             continue
-        if position.get("scope") == "overseas":
+        if position.get("market") != "KRX":
             quote = client.get_overseas_quote(position["market"], position["pdno"])
             market_data = {
                 "price": quote.get("last"),
@@ -260,6 +268,10 @@ def _run_shadow(args: argparse.Namespace) -> None:
         client = KisClient(settings)
         store.update_operation(operation_id, "collecting_snapshot")
         balance = _collect_snapshot(client, settings.environment)
+        if args.universe_config.exists():
+            add_universe_candidates(
+                balance["positions"], load_universe(args.universe_config)
+            )
         store.update_operation(operation_id, "enriching_market_data")
         _add_market_context(client, balance["positions"])
         stored_context = store.latest_research_context()
@@ -356,8 +368,37 @@ def _run_scheduler(args: argparse.Namespace) -> None:
         store.save_scheduler_status("stopped", None)
 
 
+def _run_universe_check(args: argparse.Namespace) -> None:
+    settings = KisSettings.from_env(args.env_file)
+    client = KisClient(settings)
+    positions: list[dict[str, Any]] = []
+    add_universe_candidates(positions, load_universe(args.universe_config))
+    _add_market_context(client, positions)
+    stored_context = SnapshotStore(args.db).latest_research_context()
+    _add_fx_valuation(
+        positions,
+        stored_context["content"] if stored_context else None,
+    )
+    print(f"투자 후보군 확인 성공: {len(positions)}개")
+    for position in positions:
+        market_data = position["market_data"]
+        local_price = market_data.get("price") or "-"
+        base_price = market_data.get("base_price")
+        converted = f", 원화 환산 {base_price}원" if base_price else ""
+        print(
+            f"- {position['pdno']} {position['market']} "
+            f"{local_price} {position['currency']}{converted}"
+        )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="KIS 읽기 전용 계좌 관리 도구")
+    parser.add_argument(
+        "--universe-config",
+        type=Path,
+        default=Path("config/universe.toml"),
+        help="AI가 검토할 투자 후보군 TOML 파일",
+    )
     parser.add_argument(
         "command",
         choices=(
@@ -371,6 +412,7 @@ def build_parser() -> argparse.ArgumentParser:
             "risk-check",
             "context-import",
             "official-collect",
+            "universe-check",
             "serve",
         ),
         nargs="?",
@@ -477,6 +519,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"공식 연구 데이터 저장 완료: #{context_id} ({len(context['items'])}건)")
             return 0
 
+        if args.command == "universe-check":
+            _run_universe_check(args)
+            return 0
+
         if args.command == "analyze":
             store = SnapshotStore(args.db)
             snapshot = store.latest()
@@ -525,6 +571,7 @@ def main(argv: list[str] | None = None) -> int:
         RiskPolicyError,
         ResearchContextError,
         ScheduleError,
+        UniverseError,
     ) as exc:
         print(f"오류: {exc}", file=sys.stderr)
         return 1

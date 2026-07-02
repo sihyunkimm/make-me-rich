@@ -107,8 +107,9 @@ class OpenAIClient:
                     "자료에 없는 시장 상황, 뉴스, 가격 전망을 만들지 않는다. 주문이나 매수·매도 지시를 "
                     "생성하지 않는다. 데이터가 부족하면 decision을 hold로 하고 data_gaps에 명시한다. "
                     "연구 항목은 source가 명시된 내용만 근거로 사용하고 사실과 요약을 구분한다. "
-                    "충분한 근거가 있을 때만 현재 보유 종목에 한정한 목표 비중을 proposal로 제안한다. "
-                    "새 종목을 추가하지 않으며 각 제안은 입력에 있는 source URL을 근거로 포함한다. "
+                    "충분한 근거가 있을 때만 현재 보유 종목 또는 eligible_for_proposal이 true인 "
+                    "후보 종목에 한정한 목표 비중을 proposal로 제안한다. 입력에 없는 종목을 추가하지 "
+                    "않으며 각 제안은 입력에 있는 source URL을 근거로 포함한다. "
                     "제안이 없으면 proposal.status를 none, allocations를 빈 배열로 작성한다. "
                     "proposal은 주문이 아니며 매수·매도 수량이나 주문 유형을 생성하지 않는다. "
                     "결과는 한국어로 작성한다."
@@ -200,10 +201,11 @@ class OpenAIClient:
         if not allocations:
             raise OpenAIApiError("목표 포트폴리오 제안이 비어 있습니다.")
 
-        held_positions = {
+        eligible_positions = {
             str(position.get("pdno")): position
             for position in snapshot.get("positions") or []
             if float(position.get("hldg_qty") or 0) != 0
+            or position.get("eligible_for_proposal") is True
         }
         allowed_sources = {
             str(item.get("source", {}).get("url"))
@@ -217,8 +219,8 @@ class OpenAIClient:
             symbol = str(allocation.get("symbol") or "")
             weight = allocation.get("target_weight")
             source_urls = allocation.get("source_urls")
-            if symbol not in held_positions:
-                raise OpenAIApiError(f"보유 종목이 아닌 제안입니다: {symbol or '-'}")
+            if symbol not in eligible_positions:
+                raise OpenAIApiError(f"허용된 투자 후보가 아닌 제안입니다: {symbol or '-'}")
             if symbol in symbols:
                 raise OpenAIApiError(f"목표 포트폴리오에 종목이 중복됐습니다: {symbol}")
             if (
@@ -231,7 +233,7 @@ class OpenAIClient:
                 allocation.get("currency"), str
             ):
                 raise OpenAIApiError(f"{symbol} 시장 또는 통화가 올바르지 않습니다.")
-            position = held_positions[symbol]
+            position = eligible_positions[symbol]
             if allocation["market"] != position.get("market") or allocation[
                 "currency"
             ] != position.get("currency"):

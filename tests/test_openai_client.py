@@ -155,7 +155,7 @@ class OpenAIClientTests(unittest.TestCase):
             },
         }
 
-        with self.assertRaisesRegex(OpenAIApiError, "보유 종목"):
+        with self.assertRaisesRegex(OpenAIApiError, "투자 후보"):
             self.client._validate_analysis_result(
                 result,
                 {
@@ -170,6 +170,46 @@ class OpenAIClientTests(unittest.TestCase):
                 },
                 {"items": [{"source": {"url": "https://example.com/source"}}]},
             )
+
+    def test_allows_configured_zero_quantity_candidate(self):
+        result = {
+            "decision": "review",
+            "summary": "신규 후보 검토",
+            "confidence": 0.7,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": {
+                "status": "proposed",
+                "cash_weight": 0.9,
+                "allocations": [
+                    {
+                        "symbol": "AAPL",
+                        "market": "NASD",
+                        "currency": "USD",
+                        "target_weight": 0.1,
+                        "rationale": "공시 근거",
+                        "source_urls": ["https://example.com/filing"],
+                    }
+                ],
+            },
+        }
+
+        self.client._validate_analysis_result(
+            result,
+            {
+                "positions": [
+                    {
+                        "pdno": "AAPL",
+                        "hldg_qty": "0",
+                        "market": "NASD",
+                        "currency": "USD",
+                        "eligible_for_proposal": True,
+                    }
+                ]
+            },
+            {"items": [{"source": {"url": "https://example.com/filing"}}]},
+        )
 
 
 if __name__ == "__main__":
