@@ -80,6 +80,8 @@ SUBMITTED -> PARTIALLY_FILLED -> FILLED
 
 `UNKNOWN` 상태가 발생하면 자동 재주문하지 않고 증권사 조회를 통해 먼저 대조합니다.
 
+`paper-submit`은 `RISK_APPROVED` 주문만 한 번 제출합니다. KIS 요청 전에 `SUBMITTING`으로 전이하고 주문번호가 확인된 응답만 `SUBMITTED`로 저장합니다. 예외가 발생하면 `UNKNOWN`으로 고정하며 자동 재시도하지 않습니다. 실계좌 환경에서는 이 명령을 거부합니다.
+
 ## 초기 운용 정책
 
 기본 정책은 장기적으로 고정할 최종값이 아니라 모의투자에서 검증할 보수적인 출발점입니다.

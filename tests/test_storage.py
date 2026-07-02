@@ -183,6 +183,18 @@ class SnapshotStoreTests(unittest.TestCase):
         saved_order = self.store.order_history()[0]
         self.assertEqual("RISK_APPROVED", saved_order["state"])
         self.assertEqual("005930", saved_order["symbol"])
+        submitting = self.store.transition_order(
+            saved_order["id"], "RISK_APPROVED", "SUBMITTING"
+        )
+        submitted = self.store.transition_order(
+            saved_order["id"],
+            "SUBMITTING",
+            "SUBMITTED",
+            broker_order_number="12345",
+        )
+        self.assertEqual("SUBMITTING", submitting["state"])
+        self.assertEqual("SUBMITTED", submitted["state"])
+        self.assertEqual("12345", submitted["broker_order_number"])
         with self.assertRaisesRegex(ValueError, "이미 실행 승인"):
             self.store.approve_execution(order_plan["id"], risk_id, orders)
 

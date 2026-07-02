@@ -254,6 +254,79 @@ class KisClient:
         self._ensure_success(response.body)
         return self._require_output_object(response.body)
 
+    def submit_paper_order(self, order: dict[str, Any]) -> dict[str, Any]:
+        if self.settings.environment != "paper":
+            raise KisApiError("paper 환경에서만 모의주문을 제출할 수 있습니다.")
+        side = str(order.get("side") or "")
+        if side not in {"BUY", "SELL"}:
+            raise KisApiError("주문 방향은 BUY 또는 SELL이어야 합니다.")
+        market = str(order.get("market") or "")
+        token = self.get_access_token()
+        headers = {
+            "authorization": f"Bearer {token}",
+            "appkey": self.settings.app_key,
+            "appsecret": self.settings.app_secret,
+            "custtype": "P",
+        }
+        if market == "KRX":
+            headers["tr_id"] = "VTTC0012U" if side == "BUY" else "VTTC0011U"
+            path = "/uapi/domestic-stock/v1/trading/order-cash"
+            body = {
+                "CANO": self.settings.account_number,
+                "ACNT_PRDT_CD": self.settings.account_product_code,
+                "PDNO": str(order["symbol"]),
+                "ORD_DVSN": "00",
+                "ORD_QTY": str(order["quantity"]),
+                "ORD_UNPR": str(order["limit_price"]),
+                "EXCG_ID_DVSN_CD": "KRX",
+                "SLL_TYPE": "01" if side == "SELL" else "",
+                "CNDT_PRIC": "",
+            }
+        else:
+            headers["tr_id"] = self._paper_overseas_order_tr_id(market, side)
+            path = "/uapi/overseas-stock/v1/trading/order"
+            body = {
+                "CANO": self.settings.account_number,
+                "ACNT_PRDT_CD": self.settings.account_product_code,
+                "OVRS_EXCG_CD": market,
+                "PDNO": str(order["symbol"]),
+                "ORD_QTY": str(order["quantity"]),
+                "OVRS_ORD_UNPR": str(order["limit_price"]),
+                "CTAC_TLNO": "",
+                "MGCO_APTM_ODNO": "",
+                "SLL_TYPE": "00" if side == "SELL" else "",
+                "ORD_SVR_DVSN_CD": "0",
+                "ORD_DVSN": "00",
+            }
+        response = self._request_json("POST", path, headers=headers, body=body)
+        self._ensure_success(response.body)
+        output = self._require_output_object(response.body)
+        order_number = output.get("ODNO")
+        if not order_number:
+            raise KisApiError("KIS 모의주문 응답에 주문번호가 없습니다.")
+        return {
+            "broker_order_number": str(order_number),
+            "order_time": str(output.get("ORD_TMD") or ""),
+            "branch_number": str(output.get("KRX_FWDG_ORD_ORGNO") or ""),
+        }
+
+    @staticmethod
+    def _paper_overseas_order_tr_id(market: str, side: str) -> str:
+        buy = {
+            "NASD": "VTTT1002U", "NYSE": "VTTT1002U", "AMEX": "VTTT1002U",
+            "SEHK": "VTTS1002U", "SHAA": "VTTS0202U", "SZAA": "VTTS0305U",
+            "TKSE": "VTTS0308U", "HASE": "VTTS0311U", "VNSE": "VTTS0311U",
+        }
+        sell = {
+            "NASD": "VTTT1006U", "NYSE": "VTTT1006U", "AMEX": "VTTT1006U",
+            "SEHK": "VTTS1001U", "SHAA": "VTTS1005U", "SZAA": "VTTS0304U",
+            "TKSE": "VTTS0307U", "HASE": "VTTS0310U", "VNSE": "VTTS0310U",
+        }
+        try:
+            return (buy if side == "BUY" else sell)[market]
+        except KeyError as exc:
+            raise KisApiError(f"모의주문을 지원하지 않는 해외 시장입니다: {market}") from exc
+
     def _read_cached_token(self) -> str | None:
         try:
             cached = json.loads(self.token_cache_path.read_text(encoding="utf-8"))

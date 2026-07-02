@@ -391,6 +391,32 @@ def _run_universe_check(args: argparse.Namespace) -> None:
         )
 
 
+def _run_paper_submit(args: argparse.Namespace) -> None:
+    settings = KisSettings.from_env(args.env_file)
+    if settings.environment != "paper":
+        raise KisApiError("paper 환경에서만 paper-submit을 실행할 수 있습니다.")
+    store = SnapshotStore(args.db)
+    orders = store.orders_in_state("RISK_APPROVED")
+    if not orders:
+        print("제출할 승인 주문이 없습니다.")
+        return
+    client = KisClient(settings)
+    for order in orders:
+        store.transition_order(order["id"], "RISK_APPROVED", "SUBMITTING")
+        try:
+            result = client.submit_paper_order(order)
+            store.transition_order(
+                order["id"],
+                "SUBMITTING",
+                "SUBMITTED",
+                broker_order_number=result["broker_order_number"],
+            )
+        except Exception:
+            store.transition_order(order["id"], "SUBMITTING", "UNKNOWN")
+            raise
+        print(f"모의주문 제출 완료: 내부 #{order['id']} / KIS #{result['broker_order_number']}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="KIS 읽기 전용 계좌 관리 도구")
     parser.add_argument(
@@ -413,6 +439,7 @@ def build_parser() -> argparse.ArgumentParser:
             "context-import",
             "official-collect",
             "universe-check",
+            "paper-submit",
             "serve",
         ),
         nargs="?",
@@ -527,6 +554,10 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "universe-check":
             _run_universe_check(args)
+            return 0
+
+        if args.command == "paper-submit":
+            _run_paper_submit(args)
             return 0
 
         if args.command == "analyze":

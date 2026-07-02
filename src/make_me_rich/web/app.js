@@ -572,6 +572,7 @@ function renderAuditHistory(events) {
     "order_plan.created": "주문 초안 생성",
     "order_execution.approved": "주문 실행 승인",
     "order.created": "내부 주문 생성",
+    "order.state_changed": "주문 상태 변경",
     "research_context.saved": "연구 데이터",
   };
   for (const event of events) {
@@ -590,6 +591,8 @@ function renderAuditHistory(events) {
       detail = `주문 초안 #${payload.order_plan_id} · 리스크 검사 #${payload.risk_evaluation_id}`;
     } else if (event.event_type === "order.created") {
       detail = `${payload.symbol} · ${payload.side} · ${payload.state}`;
+    } else if (event.event_type === "order.state_changed") {
+      detail = `${payload.from} → ${payload.to}`;
     } else if (event.event_type === "research_context.saved") {
       detail = `${payload.item_count || 0}건 · ${(payload.categories || []).join(", ")}`;
     } else {

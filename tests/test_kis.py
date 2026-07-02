@@ -143,6 +143,55 @@ class KisClientTests(unittest.TestCase):
         self.assertEqual("AAPL", request.kwargs["query"]["SYMB"])
         self.assertEqual("210.5", quote["last"])
 
+    def test_domestic_paper_buy_uses_limit_order_endpoint(self):
+        self.client.get_access_token = Mock(return_value="token")
+        self.client._request_json = Mock(
+            return_value=KisResponse(
+                {
+                    "rt_cd": "0",
+                    "output": {"ODNO": "12345", "ORD_TMD": "101500"},
+                },
+                {},
+            )
+        )
+
+        result = self.client.submit_paper_order(
+            {
+                "symbol": "005930",
+                "market": "KRX",
+                "side": "BUY",
+                "quantity": 1,
+                "limit_price": "70000",
+            }
+        )
+
+        request = self.client._request_json.call_args
+        self.assertEqual("POST", request.args[0])
+        self.assertEqual("/uapi/domestic-stock/v1/trading/order-cash", request.args[1])
+        self.assertEqual("VTTC0012U", request.kwargs["headers"]["tr_id"])
+        self.assertEqual("00", request.kwargs["body"]["ORD_DVSN"])
+        self.assertEqual("12345", result["broker_order_number"])
+
+    def test_overseas_paper_sell_uses_market_specific_tr_id(self):
+        self.client.get_access_token = Mock(return_value="token")
+        self.client._request_json = Mock(
+            return_value=KisResponse({"rt_cd": "0", "output": {"ODNO": "9"}}, {})
+        )
+
+        self.client.submit_paper_order(
+            {
+                "symbol": "AAPL",
+                "market": "NASD",
+                "side": "SELL",
+                "quantity": 1,
+                "limit_price": "300.00",
+            }
+        )
+
+        request = self.client._request_json.call_args
+        self.assertEqual("VTTT1006U", request.kwargs["headers"]["tr_id"])
+        self.assertEqual("00", request.kwargs["body"]["ORD_DVSN"])
+
     def test_paper_requests_are_spaced_at_least_one_second_apart(self):
         clock = Mock(side_effect=[0.0, 0.0, 1.05])
         sleep = Mock()

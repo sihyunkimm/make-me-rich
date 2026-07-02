@@ -603,6 +603,60 @@ class SnapshotStore:
             ).fetchall()
         return [self._row_to_broker_order(row) for row in rows]
 
+    def orders_in_state(self, state: str) -> list[dict[str, Any]]:
+        self.initialize()
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM broker_orders WHERE state = ? ORDER BY id ASC",
+                (state,),
+            ).fetchall()
+        return [self._row_to_broker_order(row) for row in rows]
+
+    def transition_order(
+        self,
+        order_id: int,
+        expected_state: str,
+        new_state: str,
+        *,
+        broker_order_number: str | None = None,
+    ) -> dict[str, Any]:
+        allowed = {
+            ("RISK_APPROVED", "SUBMITTING"),
+            ("SUBMITTING", "SUBMITTED"),
+            ("SUBMITTING", "UNKNOWN"),
+        }
+        if (expected_state, new_state) not in allowed:
+            raise ValueError("허용되지 않는 주문 상태 전이입니다.")
+        timestamp = datetime.now(timezone.utc)
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE broker_orders
+                SET state = ?, broker_order_number = COALESCE(?, broker_order_number),
+                    submitted_at = CASE WHEN ? = 'SUBMITTED' THEN ? ELSE submitted_at END
+                WHERE id = ? AND state = ?
+                """,
+                (
+                    new_state,
+                    broker_order_number,
+                    new_state,
+                    timestamp.isoformat(),
+                    order_id,
+                    expected_state,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("주문 상태가 예상과 달라 전이할 수 없습니다.")
+            self._insert_audit_event(
+                connection,
+                "order.state_changed",
+                "broker_order",
+                order_id,
+                {"from": expected_state, "to": new_state},
+                timestamp,
+            )
+        return next(order for order in self.order_history(200) if order["id"] == order_id)
+
     def execution_approval_for_plan(self, order_plan_id: int) -> dict[str, Any] | None:
         self.initialize()
         with self._connect() as connection:
