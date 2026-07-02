@@ -79,6 +79,18 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server.store.latest_execution_approval.assert_called_once_with()
         handler._send_json.assert_called_once_with({"id": 6})
 
+    def test_order_history_route_uses_requested_limit(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.path = "/api/orders?limit=7"
+        handler.server = Mock()
+        handler.server.store.order_history.return_value = [{"id": 1}]
+        handler._send_json = Mock()
+
+        handler.do_GET()
+
+        handler.server.store.order_history.assert_called_once_with(7)
+        handler._send_json.assert_called_once_with([{"id": 1}])
+
     def test_approval_requires_matching_latest_analysis_and_risk_check(self):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.server = Mock()
@@ -150,6 +162,7 @@ class DashboardHandlerTests(unittest.TestCase):
             "id": 5,
             "snapshot_id": 4,
             "status": "DRAFT",
+            "plan": {"orders": [{"symbol": "005930"}]},
         }
         handler.server.store.latest.return_value = {
             "id": 4,
@@ -165,7 +178,9 @@ class DashboardHandlerTests(unittest.TestCase):
         approval = handler._approve_order_execution(5)
 
         self.assertEqual({"id": 6}, approval)
-        handler.server.store.approve_execution.assert_called_once_with(5, 9)
+        handler.server.store.approve_execution.assert_called_once_with(
+            5, 9, [{"symbol": "005930"}]
+        )
 
     def test_order_plan_full_risk_is_saved_with_policy_hash(self):
         handler = DashboardHandler.__new__(DashboardHandler)

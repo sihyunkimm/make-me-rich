@@ -168,6 +168,26 @@ class SnapshotStore:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS broker_orders (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    order_plan_id INTEGER NOT NULL,
+                    idempotency_key TEXT NOT NULL UNIQUE,
+                    created_at TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    symbol TEXT NOT NULL,
+                    market TEXT NOT NULL,
+                    currency TEXT NOT NULL,
+                    side TEXT NOT NULL,
+                    quantity INTEGER NOT NULL,
+                    limit_price TEXT NOT NULL,
+                    broker_order_number TEXT,
+                    submitted_at TEXT,
+                    FOREIGN KEY (order_plan_id) REFERENCES order_plans(id)
+                )
+                """
+            )
 
     def save_balance(
         self,
@@ -502,8 +522,11 @@ class SnapshotStore:
         self,
         order_plan_id: int,
         risk_evaluation_id: int,
+        orders: list[dict[str, Any]],
     ) -> dict[str, Any]:
         self.initialize()
+        if not orders:
+            raise ValueError("실행 승인할 주문이 없습니다.")
         timestamp = datetime.now(timezone.utc)
         with self._connect() as connection:
             try:
@@ -518,6 +541,42 @@ class SnapshotStore:
             except sqlite3.IntegrityError as exc:
                 raise ValueError("이미 실행 승인된 주문 계획입니다.") from exc
             approval_id = int(cursor.lastrowid)
+            for order in orders:
+                try:
+                    order_cursor = connection.execute(
+                        """
+                        INSERT INTO broker_orders (
+                            order_plan_id, idempotency_key, created_at, state,
+                            symbol, market, currency, side, quantity, limit_price
+                        ) VALUES (?, ?, ?, 'RISK_APPROVED', ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            order_plan_id,
+                            str(order["idempotency_key"]),
+                            timestamp.isoformat(),
+                            str(order["symbol"]),
+                            str(order["market"]),
+                            str(order["currency"]),
+                            str(order["side"]),
+                            int(order["quantity"]),
+                            str(order["limit_price"]),
+                        ),
+                    )
+                except (KeyError, TypeError, ValueError, sqlite3.IntegrityError) as exc:
+                    raise ValueError("주문 초안이 올바르지 않거나 이미 생성됐습니다.") from exc
+                self._insert_audit_event(
+                    connection,
+                    "order.created",
+                    "broker_order",
+                    int(order_cursor.lastrowid),
+                    {
+                        "order_plan_id": order_plan_id,
+                        "symbol": str(order["symbol"]),
+                        "side": str(order["side"]),
+                        "state": "RISK_APPROVED",
+                    },
+                    timestamp,
+                )
             self._insert_audit_event(
                 connection,
                 "order_execution.approved",
@@ -533,6 +592,16 @@ class SnapshotStore:
         if not approval:
             raise RuntimeError("저장한 실행 승인을 읽을 수 없습니다.")
         return approval
+
+    def order_history(self, limit: int = 50) -> list[dict[str, Any]]:
+        self.initialize()
+        safe_limit = max(1, min(limit, 200))
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT * FROM broker_orders ORDER BY id DESC LIMIT ?",
+                (safe_limit,),
+            ).fetchall()
+        return [self._row_to_broker_order(row) for row in rows]
 
     def execution_approval_for_plan(self, order_plan_id: int) -> dict[str, Any] | None:
         self.initialize()
@@ -899,6 +968,24 @@ class SnapshotStore:
             "risk_evaluation_id": row["risk_evaluation_id"],
             "approved_at": row["approved_at"],
             "status": row["status"],
+        }
+
+    @staticmethod
+    def _row_to_broker_order(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "order_plan_id": row["order_plan_id"],
+            "idempotency_key": row["idempotency_key"],
+            "created_at": row["created_at"],
+            "state": row["state"],
+            "symbol": row["symbol"],
+            "market": row["market"],
+            "currency": row["currency"],
+            "side": row["side"],
+            "quantity": row["quantity"],
+            "limit_price": row["limit_price"],
+            "broker_order_number": row["broker_order_number"],
+            "submitted_at": row["submitted_at"],
         }
 
     @staticmethod

@@ -55,6 +55,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/execution-approvals/latest":
             self._send_json(self.server.store.latest_execution_approval())
             return
+        if parsed.path == "/api/orders":
+            query = parse_qs(parsed.query)
+            try:
+                limit = int(query.get("limit", ["50"])[0])
+            except ValueError:
+                limit = 50
+            self._send_json(self.server.store.order_history(limit))
+            return
         if parsed.path == "/api/research/latest":
             self._send_json(self.server.store.latest_research_context())
             return
@@ -242,7 +250,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             or risk_plan.get("order_plan_id") != order_plan_id
         ):
             raise ValueError("이 주문 계획과 일치하는 통과된 전체 리스크 검사가 필요합니다.")
-        return self.server.store.approve_execution(order_plan_id, risk["id"])
+        orders = order_plan.get("plan", {}).get("orders") or []
+        return self.server.store.approve_execution(order_plan_id, risk["id"], orders)
 
     def _send_json(self, payload: object, *, status: int = 200) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")

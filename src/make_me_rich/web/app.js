@@ -28,6 +28,8 @@ const elements = {
   orderPlanOrders: document.querySelector("#order-plan-orders"),
   executionApprovalStatus: document.querySelector("#execution-approval-status"),
   approveExecution: document.querySelector("#approve-execution"),
+  orderHistory: document.querySelector("#order-history"),
+  orderCount: document.querySelector("#order-count"),
   analysisHistory: document.querySelector("#analysis-history"),
   analysisHistoryCount: document.querySelector("#analysis-history-count"),
   auditHistory: document.querySelector("#audit-history"),
@@ -468,6 +470,35 @@ function renderAnalysisHistory(history) {
   }
 }
 
+function renderOrderHistory(orders) {
+  elements.orderHistory.replaceChildren();
+  elements.orderCount.textContent = `${orders.length}건`;
+  if (orders.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "order-empty";
+    empty.textContent = "생성된 내부 주문 레코드가 없습니다.";
+    elements.orderHistory.append(empty);
+    return;
+  }
+  for (const order of orders) {
+    const item = document.createElement("li");
+    const values = [
+      new Date(order.created_at).toLocaleString("ko-KR"),
+      order.state,
+      order.symbol,
+      order.side === "BUY" ? "매수" : "매도",
+      quantity(order.quantity),
+      `${money(order.limit_price, order.currency)} 지정가`,
+    ];
+    for (const value of values) {
+      const span = document.createElement("span");
+      span.textContent = value;
+      item.append(span);
+    }
+    elements.orderHistory.append(item);
+  }
+}
+
 function renderRiskEvaluation(evaluation) {
   elements.riskViolations.replaceChildren();
   if (!evaluation) return;
@@ -540,6 +571,7 @@ function renderAuditHistory(events) {
     "proposal.approved": "포트폴리오 제안 승인",
     "order_plan.created": "주문 초안 생성",
     "order_execution.approved": "주문 실행 승인",
+    "order.created": "내부 주문 생성",
     "research_context.saved": "연구 데이터",
   };
   for (const event of events) {
@@ -556,6 +588,8 @@ function renderAuditHistory(events) {
       detail = `승인 #${payload.approval_id} · ${payload.status} · ${payload.order_count}건`;
     } else if (event.event_type === "order_execution.approved") {
       detail = `주문 초안 #${payload.order_plan_id} · 리스크 검사 #${payload.risk_evaluation_id}`;
+    } else if (event.event_type === "order.created") {
+      detail = `${payload.symbol} · ${payload.side} · ${payload.state}`;
     } else if (event.event_type === "research_context.saved") {
       detail = `${payload.item_count || 0}건 · ${(payload.categories || []).join(", ")}`;
     } else {
@@ -594,6 +628,7 @@ async function loadDashboard() {
       approvalResponse,
       orderPlanResponse,
       executionApprovalResponse,
+      ordersResponse,
     ] = await Promise.all([
       fetch("/api/snapshots/latest", { cache: "no-store" }),
       fetch("/api/snapshots?limit=20", { cache: "no-store" }),
@@ -609,6 +644,7 @@ async function loadDashboard() {
       fetch("/api/approvals/latest", { cache: "no-store" }),
       fetch("/api/order-plans/latest", { cache: "no-store" }),
       fetch("/api/execution-approvals/latest", { cache: "no-store" }),
+      fetch("/api/orders?limit=50", { cache: "no-store" }),
     ]);
     if (
       !latestResponse.ok
@@ -625,6 +661,7 @@ async function loadDashboard() {
       || !approvalResponse.ok
       || !orderPlanResponse.ok
       || !executionApprovalResponse.ok
+      || !ordersResponse.ok
     ) {
       throw new Error("API request failed");
     }
@@ -634,6 +671,7 @@ async function loadDashboard() {
     const approval = await approvalResponse.json();
     const orderPlan = await orderPlanResponse.json();
     const executionApproval = await executionApprovalResponse.json();
+    const orders = await ordersResponse.json();
     renderSnapshot(latest);
     renderHistory(await historyResponse.json());
     renderAnalysis(analysis);
@@ -649,6 +687,7 @@ async function loadDashboard() {
     renderSchedule(await scheduleResponse.json());
     renderApproval(analysis, risk, approval);
     renderOrderPlan(orderPlan, risk, executionApproval);
+    renderOrderHistory(orders);
   } catch {
     elements.statusDot.className = "status-dot error";
     elements.statusLabel.textContent = "연결 오류";

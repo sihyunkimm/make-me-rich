@@ -161,7 +161,18 @@ class SnapshotStoreTests(unittest.TestCase):
             },
         )
 
-        approval = self.store.approve_execution(order_plan["id"], risk_id)
+        orders = order_plan["plan"]["orders"]
+        orders[0].update(
+            {
+                "idempotency_key": "a" * 64,
+                "symbol": "005930",
+                "market": "KRX",
+                "currency": "KRW",
+                "side": "BUY",
+                "limit_price": "10000",
+            }
+        )
+        approval = self.store.approve_execution(order_plan["id"], risk_id, orders)
 
         self.assertEqual(order_plan["id"], approval["order_plan_id"])
         self.assertEqual(approval, self.store.latest_execution_approval())
@@ -169,8 +180,11 @@ class SnapshotStoreTests(unittest.TestCase):
         metrics = self.store.portfolio_risk_metrics()
         self.assertEqual(1, metrics["approved_order_count"])
         self.assertEqual(20000.0, metrics["approved_turnover_notional"])
+        saved_order = self.store.order_history()[0]
+        self.assertEqual("RISK_APPROVED", saved_order["state"])
+        self.assertEqual("005930", saved_order["symbol"])
         with self.assertRaisesRegex(ValueError, "이미 실행 승인"):
-            self.store.approve_execution(order_plan["id"], risk_id)
+            self.store.approve_execution(order_plan["id"], risk_id, orders)
 
     def test_portfolio_risk_metrics_measure_daily_loss_and_drawdown(self):
         first = datetime(2026, 7, 3, 0, 0, tzinfo=timezone.utc)
