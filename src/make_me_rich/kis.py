@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -308,6 +308,142 @@ class KisClient:
             "broker_order_number": str(order_number),
             "order_time": str(output.get("ORD_TMD") or ""),
             "branch_number": str(output.get("KRX_FWDG_ORD_ORGNO") or ""),
+        }
+
+    def get_paper_order_history(
+        self,
+        market: str,
+        start_date: date,
+        end_date: date,
+    ) -> list[dict[str, Any]]:
+        if self.settings.environment != "paper":
+            raise KisApiError("paper 환경에서만 모의주문 체결내역을 조회할 수 있습니다.")
+        if market == "KRX":
+            return self._get_domestic_paper_order_history(start_date, end_date)
+        return self._get_overseas_paper_order_history(start_date, end_date)
+
+    def _get_domestic_paper_order_history(
+        self, start_date: date, end_date: date
+    ) -> list[dict[str, Any]]:
+        token = self.get_access_token()
+        rows: list[dict[str, Any]] = []
+        fk100 = ""
+        nk100 = ""
+        tr_cont = ""
+        for _ in range(10):
+            response = self._request_json(
+                "GET",
+                "/uapi/domestic-stock/v1/trading/inquire-daily-ccld",
+                headers={
+                    "authorization": f"Bearer {token}",
+                    "appkey": self.settings.app_key,
+                    "appsecret": self.settings.app_secret,
+                    "tr_id": "VTTC0081R",
+                    "custtype": "P",
+                    "tr_cont": tr_cont,
+                },
+                query={
+                    "CANO": self.settings.account_number,
+                    "ACNT_PRDT_CD": self.settings.account_product_code,
+                    "INQR_STRT_DT": start_date.strftime("%Y%m%d"),
+                    "INQR_END_DT": end_date.strftime("%Y%m%d"),
+                    "SLL_BUY_DVSN_CD": "00",
+                    "PDNO": "",
+                    "CCLD_DVSN": "00",
+                    "INQR_DVSN": "00",
+                    "INQR_DVSN_3": "00",
+                    "ORD_GNO_BRNO": "",
+                    "ODNO": "",
+                    "INQR_DVSN_1": "",
+                    "CTX_AREA_FK100": fk100,
+                    "CTX_AREA_NK100": nk100,
+                    "EXCG_ID_DVSN_CD": "KRX",
+                },
+            )
+            self._ensure_success(response.body)
+            rows.extend(self._as_list(response.body.get("output1")))
+            if response.headers.get("tr_cont", "").upper() not in {"M", "F"}:
+                break
+            fk100 = str(response.body.get("ctx_area_fk100") or "")
+            nk100 = str(response.body.get("ctx_area_nk100") or "")
+            tr_cont = "N"
+        else:
+            raise KisApiError("KIS 국내 체결내역 연속조회가 10회를 초과했습니다.")
+        return [self._normalize_domestic_execution(row) for row in rows]
+
+    def _get_overseas_paper_order_history(
+        self, start_date: date, end_date: date
+    ) -> list[dict[str, Any]]:
+        token = self.get_access_token()
+        rows: list[dict[str, Any]] = []
+        fk200 = ""
+        nk200 = ""
+        tr_cont = ""
+        for _ in range(10):
+            response = self._request_json(
+                "GET",
+                "/uapi/overseas-stock/v1/trading/inquire-ccnl",
+                headers={
+                    "authorization": f"Bearer {token}",
+                    "appkey": self.settings.app_key,
+                    "appsecret": self.settings.app_secret,
+                    "tr_id": "VTTS3035R",
+                    "custtype": "P",
+                    "tr_cont": tr_cont,
+                },
+                query={
+                    "CANO": self.settings.account_number,
+                    "ACNT_PRDT_CD": self.settings.account_product_code,
+                    "PDNO": "",
+                    "ORD_STRT_DT": start_date.strftime("%Y%m%d"),
+                    "ORD_END_DT": end_date.strftime("%Y%m%d"),
+                    "SLL_BUY_DVSN": "00",
+                    "CCLD_NCCS_DVSN": "00",
+                    "OVRS_EXCG_CD": "",
+                    "SORT_SQN": "DS",
+                    "ORD_DT": "",
+                    "ORD_GNO_BRNO": "",
+                    "ODNO": "",
+                    "CTX_AREA_NK200": nk200,
+                    "CTX_AREA_FK200": fk200,
+                },
+            )
+            self._ensure_success(response.body)
+            rows.extend(self._as_list(response.body.get("output")))
+            if response.headers.get("tr_cont", "").upper() not in {"M", "F"}:
+                break
+            nk200 = str(response.body.get("ctx_area_nk200") or "")
+            fk200 = str(response.body.get("ctx_area_fk200") or "")
+            tr_cont = "N"
+        else:
+            raise KisApiError("KIS 해외 체결내역 연속조회가 10회를 초과했습니다.")
+        return [self._normalize_overseas_execution(row) for row in rows]
+
+    @staticmethod
+    def _normalize_domestic_execution(row: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "broker_order_number": str(row.get("odno") or ""),
+            "symbol": str(row.get("pdno") or ""),
+            "ordered_quantity": int(row.get("ord_qty") or 0),
+            "filled_quantity": int(row.get("tot_ccld_qty") or 0),
+            "average_fill_price": str(row.get("avg_prvs") or "0"),
+            "remaining_quantity": int(row.get("rmn_qty") or 0),
+            "canceled": str(row.get("cncl_yn") or "N").upper() == "Y",
+            "rejected": int(row.get("rjct_qty") or 0) > 0,
+        }
+
+    @staticmethod
+    def _normalize_overseas_execution(row: dict[str, Any]) -> dict[str, Any]:
+        status = str(row.get("prcs_stat_name") or "")
+        return {
+            "broker_order_number": str(row.get("odno") or ""),
+            "symbol": str(row.get("pdno") or ""),
+            "ordered_quantity": int(row.get("ft_ord_qty") or 0),
+            "filled_quantity": int(row.get("ft_ccld_qty") or 0),
+            "average_fill_price": str(row.get("ft_ccld_unpr3") or "0"),
+            "remaining_quantity": int(row.get("nccs_qty") or 0),
+            "canceled": "취소" in status,
+            "rejected": bool(row.get("rjct_rson")) or "거부" in status,
         }
 
     @staticmethod

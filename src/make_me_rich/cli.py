@@ -417,6 +417,80 @@ def _run_paper_submit(args: argparse.Namespace) -> None:
         print(f"모의주문 제출 완료: 내부 #{order['id']} / KIS #{result['broker_order_number']}")
 
 
+def _normalized_order_number(value: object) -> str:
+    normalized = str(value or "").strip().lstrip("0")
+    return normalized or "0"
+
+
+def _execution_state(execution: dict[str, Any], ordered_quantity: int) -> str:
+    filled_quantity = int(execution.get("filled_quantity") or 0)
+    if execution.get("rejected") and filled_quantity == 0:
+        return "REJECTED"
+    if execution.get("canceled") and filled_quantity < ordered_quantity:
+        return "CANCELED"
+    if filled_quantity >= ordered_quantity:
+        return "FILLED"
+    if filled_quantity > 0:
+        return "PARTIALLY_FILLED"
+    return "SUBMITTED"
+
+
+def _run_paper_reconcile(args: argparse.Namespace) -> None:
+    settings = KisSettings.from_env(args.env_file)
+    if settings.environment != "paper":
+        raise KisApiError("paper 환경에서만 paper-reconcile을 실행할 수 있습니다.")
+    store = SnapshotStore(args.db)
+    orders = store.orders_in_states(("SUBMITTED", "PARTIALLY_FILLED"))
+    if not orders:
+        print("대조할 제출 주문이 없습니다.")
+        return
+
+    now = datetime.now(timezone.utc)
+    submitted_times = [
+        datetime.fromisoformat(order["submitted_at"]).astimezone(timezone.utc)
+        for order in orders
+        if order.get("submitted_at")
+    ]
+    earliest = min(submitted_times, default=now) - timedelta(days=1)
+    earliest = max(earliest, now - timedelta(days=89))
+    kst = timezone(timedelta(hours=9))
+    start_date = earliest.astimezone(kst).date()
+    end_date = now.astimezone(kst).date()
+    client = KisClient(settings)
+    executions: list[dict[str, Any]] = []
+    if any(order["market"] == "KRX" for order in orders):
+        executions.extend(client.get_paper_order_history("KRX", start_date, end_date))
+    if any(order["market"] != "KRX" for order in orders):
+        executions.extend(client.get_paper_order_history("OVERSEAS", start_date, end_date))
+
+    matched = 0
+    for order in orders:
+        candidates = [
+            execution
+            for execution in executions
+            if _normalized_order_number(execution.get("broker_order_number"))
+            == _normalized_order_number(order.get("broker_order_number"))
+            and str(execution.get("symbol") or "").upper() == order["symbol"].upper()
+        ]
+        if not candidates:
+            continue
+        execution = max(candidates, key=lambda item: int(item.get("filled_quantity") or 0))
+        new_state = _execution_state(execution, order["quantity"])
+        updated = store.reconcile_order(
+            order["id"],
+            order["state"],
+            new_state,
+            filled_quantity=int(execution.get("filled_quantity") or 0),
+            average_fill_price=str(execution.get("average_fill_price") or "0"),
+        )
+        matched += 1
+        print(
+            f"체결 대조 완료: 내부 #{order['id']} / {updated['state']} / "
+            f"{updated['filled_quantity']}/{updated['quantity']}주"
+        )
+    print(f"체결 대조 결과: {matched}/{len(orders)}건 일치")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="KIS 읽기 전용 계좌 관리 도구")
     parser.add_argument(
@@ -440,6 +514,7 @@ def build_parser() -> argparse.ArgumentParser:
             "official-collect",
             "universe-check",
             "paper-submit",
+            "paper-reconcile",
             "serve",
         ),
         nargs="?",
@@ -558,6 +633,10 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "paper-submit":
             _run_paper_submit(args)
+            return 0
+
+        if args.command == "paper-reconcile":
+            _run_paper_reconcile(args)
             return 0
 
         if args.command == "analyze":

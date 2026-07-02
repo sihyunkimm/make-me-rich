@@ -195,6 +195,24 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual("SUBMITTING", submitting["state"])
         self.assertEqual("SUBMITTED", submitted["state"])
         self.assertEqual("12345", submitted["broker_order_number"])
+        reconciled = self.store.reconcile_order(
+            submitted["id"],
+            "SUBMITTED",
+            "PARTIALLY_FILLED",
+            filled_quantity=1,
+            average_fill_price="10100",
+        )
+        self.assertEqual("PARTIALLY_FILLED", reconciled["state"])
+        self.assertEqual(1, reconciled["filled_quantity"])
+        self.assertEqual("10100", reconciled["average_fill_price"])
+        filled = self.store.reconcile_order(
+            submitted["id"],
+            "PARTIALLY_FILLED",
+            "FILLED",
+            filled_quantity=2,
+            average_fill_price="10050",
+        )
+        self.assertEqual("FILLED", filled["state"])
         with self.assertRaisesRegex(ValueError, "이미 실행 승인"):
             self.store.approve_execution(order_plan["id"], risk_id, orders)
 

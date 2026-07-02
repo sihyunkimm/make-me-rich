@@ -9,6 +9,7 @@ from make_me_rich.cli import (
     _add_market_context,
     _collect_snapshot,
     _ensure_snapshot_fresh,
+    _execution_state,
     _save_proposal_risk_evaluation,
     _save_analysis,
     main,
@@ -19,6 +20,20 @@ from make_me_rich.storage import SnapshotStore
 
 
 class CliTests(unittest.TestCase):
+    def test_execution_state_distinguishes_partial_and_terminal_results(self):
+        self.assertEqual(
+            "PARTIALLY_FILLED",
+            _execution_state({"filled_quantity": 1, "canceled": False, "rejected": False}, 2),
+        )
+        self.assertEqual(
+            "FILLED",
+            _execution_state({"filled_quantity": 2, "canceled": False, "rejected": False}, 2),
+        )
+        self.assertEqual(
+            "CANCELED",
+            _execution_state({"filled_quantity": 0, "canceled": True, "rejected": False}, 2),
+        )
+
     def test_fx_context_adds_krw_base_price_to_overseas_quote(self):
         positions = [
             {

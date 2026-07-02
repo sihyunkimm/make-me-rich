@@ -480,15 +480,29 @@ function renderOrderHistory(orders) {
     elements.orderHistory.append(empty);
     return;
   }
+  const stateLabels = {
+    RISK_APPROVED: "실행 승인",
+    SUBMITTING: "제출 중",
+    SUBMITTED: "접수",
+    PARTIALLY_FILLED: "부분 체결",
+    FILLED: "체결 완료",
+    CANCELED: "취소",
+    REJECTED: "거부",
+    UNKNOWN: "확인 필요",
+  };
   for (const order of orders) {
     const item = document.createElement("li");
+    const fill = Number(order.filled_quantity || 0);
+    const fillPrice = fill > 0 && order.average_fill_price
+      ? ` · 평균 ${money(order.average_fill_price, order.currency)}`
+      : "";
     const values = [
       new Date(order.created_at).toLocaleString("ko-KR"),
-      order.state,
+      stateLabels[order.state] || order.state,
       order.symbol,
       order.side === "BUY" ? "매수" : "매도",
-      quantity(order.quantity),
-      `${money(order.limit_price, order.currency)} 지정가`,
+      `${quantity(fill)} / ${quantity(order.quantity)}주`,
+      `${money(order.limit_price, order.currency)} 지정가${fillPrice}`,
     ];
     for (const value of values) {
       const span = document.createElement("span");
@@ -573,6 +587,7 @@ function renderAuditHistory(events) {
     "order_execution.approved": "주문 실행 승인",
     "order.created": "내부 주문 생성",
     "order.state_changed": "주문 상태 변경",
+    "order.reconciled": "체결 대조",
     "research_context.saved": "연구 데이터",
   };
   for (const event of events) {

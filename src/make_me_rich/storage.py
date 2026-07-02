@@ -188,6 +188,24 @@ class SnapshotStore:
                 )
                 """
             )
+            order_columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(broker_orders)"
+                ).fetchall()
+            }
+            if "filled_quantity" not in order_columns:
+                connection.execute(
+                    "ALTER TABLE broker_orders ADD COLUMN filled_quantity INTEGER NOT NULL DEFAULT 0"
+                )
+            if "average_fill_price" not in order_columns:
+                connection.execute(
+                    "ALTER TABLE broker_orders ADD COLUMN average_fill_price TEXT"
+                )
+            if "reconciled_at" not in order_columns:
+                connection.execute(
+                    "ALTER TABLE broker_orders ADD COLUMN reconciled_at TEXT"
+                )
 
     def save_balance(
         self,
@@ -612,6 +630,18 @@ class SnapshotStore:
             ).fetchall()
         return [self._row_to_broker_order(row) for row in rows]
 
+    def orders_in_states(self, states: tuple[str, ...]) -> list[dict[str, Any]]:
+        self.initialize()
+        if not states:
+            return []
+        placeholders = ", ".join("?" for _ in states)
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"SELECT * FROM broker_orders WHERE state IN ({placeholders}) ORDER BY id ASC",
+                states,
+            ).fetchall()
+        return [self._row_to_broker_order(row) for row in rows]
+
     def transition_order(
         self,
         order_id: int,
@@ -653,6 +683,61 @@ class SnapshotStore:
                 "broker_order",
                 order_id,
                 {"from": expected_state, "to": new_state},
+                timestamp,
+            )
+        return next(order for order in self.order_history(200) if order["id"] == order_id)
+
+    def reconcile_order(
+        self,
+        order_id: int,
+        expected_state: str,
+        new_state: str,
+        *,
+        filled_quantity: int,
+        average_fill_price: str | None,
+    ) -> dict[str, Any]:
+        allowed_states = {
+            "SUBMITTED",
+            "PARTIALLY_FILLED",
+            "FILLED",
+            "CANCELED",
+            "REJECTED",
+        }
+        if (
+            expected_state not in {"SUBMITTED", "PARTIALLY_FILLED"}
+            or new_state not in allowed_states
+        ):
+            raise ValueError("허용되지 않는 체결 대조 상태 전이입니다.")
+        timestamp = datetime.now(timezone.utc)
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE broker_orders
+                SET state = ?, filled_quantity = ?, average_fill_price = ?, reconciled_at = ?
+                WHERE id = ? AND state = ?
+                """,
+                (
+                    new_state,
+                    filled_quantity,
+                    average_fill_price,
+                    timestamp.isoformat(),
+                    order_id,
+                    expected_state,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("주문 상태가 예상과 달라 체결 대조를 저장할 수 없습니다.")
+            self._insert_audit_event(
+                connection,
+                "order.reconciled",
+                "broker_order",
+                order_id,
+                {
+                    "from": expected_state,
+                    "to": new_state,
+                    "filled_quantity": filled_quantity,
+                    "average_fill_price": average_fill_price,
+                },
                 timestamp,
             )
         return next(order for order in self.order_history(200) if order["id"] == order_id)
@@ -1040,6 +1125,9 @@ class SnapshotStore:
             "limit_price": row["limit_price"],
             "broker_order_number": row["broker_order_number"],
             "submitted_at": row["submitted_at"],
+            "filled_quantity": row["filled_quantity"],
+            "average_fill_price": row["average_fill_price"],
+            "reconciled_at": row["reconciled_at"],
         }
 
     @staticmethod

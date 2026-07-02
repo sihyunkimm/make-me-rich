@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -191,6 +192,67 @@ class KisClientTests(unittest.TestCase):
         request = self.client._request_json.call_args
         self.assertEqual("VTTT1006U", request.kwargs["headers"]["tr_id"])
         self.assertEqual("00", request.kwargs["body"]["ORD_DVSN"])
+
+    def test_domestic_paper_order_history_is_normalized(self):
+        self.client.get_access_token = Mock(return_value="token")
+        self.client._request_json = Mock(
+            return_value=KisResponse(
+                {
+                    "rt_cd": "0",
+                    "output1": [
+                        {
+                            "odno": "00012345",
+                            "pdno": "005930",
+                            "ord_qty": "2",
+                            "tot_ccld_qty": "1",
+                            "avg_prvs": "70100",
+                            "rmn_qty": "1",
+                            "cncl_yn": "N",
+                            "rjct_qty": "0",
+                        }
+                    ],
+                },
+                {"tr_cont": ""},
+            )
+        )
+
+        result = self.client.get_paper_order_history("KRX", date(2026, 7, 3), date(2026, 7, 3))
+
+        request = self.client._request_json.call_args
+        self.assertEqual("VTTC0081R", request.kwargs["headers"]["tr_id"])
+        self.assertEqual("00", request.kwargs["query"]["CCLD_DVSN"])
+        self.assertEqual("00012345", result[0]["broker_order_number"])
+        self.assertEqual(1, result[0]["filled_quantity"])
+        self.assertEqual("70100", result[0]["average_fill_price"])
+
+    def test_overseas_paper_order_history_uses_required_broad_filters(self):
+        self.client.get_access_token = Mock(return_value="token")
+        self.client._request_json = Mock(
+            return_value=KisResponse(
+                {
+                    "rt_cd": "0",
+                    "output": {
+                        "odno": "9",
+                        "pdno": "AAPL",
+                        "ft_ord_qty": "2",
+                        "ft_ccld_qty": "2",
+                        "ft_ccld_unpr3": "301.25",
+                        "nccs_qty": "0",
+                        "prcs_stat_name": "체결",
+                    },
+                },
+                {"tr_cont": ""},
+            )
+        )
+
+        result = self.client.get_paper_order_history("NASD", date(2026, 7, 1), date(2026, 7, 3))
+
+        request = self.client._request_json.call_args
+        self.assertEqual("VTTS3035R", request.kwargs["headers"]["tr_id"])
+        self.assertEqual("", request.kwargs["query"]["PDNO"])
+        self.assertEqual("", request.kwargs["query"]["OVRS_EXCG_CD"])
+        self.assertEqual("", request.kwargs["query"]["ODNO"])
+        self.assertEqual(2, result[0]["filled_quantity"])
 
     def test_paper_requests_are_spaced_at_least_one_second_apart(self):
         clock = Mock(side_effect=[0.0, 0.0, 1.05])
