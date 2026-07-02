@@ -22,6 +22,10 @@ const elements = {
   proposalAllocations: document.querySelector("#proposal-allocations"),
   approvalStatus: document.querySelector("#approval-status"),
   approveProposal: document.querySelector("#approve-proposal"),
+  orderPlanMeta: document.querySelector("#order-plan-meta"),
+  orderPlanStatus: document.querySelector("#order-plan-status"),
+  orderPlanBlockers: document.querySelector("#order-plan-blockers"),
+  orderPlanOrders: document.querySelector("#order-plan-orders"),
   analysisHistory: document.querySelector("#analysis-history"),
   analysisHistoryCount: document.querySelector("#analysis-history-count"),
   auditHistory: document.querySelector("#audit-history"),
@@ -335,11 +339,11 @@ function renderApproval(analysis, risk, approval) {
     return;
   }
   if (approval?.analysis_id === analysis.id) {
-    elements.approvalStatus.textContent = `승인 완료 · ${new Date(approval.approved_at).toLocaleString("ko-KR")} · 주문 미실행`;
+    elements.approvalStatus.textContent = `제안 승인 완료 · ${new Date(approval.approved_at).toLocaleString("ko-KR")} · 주문 미실행`;
     elements.approveProposal.textContent = "승인 완료";
     return;
   }
-  elements.approveProposal.textContent = "최종 주문 승인";
+  elements.approveProposal.textContent = "포트폴리오 제안 승인";
   const plan = risk?.plan;
   const matches = risk?.passed
     && plan?.evaluation_scope === "proposal"
@@ -349,9 +353,48 @@ function renderApproval(analysis, risk, approval) {
     elements.approvalStatus.textContent = "이 제안과 일치하는 리스크 검사 통과가 필요합니다.";
     return;
   }
-  elements.approvalStatus.textContent = "승인하면 이 제안이 주문 후보로 고정됩니다. 아직 주문은 실행되지 않습니다.";
+  elements.approvalStatus.textContent = "승인하면 제안이 고정되고 주문 초안이 생성됩니다. 주문은 실행되지 않습니다.";
   elements.approveProposal.dataset.analysisId = String(analysis.id);
   elements.approveProposal.disabled = false;
+}
+
+function renderOrderPlan(orderPlan) {
+  elements.orderPlanBlockers.replaceChildren();
+  elements.orderPlanOrders.replaceChildren();
+  if (!orderPlan) {
+    elements.orderPlanMeta.textContent = "";
+    elements.orderPlanStatus.textContent = "초안 없음";
+    elements.orderPlanStatus.className = "decision";
+    return;
+  }
+
+  const plan = orderPlan.plan || {};
+  const blocked = orderPlan.status === "BLOCKED";
+  elements.orderPlanMeta.textContent = `승인 #${orderPlan.approval_id} · ${new Date(orderPlan.created_at).toLocaleString("ko-KR")}`;
+  elements.orderPlanStatus.textContent = blocked ? "BLOCKED" : "DRAFT";
+  elements.orderPlanStatus.className = `decision ${blocked ? "blocked" : "review"}`;
+
+  for (const message of plan.blockers || []) {
+    const item = document.createElement("li");
+    item.textContent = message;
+    elements.orderPlanBlockers.append(item);
+  }
+  for (const order of plan.orders || []) {
+    const item = document.createElement("li");
+    const side = document.createElement("span");
+    side.textContent = order.side === "BUY" ? "매수" : "매도";
+    side.className = order.side === "BUY" ? "buy" : "sell";
+    const name = document.createElement("strong");
+    name.textContent = `${order.name} (${order.symbol})`;
+    const quantityValue = document.createElement("span");
+    quantityValue.textContent = quantity(order.quantity);
+    const price = document.createElement("span");
+    price.textContent = `${money(order.limit_price, order.currency)} 지정가`;
+    const transition = document.createElement("span");
+    transition.textContent = `${quantity(order.current_quantity)} → ${quantity(order.target_quantity)}`;
+    item.append(side, name, quantityValue, price, transition);
+    elements.orderPlanOrders.append(item);
+  }
 }
 
 function renderAnalysisHistory(history) {
@@ -459,7 +502,8 @@ function renderAuditHistory(events) {
     "account_snapshot.saved": "계좌 스냅샷",
     "ai_analysis.saved": "AI 분석",
     "risk_evaluation.completed": "리스크 검사",
-    "proposal.approved": "최종 주문 승인",
+    "proposal.approved": "포트폴리오 제안 승인",
+    "order_plan.created": "주문 초안 생성",
     "research_context.saved": "연구 데이터",
   };
   for (const event of events) {
@@ -472,6 +516,8 @@ function renderAuditHistory(events) {
       detail = payload.passed ? "PASS" : `BLOCKED · ${(payload.violation_codes || []).length}건`;
     } else if (event.event_type === "proposal.approved") {
       detail = `분석 #${payload.analysis_id} · 리스크 검사 #${payload.risk_evaluation_id}`;
+    } else if (event.event_type === "order_plan.created") {
+      detail = `승인 #${payload.approval_id} · ${payload.status} · ${payload.order_count}건`;
     } else if (event.event_type === "research_context.saved") {
       detail = `${payload.item_count || 0}건 · ${(payload.categories || []).join(", ")}`;
     } else {
@@ -508,6 +554,7 @@ async function loadDashboard() {
       operationHistoryResponse,
       scheduleResponse,
       approvalResponse,
+      orderPlanResponse,
     ] = await Promise.all([
       fetch("/api/snapshots/latest", { cache: "no-store" }),
       fetch("/api/snapshots?limit=20", { cache: "no-store" }),
@@ -521,6 +568,7 @@ async function loadDashboard() {
       fetch("/api/operations?limit=20", { cache: "no-store" }),
       fetch("/api/schedule", { cache: "no-store" }),
       fetch("/api/approvals/latest", { cache: "no-store" }),
+      fetch("/api/order-plans/latest", { cache: "no-store" }),
     ]);
     if (
       !latestResponse.ok
@@ -535,6 +583,7 @@ async function loadDashboard() {
       || !operationHistoryResponse.ok
       || !scheduleResponse.ok
       || !approvalResponse.ok
+      || !orderPlanResponse.ok
     ) {
       throw new Error("API request failed");
     }
@@ -542,6 +591,7 @@ async function loadDashboard() {
     const analysis = await analysisResponse.json();
     const risk = await riskResponse.json();
     const approval = await approvalResponse.json();
+    const orderPlan = await orderPlanResponse.json();
     renderSnapshot(latest);
     renderHistory(await historyResponse.json());
     renderAnalysis(analysis);
@@ -556,6 +606,7 @@ async function loadDashboard() {
     );
     renderSchedule(await scheduleResponse.json());
     renderApproval(analysis, risk, approval);
+    renderOrderPlan(orderPlan);
   } catch {
     elements.statusDot.className = "status-dot error";
     elements.statusLabel.textContent = "연결 오류";

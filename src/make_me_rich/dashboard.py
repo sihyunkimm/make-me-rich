@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from make_me_rich.execution import build_order_draft
 from make_me_rich.storage import SnapshotStore
 from make_me_rich.scheduler import schedule_status
 
@@ -43,6 +44,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/approvals/latest":
             self._send_json(self.server.store.latest_approval())
+            return
+        if parsed.path == "/api/order-plans/latest":
+            self._send_json(self.server.store.latest_order_plan())
             return
         if parsed.path == "/api/research/latest":
             self._send_json(self.server.store.latest_research_context())
@@ -152,9 +156,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
             or plan.get("snapshot_id") != snapshot["id"]
         ):
             raise ValueError("이 제안과 일치하는 통과된 리스크 검사가 필요합니다.")
-        return self.server.store.approve_proposal(
+        draft = build_order_draft(
+            snapshot,
+            {"analysis_id": analysis_id, "proposal": proposal},
+        )
+        approval = self.server.store.approve_proposal(
             analysis_id, risk["id"], snapshot["id"], proposal
         )
+        draft["approval_id"] = approval["id"]
+        self.server.store.save_order_plan(approval["id"], snapshot["id"], draft)
+        return approval
 
     def _send_json(self, payload: object, *, status: int = 200) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")

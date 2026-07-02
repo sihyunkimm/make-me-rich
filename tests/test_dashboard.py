@@ -55,6 +55,18 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server.store.latest_approval.assert_called_once_with()
         handler._send_json.assert_called_once_with({"id": 3})
 
+    def test_latest_order_plan_route_returns_store_result(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.path = "/api/order-plans/latest"
+        handler.server = Mock()
+        handler.server.store.latest_order_plan.return_value = {"id": 5}
+        handler._send_json = Mock()
+
+        handler.do_GET()
+
+        handler.server.store.latest_order_plan.assert_called_once_with()
+        handler._send_json.assert_called_once_with({"id": 5})
+
     def test_approval_requires_matching_latest_analysis_and_risk_check(self):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.server = Mock()
@@ -79,12 +91,31 @@ class DashboardHandlerTests(unittest.TestCase):
             },
         }
         handler.server.store.approve_proposal.return_value = {"id": 2}
+        handler.server.store.save_order_plan.return_value = {"id": 3}
 
-        approval = handler._approve_latest_proposal(7)
+        with patch(
+            "make_me_rich.dashboard.build_order_draft",
+            return_value={"status": "DRAFT", "orders": [], "blockers": []},
+        ) as build_draft:
+            approval = handler._approve_latest_proposal(7)
 
         self.assertEqual({"id": 2}, approval)
         handler.server.store.approve_proposal.assert_called_once_with(
             7, 9, 4, proposal
+        )
+        build_draft.assert_called_once_with(
+            handler.server.store.latest.return_value,
+            {"analysis_id": 7, "proposal": proposal},
+        )
+        handler.server.store.save_order_plan.assert_called_once_with(
+            2,
+            4,
+            {
+                "status": "DRAFT",
+                "approval_id": 2,
+                "orders": [],
+                "blockers": [],
+            },
         )
 
     def test_approval_rejects_risk_check_for_another_analysis(self):

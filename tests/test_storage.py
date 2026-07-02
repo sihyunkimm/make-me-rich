@@ -95,6 +95,31 @@ class SnapshotStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "이미 승인"):
             self.store.approve_proposal(analysis_id, risk_id, snapshot_id, {})
 
+    def test_order_plan_is_immutable_and_audited(self):
+        snapshot_id = self.store.save_balance({"positions": [], "summary": []}, "paper")
+        analysis_id = self.store.save_analysis(
+            snapshot_id, "model", "response", {"decision": "review"}
+        )
+        risk_id = self.store.save_risk_evaluation("hash", {}, [])
+        approval = self.store.approve_proposal(
+            analysis_id, risk_id, snapshot_id, {"allocations": []}
+        )
+        plan = {
+            "status": "DRAFT",
+            "orders": [{"symbol": "005930", "quantity": 1}],
+            "blockers": [],
+        }
+
+        saved = self.store.save_order_plan(approval["id"], snapshot_id, plan)
+
+        self.assertEqual(plan, saved["plan"])
+        self.assertEqual(saved, self.store.latest_order_plan())
+        event = self.store.audit_history()[0]
+        self.assertEqual("order_plan.created", event["event_type"])
+        self.assertEqual(1, event["payload"]["order_count"])
+        with self.assertRaisesRegex(ValueError, "이미 주문 계획"):
+            self.store.save_order_plan(approval["id"], snapshot_id, plan)
+
     def test_analysis_history_returns_newest_first(self):
         snapshot_id = self.store.save_balance({"positions": [], "summary": []}, "paper")
         first_id = self.store.save_analysis(

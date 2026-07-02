@@ -235,6 +235,25 @@ main { padding-bottom: 48px; }
 .risk-section { margin-top: 38px; }
 .risk-result { min-height: 72px; padding: 18px 14px; display: flex; align-items: flex-start; gap: 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
 .risk-result ul { margin: 1px 0 0; padding-left: 18px; color: #334139; font-size: 0.8rem; line-height: 1.6; }
+.order-plan-section { margin-top: 38px; }
+.order-plan-result { min-height: 72px; padding: 18px 14px; display: flex; align-items: flex-start; gap: 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.order-plan-content { min-width: 0; flex: 1; }
+.order-plan-content > ul { margin: 1px 0 0; padding-left: 18px; color: var(--red); font-size: 0.8rem; line-height: 1.6; }
+.order-plan-orders { margin: 0; padding: 0; list-style: none; }
+.order-plan-orders li {
+  min-height: 44px;
+  display: grid;
+  grid-template-columns: 0.55fr 1.1fr 0.7fr 0.8fr 1.25fr;
+  align-items: center;
+  gap: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+.order-plan-orders li:first-child { border-top: 0; }
+.order-plan-orders li span:nth-child(n + 3) { text-align: right; }
+.order-plan-orders .buy { color: var(--red); font-weight: 700; }
+.order-plan-orders .sell { color: var(--green); font-weight: 700; }
 .research-section { margin-top: 38px; }
 .research-items { margin: 0; padding: 0; list-style: none; background: var(--surface); }
 .research-items li {
@@ -366,6 +385,10 @@ th:first-child, td:first-child { text-align: left; }
   .analysis-history li { grid-template-columns: 1fr auto auto; gap: 7px 12px; }
   .analysis-history li > span:last-child { grid-column: 1 / -1; }
   .risk-result { flex-direction: column; gap: 8px; }
+  .order-plan-result { flex-direction: column; gap: 8px; }
+  .order-plan-orders li { grid-template-columns: auto 1fr auto; gap: 5px 10px; }
+  .order-plan-orders li span:nth-child(4),
+  .order-plan-orders li span:nth-child(5) { grid-column: 2 / -1; text-align: right; }
   .research-items li { grid-template-columns: auto 1fr; gap: 5px 12px; }
   .research-items li strong { text-align: right; }
   .research-items time { grid-column: 2; }

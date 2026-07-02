@@ -124,6 +124,20 @@ class SnapshotStore:
                 )
                 """
             )
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS order_plans (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    approval_id INTEGER NOT NULL UNIQUE,
+                    snapshot_id INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    plan_json TEXT NOT NULL,
+                    FOREIGN KEY (approval_id) REFERENCES proposal_approvals(id),
+                    FOREIGN KEY (snapshot_id) REFERENCES account_snapshots(id)
+                )
+                """
+            )
 
     def save_balance(
         self,
@@ -383,6 +397,71 @@ class SnapshotStore:
             ).fetchone()
         return self._row_to_approval(row) if row else None
 
+    def save_order_plan(
+        self,
+        approval_id: int,
+        snapshot_id: int,
+        plan: dict[str, Any],
+    ) -> dict[str, Any]:
+        self.initialize()
+        timestamp = datetime.now(timezone.utc)
+        status = str(plan.get("status") or "")
+        if status not in {"DRAFT", "BLOCKED"}:
+            raise ValueError("주문 계획 상태가 올바르지 않습니다.")
+        with self._connect() as connection:
+            try:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO order_plans (
+                        approval_id, snapshot_id, created_at, status, plan_json
+                    ) VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (
+                        approval_id,
+                        snapshot_id,
+                        timestamp.isoformat(),
+                        status,
+                        json.dumps(plan, ensure_ascii=False),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ValueError("이미 주문 계획이 생성된 승인입니다.") from exc
+            plan_id = int(cursor.lastrowid)
+            self._insert_audit_event(
+                connection,
+                "order_plan.created",
+                "order_plan",
+                plan_id,
+                {
+                    "approval_id": approval_id,
+                    "snapshot_id": snapshot_id,
+                    "status": status,
+                    "order_count": len(plan.get("orders") or []),
+                },
+                timestamp,
+            )
+        saved = self.order_plan_for_approval(approval_id)
+        if not saved:
+            raise RuntimeError("저장한 주문 계획을 읽을 수 없습니다.")
+        return saved
+
+    def order_plan_for_approval(self, approval_id: int) -> dict[str, Any] | None:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM order_plans WHERE approval_id = ?",
+                (approval_id,),
+            ).fetchone()
+        return self._row_to_order_plan(row) if row else None
+
+    def latest_order_plan(self) -> dict[str, Any] | None:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM order_plans ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+        return self._row_to_order_plan(row) if row else None
+
     def save_research_context(self, context: dict[str, Any]) -> int:
         self.initialize()
         timestamp = datetime.now(timezone.utc)
@@ -640,6 +719,17 @@ class SnapshotStore:
             "snapshot_id": row["snapshot_id"],
             "approved_at": row["approved_at"],
             "proposal": json.loads(row["proposal_json"]),
+        }
+
+    @staticmethod
+    def _row_to_order_plan(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "approval_id": row["approval_id"],
+            "snapshot_id": row["snapshot_id"],
+            "created_at": row["created_at"],
+            "status": row["status"],
+            "plan": json.loads(row["plan_json"]),
         }
 
     @staticmethod
