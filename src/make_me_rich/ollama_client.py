@@ -5,10 +5,10 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from make_me_rich.config import OpenAISettings
+from make_me_rich.config import OllamaSettings
 
 
-class OpenAIApiError(RuntimeError):
+class OllamaApiError(RuntimeError):
     pass
 
 
@@ -85,8 +85,8 @@ ANALYSIS_SCHEMA = {
 }
 
 
-class OpenAIClient:
-    def __init__(self, settings: OpenAISettings) -> None:
+class OllamaClient:
+    def __init__(self, settings: OllamaSettings) -> None:
         self.settings = settings
 
     def analyze_snapshot(
@@ -98,11 +98,7 @@ class OpenAIClient:
             "account_snapshot": snapshot,
             "research_context": research_context,
         }
-        response = self._request_json(
-            {
-                "model": self.settings.model,
-                "store": False,
-                "instructions": (
+        instructions = (
                     "당신은 읽기 전용 포트폴리오 리스크 분석가다. 제공된 계좌 스냅샷만 사용한다. "
                     "자료에 없는 시장 상황, 뉴스, 가격 전망을 만들지 않는다. 주문이나 매수·매도 지시를 "
                     "생성하지 않는다. 데이터가 부족하면 decision을 hold로 하고 data_gaps에 명시한다. "
@@ -113,15 +109,23 @@ class OpenAIClient:
                     "제안이 없으면 proposal.status를 none, allocations를 빈 배열로 작성한다. "
                     "proposal은 주문이 아니며 매수·매도 수량이나 주문 유형을 생성하지 않는다. "
                     "결과는 한국어로 작성한다."
-                ),
-                "input": json.dumps(analysis_input, ensure_ascii=False),
-                "text": {
-                    "format": {
-                        "type": "json_schema",
-                        "name": "portfolio_shadow_analysis",
-                        "strict": True,
-                        "schema": ANALYSIS_SCHEMA,
-                    }
+        )
+        response = self._request_json(
+            {
+                "model": self.settings.model,
+                "stream": False,
+                "think": False,
+                "format": ANALYSIS_SCHEMA,
+                "messages": [
+                    {"role": "system", "content": instructions},
+                    {
+                        "role": "user",
+                        "content": json.dumps(analysis_input, ensure_ascii=False),
+                    },
+                ],
+                "options": {
+                    "temperature": 0,
+                    "num_ctx": self.settings.context_length,
                 },
             }
         )
@@ -129,9 +133,10 @@ class OpenAIClient:
         try:
             result = json.loads(text)
         except json.JSONDecodeError as exc:
-            raise OpenAIApiError("OpenAI가 유효한 분석 JSON을 반환하지 않았습니다.") from exc
+            raise OllamaApiError("Ollama가 유효한 분석 JSON을 반환하지 않았습니다.") from exc
         self._validate_analysis_result(result, snapshot, research_context)
-        return {"response_id": response.get("id"), "model": self.settings.model, "result": result}
+        response_id = response.get("created_at") or response.get("model")
+        return {"response_id": response_id, "model": self.settings.model, "result": result}
 
     @staticmethod
     def _validate_analysis_result(
@@ -140,11 +145,11 @@ class OpenAIClient:
         research_context: dict[str, Any] | None = None,
     ) -> None:
         if not isinstance(result, dict):
-            raise OpenAIApiError("OpenAI 분석 결과가 객체가 아닙니다.")
+            raise OllamaApiError("Ollama 분석 결과가 객체가 아닙니다.")
         if result.get("decision") not in {"hold", "review"}:
-            raise OpenAIApiError("OpenAI 분석 decision 값이 올바르지 않습니다.")
+            raise OllamaApiError("Ollama 분석 decision 값이 올바르지 않습니다.")
         if not isinstance(result.get("summary"), str):
-            raise OpenAIApiError("OpenAI 분석 summary 값이 문자열이 아닙니다.")
+            raise OllamaApiError("Ollama 분석 summary 값이 문자열이 아닙니다.")
 
         confidence = result.get("confidence")
         if (
@@ -152,7 +157,7 @@ class OpenAIClient:
             or not isinstance(confidence, (int, float))
             or not 0 <= confidence <= 1
         ):
-            raise OpenAIApiError("OpenAI 분석 confidence 값은 0과 1 사이여야 합니다.")
+            raise OllamaApiError("Ollama 분석 confidence 값은 0과 1 사이여야 합니다.")
 
         observations = result.get("observations")
         if not isinstance(observations, list) or any(
@@ -161,18 +166,18 @@ class OpenAIClient:
             or not isinstance(item.get("detail"), str)
             for item in observations
         ):
-            raise OpenAIApiError("OpenAI 분석 observations 형식이 올바르지 않습니다.")
+            raise OllamaApiError("Ollama 분석 observations 형식이 올바르지 않습니다.")
 
         for field in ("risks", "data_gaps"):
             values = result.get(field)
             if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
-                raise OpenAIApiError(f"OpenAI 분석 {field} 형식이 올바르지 않습니다.")
+                raise OllamaApiError(f"Ollama 분석 {field} 형식이 올바르지 않습니다.")
 
         proposal = result.get("proposal")
         if isinstance(proposal, dict) and proposal.get("status") == "proposed":
             if result["decision"] != "review":
-                raise OpenAIApiError("목표 포트폴리오 제안은 review 판단이어야 합니다.")
-        OpenAIClient._validate_proposal(proposal, snapshot or {}, research_context)
+                raise OllamaApiError("목표 포트폴리오 제안은 review 판단이어야 합니다.")
+        OllamaClient._validate_proposal(proposal, snapshot or {}, research_context)
 
     @staticmethod
     def _validate_proposal(
@@ -184,7 +189,7 @@ class OpenAIClient:
             "none",
             "proposed",
         }:
-            raise OpenAIApiError("OpenAI 분석 proposal 형식이 올바르지 않습니다.")
+            raise OllamaApiError("Ollama 분석 proposal 형식이 올바르지 않습니다.")
         cash_weight = proposal.get("cash_weight")
         allocations = proposal.get("allocations")
         if (
@@ -193,13 +198,13 @@ class OpenAIClient:
             or not 0 <= cash_weight <= 1
             or not isinstance(allocations, list)
         ):
-            raise OpenAIApiError("OpenAI 분석 proposal 비중 형식이 올바르지 않습니다.")
+            raise OllamaApiError("Ollama 분석 proposal 비중 형식이 올바르지 않습니다.")
         if proposal["status"] == "none":
             if allocations:
-                raise OpenAIApiError("제안 없음 proposal에는 목표 비중을 포함할 수 없습니다.")
+                raise OllamaApiError("제안 없음 proposal에는 목표 비중을 포함할 수 없습니다.")
             return
         if not allocations:
-            raise OpenAIApiError("목표 포트폴리오 제안이 비어 있습니다.")
+            raise OllamaApiError("목표 포트폴리오 제안이 비어 있습니다.")
 
         eligible_positions = {
             str(position.get("pdno")): position
@@ -215,31 +220,31 @@ class OpenAIClient:
         total_weight = float(cash_weight)
         for allocation in allocations:
             if not isinstance(allocation, dict):
-                raise OpenAIApiError("OpenAI 분석 allocation 형식이 올바르지 않습니다.")
+                raise OllamaApiError("Ollama 분석 allocation 형식이 올바르지 않습니다.")
             symbol = str(allocation.get("symbol") or "")
             weight = allocation.get("target_weight")
             source_urls = allocation.get("source_urls")
             if symbol not in eligible_positions:
-                raise OpenAIApiError(f"허용된 투자 후보가 아닌 제안입니다: {symbol or '-'}")
+                raise OllamaApiError(f"허용된 투자 후보가 아닌 제안입니다: {symbol or '-'}")
             if symbol in symbols:
-                raise OpenAIApiError(f"목표 포트폴리오에 종목이 중복됐습니다: {symbol}")
+                raise OllamaApiError(f"목표 포트폴리오에 종목이 중복됐습니다: {symbol}")
             if (
                 isinstance(weight, bool)
                 or not isinstance(weight, (int, float))
                 or not 0 <= weight <= 1
             ):
-                raise OpenAIApiError(f"{symbol} 목표 비중이 올바르지 않습니다.")
+                raise OllamaApiError(f"{symbol} 목표 비중이 올바르지 않습니다.")
             if not isinstance(allocation.get("market"), str) or not isinstance(
                 allocation.get("currency"), str
             ):
-                raise OpenAIApiError(f"{symbol} 시장 또는 통화가 올바르지 않습니다.")
+                raise OllamaApiError(f"{symbol} 시장 또는 통화가 올바르지 않습니다.")
             position = eligible_positions[symbol]
             if allocation["market"] != position.get("market") or allocation[
                 "currency"
             ] != position.get("currency"):
-                raise OpenAIApiError(f"{symbol} 시장 또는 통화가 계좌 정보와 다릅니다.")
+                raise OllamaApiError(f"{symbol} 시장 또는 통화가 계좌 정보와 다릅니다.")
             if not isinstance(allocation.get("rationale"), str):
-                raise OpenAIApiError(f"{symbol} 제안 근거가 올바르지 않습니다.")
+                raise OllamaApiError(f"{symbol} 제안 근거가 올바르지 않습니다.")
             if (
                 not isinstance(source_urls, list)
                 or not source_urls
@@ -248,46 +253,43 @@ class OpenAIClient:
                     for url in source_urls
                 )
             ):
-                raise OpenAIApiError(f"{symbol} 제안에 확인되지 않은 출처가 있습니다.")
+                raise OllamaApiError(f"{symbol} 제안에 확인되지 않은 출처가 있습니다.")
             symbols.add(symbol)
             total_weight += float(weight)
 
         if abs(total_weight - 1.0) > 0.0001:
-            raise OpenAIApiError("목표 비중과 현금 비중의 합이 100%가 아닙니다.")
+            raise OllamaApiError("목표 비중과 현금 비중의 합이 100%가 아닙니다.")
 
     @staticmethod
     def _extract_output_text(response: dict[str, Any]) -> str:
-        for output in response.get("output") or []:
-            if output.get("type") != "message":
-                continue
-            for content in output.get("content") or []:
-                if content.get("type") == "output_text" and content.get("text"):
-                    return str(content["text"])
-                if content.get("type") == "refusal":
-                    raise OpenAIApiError(f"OpenAI 분석 거부: {content.get('refusal', '사유 없음')}")
-        raise OpenAIApiError("OpenAI 응답에 분석 텍스트가 없습니다.")
+        message = response.get("message")
+        if isinstance(message, dict) and isinstance(message.get("content"), str):
+            content = message["content"].strip()
+            if content:
+                return content
+        raise OllamaApiError("Ollama 응답에 분석 텍스트가 없습니다.")
 
     def _request_json(self, payload: dict[str, Any]) -> dict[str, Any]:
         request = Request(
-            "https://api.openai.com/v1/responses",
+            f"{self.settings.base_url}/api/chat",
             data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "Authorization": f"Bearer {self.settings.api_key}",
-                "Content-Type": "application/json",
-            },
+            headers={"Content-Type": "application/json"},
             method="POST",
         )
         try:
-            with urlopen(request, timeout=60) as response:
+            with urlopen(request, timeout=self.settings.timeout_seconds) as response:
                 return json.loads(response.read().decode("utf-8"))
         except HTTPError as exc:
             try:
                 detail = json.loads(exc.read().decode("utf-8"))
-                message = detail.get("error", {}).get("message") or "HTTP 오류"
+                error = detail.get("error")
+                message = error if isinstance(error, str) else "HTTP 오류"
             except (UnicodeDecodeError, json.JSONDecodeError):
                 message = "HTTP 오류"
-            raise OpenAIApiError(f"OpenAI API HTTP {exc.code}: {message}") from exc
+            raise OllamaApiError(f"Ollama API HTTP {exc.code}: {message}") from exc
         except URLError as exc:
-            raise OpenAIApiError(f"OpenAI API에 연결할 수 없습니다: {exc.reason}") from exc
+            raise OllamaApiError(
+                f"Ollama API에 연결할 수 없습니다: {exc.reason}. Ollama가 실행 중인지 확인하세요."
+            ) from exc
         except json.JSONDecodeError as exc:
-            raise OpenAIApiError("OpenAI API가 유효한 JSON을 반환하지 않았습니다.") from exc
+            raise OllamaApiError("Ollama API가 유효한 JSON을 반환하지 않았습니다.") from exc

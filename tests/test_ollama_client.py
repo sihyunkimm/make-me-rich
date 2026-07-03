@@ -2,13 +2,13 @@ import json
 import unittest
 from unittest.mock import Mock
 
-from make_me_rich.config import OpenAISettings
-from make_me_rich.openai_client import OpenAIApiError, OpenAIClient
+from make_me_rich.config import OllamaSettings
+from make_me_rich.ollama_client import OllamaApiError, OllamaClient
 
 
-class OpenAIClientTests(unittest.TestCase):
+class OllamaClientTests(unittest.TestCase):
     def setUp(self):
-        self.client = OpenAIClient(OpenAISettings("test-key", "gpt-5.4-mini"))
+        self.client = OllamaClient(OllamaSettings(model="qwen3:8b"))
 
     @staticmethod
     def empty_proposal():
@@ -26,13 +26,9 @@ class OpenAIClientTests(unittest.TestCase):
         }
         self.client._request_json = Mock(
             return_value={
-                "id": "resp_test",
-                "output": [
-                    {
-                        "type": "message",
-                        "content": [{"type": "output_text", "text": json.dumps(result)}],
-                    }
-                ],
+                "model": "qwen3:8b",
+                "created_at": "2026-07-04T00:00:00Z",
+                "message": {"role": "assistant", "content": json.dumps(result)},
             }
         )
 
@@ -42,16 +38,19 @@ class OpenAIClientTests(unittest.TestCase):
         )
 
         payload = self.client._request_json.call_args.args[0]
-        analysis_input = json.loads(payload["input"])
-        self.assertFalse(payload["store"])
-        self.assertEqual("json_schema", payload["text"]["format"]["type"])
+        analysis_input = json.loads(payload["messages"][1]["content"])
+        self.assertFalse(payload["stream"])
+        self.assertFalse(payload["think"])
+        self.assertEqual("object", payload["format"]["type"])
+        self.assertEqual(8192, payload["options"]["num_ctx"])
         self.assertEqual(1, analysis_input["account_snapshot"]["id"])
         self.assertIsNotNone(analysis_input["research_context"])
         self.assertEqual("hold", analysis["result"]["decision"])
+        self.assertEqual("2026-07-04T00:00:00Z", analysis["response_id"])
 
     def test_missing_output_text_is_rejected(self):
-        with self.assertRaisesRegex(OpenAIApiError, "분석 텍스트"):
-            self.client._extract_output_text({"output": []})
+        with self.assertRaisesRegex(OllamaApiError, "분석 텍스트"):
+            self.client._extract_output_text({"message": {"content": ""}})
 
     def test_invalid_confidence_is_rejected(self):
         result = {
@@ -65,17 +64,12 @@ class OpenAIClientTests(unittest.TestCase):
         }
         self.client._request_json = Mock(
             return_value={
-                "id": "resp_test",
-                "output": [
-                    {
-                        "type": "message",
-                        "content": [{"type": "output_text", "text": json.dumps(result)}],
-                    }
-                ],
+                "model": "qwen3:8b",
+                "message": {"role": "assistant", "content": json.dumps(result)},
             }
         )
 
-        with self.assertRaisesRegex(OpenAIApiError, "confidence"):
+        with self.assertRaisesRegex(OllamaApiError, "confidence"):
             self.client.analyze_snapshot({"id": 1, "positions": []})
 
     def test_malformed_observation_is_rejected(self):
@@ -89,7 +83,7 @@ class OpenAIClientTests(unittest.TestCase):
             "proposal": self.empty_proposal(),
         }
 
-        with self.assertRaisesRegex(OpenAIApiError, "observations"):
+        with self.assertRaisesRegex(OllamaApiError, "observations"):
             self.client._validate_analysis_result(result)
 
     def test_validates_proposal_against_snapshot_and_sources(self):
@@ -155,7 +149,7 @@ class OpenAIClientTests(unittest.TestCase):
             },
         }
 
-        with self.assertRaisesRegex(OpenAIApiError, "투자 후보"):
+        with self.assertRaisesRegex(OllamaApiError, "투자 후보"):
             self.client._validate_analysis_result(
                 result,
                 {

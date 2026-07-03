@@ -14,8 +14,8 @@ from make_me_rich.cli import (
     _save_analysis,
     main,
 )
-from make_me_rich.openai_client import OpenAIApiError
-from make_me_rich.config import KisSettings, OpenAISettings
+from make_me_rich.ollama_client import OllamaApiError
+from make_me_rich.config import KisSettings, OllamaSettings
 from make_me_rich.storage import SnapshotStore
 
 
@@ -250,15 +250,15 @@ poll_interval_seconds = 30
 
             with (
                 patch(
-                    "make_me_rich.cli.OpenAISettings.from_env",
-                    return_value=OpenAISettings("test-key"),
+                    "make_me_rich.cli.OllamaSettings.from_env",
+                    return_value=OllamaSettings(),
                 ),
-                patch("make_me_rich.cli.OpenAIClient") as openai_client,
+                patch("make_me_rich.cli.OllamaClient") as ollama_client,
             ):
-                openai_client.return_value.analyze_snapshot.return_value = analysis
+                ollama_client.return_value.analyze_snapshot.return_value = analysis
                 _save_analysis(store, store.latest(), Path(".env"), 120)
 
-            openai_client.return_value.analyze_snapshot.assert_called_once_with(
+            ollama_client.return_value.analyze_snapshot.assert_called_once_with(
                 store.latest(), context
             )
             self.assertEqual(snapshot_id, store.latest_analysis()["snapshot_id"])
@@ -305,7 +305,7 @@ poll_interval_seconds = 30
         now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
         snapshot = {"captured_at": (now - timedelta(minutes=31)).isoformat()}
 
-        with self.assertRaisesRegex(OpenAIApiError, "30분보다 오래"):
+        with self.assertRaisesRegex(OllamaApiError, "30분보다 오래"):
             _ensure_snapshot_fresh(snapshot, 30, now)
 
     def test_recent_snapshot_is_allowed(self):
@@ -342,12 +342,12 @@ poll_interval_seconds = 30
                 ),
                 patch("make_me_rich.cli._add_market_context"),
                 patch(
-                    "make_me_rich.cli.OpenAISettings.from_env",
-                    return_value=OpenAISettings("test-key"),
+                    "make_me_rich.cli.OllamaSettings.from_env",
+                    return_value=OllamaSettings(),
                 ),
-                patch("make_me_rich.cli.OpenAIClient") as openai_client,
+                patch("make_me_rich.cli.OllamaClient") as ollama_client,
             ):
-                openai_client.return_value.analyze_snapshot = Mock(return_value=analysis)
+                ollama_client.return_value.analyze_snapshot = Mock(return_value=analysis)
                 exit_code = main(
                     [
                         "shadow-run",
@@ -378,7 +378,7 @@ poll_interval_seconds = 30
                 patch("make_me_rich.cli.KisClient"),
                 patch(
                     "make_me_rich.cli._collect_snapshot",
-                    side_effect=OpenAIApiError("잔고 조회 실패"),
+                    side_effect=OllamaApiError("잔고 조회 실패"),
                 ),
             ):
                 exit_code = main(

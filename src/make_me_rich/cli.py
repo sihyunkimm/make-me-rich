@@ -14,11 +14,11 @@ from make_me_rich.account_sync import (
     collect_account_snapshot as _collect_snapshot,
     normalize_overseas_positions as _normalize_overseas_positions,
 )
-from make_me_rich.config import ConfigError, KisSettings, OpenAISettings
+from make_me_rich.config import ConfigError, KisSettings, OllamaSettings
 from make_me_rich.dashboard import serve_dashboard
 from make_me_rich.kis import KisApiError, KisClient
 from make_me_rich.monitor import run_monitor_cycle
-from make_me_rich.openai_client import OpenAIApiError, OpenAIClient
+from make_me_rich.ollama_client import OllamaApiError, OllamaClient
 from make_me_rich.official_sources import OfficialDataError, collect_official_context
 from make_me_rich.risk import (
     RiskEngine,
@@ -160,13 +160,13 @@ def _save_analysis(
     env_file: Path,
     max_context_age_minutes: int,
 ) -> tuple[int, dict[str, Any]]:
-    openai_settings = OpenAISettings.from_env(env_file)
+    ollama_settings = OllamaSettings.from_env(env_file)
     stored_context = store.latest_research_context()
     research_context = None
     if stored_context:
         research_context = stored_context["content"]
         ensure_research_context_fresh(research_context, max_context_age_minutes)
-    analysis = OpenAIClient(openai_settings).analyze_snapshot(snapshot, research_context)
+    analysis = OllamaClient(ollama_settings).analyze_snapshot(snapshot, research_context)
     analysis_id = store.save_analysis(
         snapshot["id"],
         analysis["model"],
@@ -182,18 +182,18 @@ def _ensure_snapshot_fresh(
     now: datetime | None = None,
 ) -> None:
     if max_age_minutes < 1:
-        raise OpenAIApiError("스냅샷 최대 허용 시간은 1분 이상이어야 합니다.")
+        raise OllamaApiError("스냅샷 최대 허용 시간은 1분 이상이어야 합니다.")
     try:
         captured_at = datetime.fromisoformat(str(snapshot["captured_at"]))
         if captured_at.tzinfo is None:
             raise ValueError
     except (KeyError, TypeError, ValueError) as exc:
-        raise OpenAIApiError("스냅샷 수집 시각이 올바르지 않습니다.") from exc
+        raise OllamaApiError("스냅샷 수집 시각이 올바르지 않습니다.") from exc
 
     current_time = now or datetime.now(timezone.utc)
     age = current_time.astimezone(timezone.utc) - captured_at.astimezone(timezone.utc)
     if age > timedelta(minutes=max_age_minutes):
-        raise OpenAIApiError(
+        raise OllamaApiError(
             f"스냅샷이 {max_age_minutes}분보다 오래되었습니다. snapshot을 다시 실행하세요."
         )
 
@@ -229,7 +229,7 @@ def _run_shadow(args: argparse.Namespace) -> None:
         )
         snapshot = store.latest()
         if not snapshot or snapshot["id"] != snapshot_id:
-            raise OpenAIApiError("방금 저장한 계좌 스냅샷을 읽을 수 없습니다.")
+            raise OllamaApiError("방금 저장한 계좌 스냅샷을 읽을 수 없습니다.")
         analysis_id, analysis = _save_analysis(
             store, snapshot, args.env_file, args.max_context_age_minutes
         )
@@ -290,7 +290,7 @@ def _run_scheduler(args: argparse.Namespace) -> None:
         except (
             ConfigError,
             KisApiError,
-            OpenAIApiError,
+            OllamaApiError,
             ResearchContextError,
         ) as exc:
             print(f"예약 실행 오류: {exc}", file=sys.stderr)
@@ -585,7 +585,7 @@ def main(argv: list[str] | None = None) -> int:
             store = SnapshotStore(args.db)
             snapshot = store.latest()
             if not snapshot:
-                raise OpenAIApiError("분석할 계좌 스냅샷이 없습니다.")
+                raise OllamaApiError("분석할 계좌 스냅샷이 없습니다.")
             _ensure_snapshot_fresh(snapshot, args.max_snapshot_age_minutes)
             analysis_id, analysis = _save_analysis(
                 store, snapshot, args.env_file, args.max_context_age_minutes
@@ -624,7 +624,7 @@ def main(argv: list[str] | None = None) -> int:
     except (
         ConfigError,
         KisApiError,
-        OpenAIApiError,
+        OllamaApiError,
         OfficialDataError,
         RiskPolicyError,
         ResearchContextError,

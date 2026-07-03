@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlparse
 
 
 class ConfigError(ValueError):
@@ -83,19 +84,40 @@ class KisSettings:
 
 
 @dataclass(frozen=True)
-class OpenAISettings:
-    api_key: str
-    model: str = "gpt-5.4-mini"
+class OllamaSettings:
+    base_url: str = "http://127.0.0.1:11434"
+    model: str = "qwen3:8b"
+    timeout_seconds: int = 300
+    context_length: int = 8192
 
     @classmethod
-    def from_env(cls, dotenv_path: Path | None = None) -> "OpenAISettings":
+    def from_env(cls, dotenv_path: Path | None = None) -> "OllamaSettings":
         load_dotenv(dotenv_path or Path(".env"))
-        settings = cls(
-            api_key=os.getenv("OPENAI_API_KEY", "").strip(),
-            model=os.getenv("OPENAI_MODEL", "gpt-5.4-mini").strip(),
-        )
-        if not settings.api_key:
-            raise ConfigError("필수 환경변수가 없습니다: OPENAI_API_KEY")
-        if not settings.model:
-            raise ConfigError("OPENAI_MODEL은 비워둘 수 없습니다.")
+        try:
+            settings = cls(
+                base_url=os.getenv(
+                    "OLLAMA_BASE_URL", "http://127.0.0.1:11434"
+                ).strip().rstrip("/"),
+                model=os.getenv("OLLAMA_MODEL", "qwen3:8b").strip(),
+                timeout_seconds=int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "300")),
+                context_length=int(os.getenv("OLLAMA_CONTEXT_LENGTH", "8192")),
+            )
+        except ValueError as exc:
+            raise ConfigError("Ollama 숫자 설정이 올바르지 않습니다.") from exc
+        settings.validate()
         return settings
+
+    def validate(self) -> None:
+        parsed = urlparse(self.base_url)
+        if parsed.scheme != "http" or parsed.hostname not in {
+            "127.0.0.1",
+            "localhost",
+            "::1",
+        }:
+            raise ConfigError("OLLAMA_BASE_URL은 로컬 HTTP 주소만 사용할 수 있습니다.")
+        if not self.model:
+            raise ConfigError("OLLAMA_MODEL은 비워둘 수 없습니다.")
+        if self.timeout_seconds < 1:
+            raise ConfigError("OLLAMA_TIMEOUT_SECONDS는 1 이상이어야 합니다.")
+        if self.context_length < 2048:
+            raise ConfigError("OLLAMA_CONTEXT_LENGTH는 2048 이상이어야 합니다.")

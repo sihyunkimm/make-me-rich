@@ -1,6 +1,6 @@
 # 외부 API 정책
 
-마지막 확인일: 2026-07-02
+마지막 확인일: 2026-07-04
 
 이 문서는 프로젝트가 사용하는 외부 API의 데이터 경계와 호출 정책을 기록합니다. 제공자의 정책은 변경될 수 있으므로 실전 운용 전 공식 문서를 다시 확인해야 합니다.
 
@@ -15,17 +15,17 @@
 
 - 사용자의 App Key, App Secret 및 계좌로 공식 REST API를 호출합니다.
 - 모의투자는 요청 시작 간격을 최소 1.05초, 실전투자는 최소 0.12초로 제한합니다. 토큰은 로컬에서 재사용해 불필요한 재발급을 피합니다.
-- 계좌 및 시세 데이터는 로컬 SQLite와 사용자가 연결한 OpenAI 분석 입력에만 사용합니다. KIS 원천 데이터를 제3자에게 재배포하는 서비스는 프로젝트 범위가 아닙니다.
+- 계좌 및 시세 데이터는 로컬 SQLite와 로컬 Ollama 분석 입력에만 사용합니다. KIS 원천 데이터를 제3자에게 재배포하는 서비스는 프로젝트 범위가 아닙니다.
 - 공식 기준: [KIS 호출 유량 안내](https://apiportal.koreainvestment.com/community/10000000-0000-0011-0000-000000000001/post/d0d1a83f-6f8d-4437-9700-6d26702fd989)
 
-## OpenAI API
+## Ollama 로컬 API
 
-- `/v1/responses`에 계좌 스냅샷, 보유 종목, 평가금액 및 연구 컨텍스트가 전송됩니다. KIS 계좌번호와 KIS API 인증정보는 전송하지 않습니다.
-- 요청에 `store: false`를 사용합니다. 이는 Responses API의 애플리케이션 상태 저장을 끄지만, 승인된 별도 보존 제어가 없다면 남용 모니터링 로그에는 고객 콘텐츠가 최대 30일 포함될 수 있습니다.
-- API 입력과 출력은 명시적으로 데이터 공유를 선택하지 않는 한 모델 학습에 사용되지 않습니다.
+- 계좌 스냅샷, 보유 종목, 평가금액 및 연구 컨텍스트는 `localhost`의 Ollama API에만 전달하며 외부 AI 제공자에게 전송하지 않습니다.
+- 프로젝트 설정은 `http`와 `127.0.0.1`, `localhost`, `::1` 조합만 허용합니다. 원격 Ollama 서버는 지원하지 않습니다.
+- 기본 모델 `qwen3:8b`는 로컬 컴퓨터에서 실행하며 API 키나 사용량 기반 요금이 없습니다.
 - 금융 활동의 고위험 결정을 사람 검토 없이 자동화하지 않습니다. AI는 목표 비중을 제안할 수 있지만 주문 후보 확정에는 사용자의 최종 승인 버튼 입력이 필요합니다.
 - 사용자는 관리 페이지의 신규 주문 스위치로 실행 승인과 주문 제출을 즉시 중지할 수 있습니다.
-- 공식 기준: [사용 정책](https://openai.com/policies/usage-policies/), [데이터 제어](https://platform.openai.com/docs/guides/your-data), [호출 제한](https://platform.openai.com/docs/guides/rate-limits)
+- 공식 기준: [Ollama API](https://docs.ollama.com/api/introduction), [Ollama 인증](https://docs.ollama.com/api/authentication), [qwen3:8b 모델](https://ollama.com/library/qwen3:8b)
 
 ## 한국은행 ECOS
 

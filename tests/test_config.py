@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from make_me_rich.config import ConfigError, KisSettings
+from make_me_rich.config import ConfigError, KisSettings, OllamaSettings
 
 
 class KisSettingsTests(unittest.TestCase):
@@ -26,6 +26,25 @@ class KisSettingsTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ConfigError, "앞 8자리"):
             settings.validate()
+
+
+class OllamaSettingsTests(unittest.TestCase):
+    def test_defaults_use_local_qwen_model(self):
+        with patch.dict(os.environ, {}, clear=True):
+            settings = OllamaSettings.from_env(Path("missing-test.env"))
+
+        self.assertEqual("http://127.0.0.1:11434", settings.base_url)
+        self.assertEqual("qwen3:8b", settings.model)
+        self.assertEqual(8192, settings.context_length)
+
+    def test_remote_ollama_url_is_rejected(self):
+        with patch.dict(
+            os.environ,
+            {"OLLAMA_BASE_URL": "https://ollama.example.com"},
+            clear=True,
+        ):
+            with self.assertRaisesRegex(ConfigError, "로컬 HTTP"):
+                OllamaSettings.from_env(Path("missing-test.env"))
 
 
 if __name__ == "__main__":
