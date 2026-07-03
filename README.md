@@ -207,6 +207,18 @@ python scripts/kis_check.py official-collect
 | 정규 리밸런싱 | 거래일 최대 1회 |
 | 리스크 검사 | 모든 주문 직전 및 1분마다 |
 
+AI 분석과 무관하게 계좌 스냅샷과 모의주문 체결 상태만 60초마다 확인하려면 모니터를 실행합니다. 각 사이클은 운용 기록에 남고 주문을 제출하지 않습니다.
+
+```powershell
+python scripts/kis_check.py monitor
+```
+
+설정과 연결을 한 번만 검증하려면 `--once`를 사용합니다.
+
+```powershell
+python scripts/kis_check.py monitor --once
+```
+
 ## 개발 단계
 
 1. 데이터 수집과 읽기 전용 계좌 연동

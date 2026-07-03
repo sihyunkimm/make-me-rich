@@ -17,6 +17,7 @@ from make_me_rich.account_sync import (
 from make_me_rich.config import ConfigError, KisSettings, OpenAISettings
 from make_me_rich.dashboard import serve_dashboard
 from make_me_rich.kis import KisApiError, KisClient
+from make_me_rich.monitor import run_monitor_cycle
 from make_me_rich.openai_client import OpenAIApiError, OpenAIClient
 from make_me_rich.official_sources import OfficialDataError, collect_official_context
 from make_me_rich.risk import (
@@ -386,6 +387,39 @@ def _run_paper_reconcile(args: argparse.Namespace) -> None:
     )
 
 
+def _run_monitor(args: argparse.Namespace) -> None:
+    if args.monitor_interval_seconds < 30:
+        raise KisApiError("모니터 간격은 30초 이상이어야 합니다.")
+    settings = KisSettings.from_env(args.env_file)
+    store = SnapshotStore(args.db)
+    client = KisClient(settings)
+
+    def run_once() -> None:
+        result = run_monitor_cycle(store, client, settings.environment)
+        reconciliation = result["reconciliation"]
+        detail = ""
+        if reconciliation is not None:
+            detail = (
+                f", 체결 {reconciliation['matched_order_count']}/"
+                f"{reconciliation['active_order_count']}건 대조"
+            )
+        print(f"모니터 완료: 스냅샷 #{result['snapshot_id']}{detail}")
+
+    if args.once:
+        run_once()
+        return
+    print(f"계좌·주문 모니터 시작: {args.monitor_interval_seconds}초 간격")
+    try:
+        while True:
+            try:
+                run_once()
+            except KisApiError as exc:
+                print(f"모니터 오류: {exc}", file=sys.stderr)
+            time.sleep(args.monitor_interval_seconds)
+    except KeyboardInterrupt:
+        print("계좌·주문 모니터 종료")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="KIS 읽기 전용 계좌 관리 도구")
     parser.add_argument(
@@ -410,6 +444,7 @@ def build_parser() -> argparse.ArgumentParser:
             "universe-check",
             "paper-submit",
             "paper-reconcile",
+            "monitor",
             "serve",
         ),
         nargs="?",
@@ -434,6 +469,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="AI 분석에 허용할 연구 컨텍스트 최대 나이(분)",
     )
     parser.add_argument("--force-refresh", action="store_true", help="캐시를 무시하고 토큰 재발급")
+    parser.add_argument("--once", action="store_true", help="모니터를 한 번만 실행")
+    parser.add_argument(
+        "--monitor-interval-seconds",
+        type=int,
+        default=60,
+        help="계좌·주문 모니터 반복 간격(최소 30초)",
+    )
     parser.add_argument("--plan", type=Path, help="검사할 리스크 계획 JSON 파일")
     parser.add_argument("--context-file", type=Path, help="가져올 연구 컨텍스트 JSON 파일")
     parser.add_argument(
@@ -533,6 +575,10 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "paper-reconcile":
             _run_paper_reconcile(args)
+            return 0
+
+        if args.command == "monitor":
+            _run_monitor(args)
             return 0
 
         if args.command == "analyze":
