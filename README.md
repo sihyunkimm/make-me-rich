@@ -83,6 +83,8 @@ python scripts/kis_check.py analyze
 
 실행 승인된 내부 주문을 KIS 모의계좌에 제출하려면 다음 명령을 사용합니다. `KIS_ENV=paper`에서만 동작하며 지정가 주문만 제출합니다. 전송 전 `SUBMITTING`, 성공 시 `SUBMITTED`, 응답이 불확실하면 재시도하지 않고 `UNKNOWN`으로 기록합니다.
 
+관리 페이지 상단의 `신규 주문` 스위치를 끄면 새 실행 승인과 `paper-submit`이 모두 차단됩니다. 체결 대조 같은 읽기 전용 작업은 계속 가능하며, 스위치 변경은 감사 로그에 남습니다.
+
 ```powershell
 python scripts/kis_check.py paper-submit
 ```

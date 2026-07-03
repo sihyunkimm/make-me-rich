@@ -396,6 +396,8 @@ def _run_paper_submit(args: argparse.Namespace) -> None:
     if settings.environment != "paper":
         raise KisApiError("paper 환경에서만 paper-submit을 실행할 수 있습니다.")
     store = SnapshotStore(args.db)
+    if not store.order_submission_control()["orders_enabled"]:
+        raise KisApiError("신규 주문이 중지되어 paper-submit을 실행할 수 없습니다.")
     orders = store.orders_in_state("RISK_APPROVED")
     if not orders:
         print("제출할 승인 주문이 없습니다.")

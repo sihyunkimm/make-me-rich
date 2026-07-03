@@ -234,6 +234,16 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual(0.05, metrics["daily_loss"])
         self.assertEqual(0.05, metrics["drawdown"])
 
+    def test_order_submission_control_defaults_enabled_and_records_changes(self):
+        self.assertTrue(self.store.order_submission_control()["orders_enabled"])
+
+        control = self.store.set_order_submission_enabled(False)
+
+        self.assertFalse(control["orders_enabled"])
+        self.assertEqual(
+            "order_submission.disabled", self.store.audit_history()[0]["event_type"]
+        )
+
     def test_analysis_history_returns_newest_first(self):
         snapshot_id = self.store.save_balance({"positions": [], "summary": []}, "paper")
         first_id = self.store.save_analysis(

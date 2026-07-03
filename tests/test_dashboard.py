@@ -91,6 +91,19 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server.store.order_history.assert_called_once_with(7)
         handler._send_json.assert_called_once_with([{"id": 1}])
 
+    def test_order_control_route_returns_current_state(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.path = "/api/order-control"
+        handler.server = Mock()
+        handler.server.store.order_submission_control.return_value = {
+            "orders_enabled": False
+        }
+        handler._send_json = Mock()
+
+        handler.do_GET()
+
+        handler._send_json.assert_called_once_with({"orders_enabled": False})
+
     def test_approval_requires_matching_latest_analysis_and_risk_check(self):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.server = Mock()
@@ -173,6 +186,9 @@ class DashboardHandlerTests(unittest.TestCase):
             "passed": True,
             "plan": {"evaluation_scope": "order_plan", "order_plan_id": 5},
         }
+        handler.server.store.order_submission_control.return_value = {
+            "orders_enabled": True
+        }
         handler.server.store.approve_execution.return_value = {"id": 6}
 
         approval = handler._approve_order_execution(5)
@@ -181,6 +197,18 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server.store.approve_execution.assert_called_once_with(
             5, 9, [{"symbol": "005930"}]
         )
+
+    def test_execution_approval_is_blocked_when_order_submission_is_paused(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.store.order_submission_control.return_value = {
+            "orders_enabled": False
+        }
+
+        with self.assertRaisesRegex(ValueError, "중지"):
+            handler._approve_order_execution(5)
+
+        handler.server.store.latest_order_plan.assert_not_called()
 
     def test_order_plan_full_risk_is_saved_with_policy_hash(self):
         handler = DashboardHandler.__new__(DashboardHandler)

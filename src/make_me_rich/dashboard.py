@@ -63,6 +63,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 limit = 50
             self._send_json(self.server.store.order_history(limit))
             return
+        if parsed.path == "/api/order-control":
+            self._send_json(self.server.store.order_submission_control())
+            return
         if parsed.path == "/api/research/latest":
             self._send_json(self.server.store.latest_research_context())
             return
@@ -121,7 +124,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
-        if parsed.path not in {"/api/approvals", "/api/execution-approvals"}:
+        if parsed.path not in {
+            "/api/approvals",
+            "/api/execution-approvals",
+            "/api/order-control",
+        }:
             self.send_error(404)
             return
         try:
@@ -137,20 +144,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if length < 1 or length > 1024:
                 raise ValueError("요청 본문 크기가 올바르지 않습니다.")
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
-            if parsed.path == "/api/approvals":
+            if parsed.path == "/api/order-control":
+                enabled = payload.get("orders_enabled")
+                if not isinstance(enabled, bool):
+                    raise ValueError("orders_enabled 불리언 값이 필요합니다.")
+                result = self.server.store.set_order_submission_enabled(enabled)
+            elif parsed.path == "/api/approvals":
                 analysis_id = payload.get("analysis_id")
                 if isinstance(analysis_id, bool) or not isinstance(analysis_id, int):
                     raise ValueError("analysis_id가 필요합니다.")
-                approval = self._approve_latest_proposal(analysis_id)
+                result = self._approve_latest_proposal(analysis_id)
             else:
                 order_plan_id = payload.get("order_plan_id")
                 if isinstance(order_plan_id, bool) or not isinstance(order_plan_id, int):
                     raise ValueError("order_plan_id가 필요합니다.")
-                approval = self._approve_order_execution(order_plan_id)
+                result = self._approve_order_execution(order_plan_id)
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             self._send_json({"error": str(exc)}, status=400)
             return
-        self._send_json(approval, status=201)
+        self._send_json(result, status=201)
 
     def _approve_latest_proposal(self, analysis_id: int) -> dict[str, object]:
         analysis = self.server.store.latest_analysis()
@@ -228,6 +240,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         )
 
     def _approve_order_execution(self, order_plan_id: int) -> dict[str, object]:
+        if not self.server.store.order_submission_control()["orders_enabled"]:
+            raise ValueError("신규 주문이 중지되어 실행 승인할 수 없습니다.")
         order_plan = self.server.store.latest_order_plan()
         if not order_plan or order_plan["id"] != order_plan_id:
             raise ValueError("최신 주문 계획만 실행 승인할 수 있습니다.")

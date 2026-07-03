@@ -44,6 +44,8 @@ const elements = {
   operationSummary: document.querySelector("#operation-summary"),
   operationHistory: document.querySelector("#operation-history"),
   scheduleSummary: document.querySelector("#schedule-summary"),
+  ordersEnabled: document.querySelector("#orders-enabled"),
+  orderControlLabel: document.querySelector("#order-control-label"),
 };
 
 const number = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
@@ -513,6 +515,14 @@ function renderOrderHistory(orders) {
   }
 }
 
+function renderOrderControl(control) {
+  const enabled = Boolean(control?.orders_enabled);
+  elements.ordersEnabled.checked = enabled;
+  elements.orderControlLabel.textContent = enabled ? "신규 주문 허용" : "신규 주문 중지";
+  elements.ordersEnabled.closest("label").classList.toggle("paused", !enabled);
+  if (!enabled) elements.approveExecution.disabled = true;
+}
+
 function renderRiskEvaluation(evaluation) {
   elements.riskViolations.replaceChildren();
   if (!evaluation) return;
@@ -588,6 +598,8 @@ function renderAuditHistory(events) {
     "order.created": "내부 주문 생성",
     "order.state_changed": "주문 상태 변경",
     "order.reconciled": "체결 대조",
+    "order_submission.enabled": "신규 주문 허용",
+    "order_submission.disabled": "신규 주문 중지",
     "research_context.saved": "연구 데이터",
   };
   for (const event of events) {
@@ -608,6 +620,10 @@ function renderAuditHistory(events) {
       detail = `${payload.symbol} · ${payload.side} · ${payload.state}`;
     } else if (event.event_type === "order.state_changed") {
       detail = `${payload.from} → ${payload.to}`;
+    } else if (event.event_type === "order.reconciled") {
+      detail = `${payload.from} → ${payload.to} · ${quantity(payload.filled_quantity)}`;
+    } else if (event.event_type.startsWith("order_submission.")) {
+      detail = payload.orders_enabled ? "주문 제출 경로 활성화" : "주문 제출 경로 차단";
     } else if (event.event_type === "research_context.saved") {
       detail = `${payload.item_count || 0}건 · ${(payload.categories || []).join(", ")}`;
     } else {
@@ -647,6 +663,7 @@ async function loadDashboard() {
       orderPlanResponse,
       executionApprovalResponse,
       ordersResponse,
+      orderControlResponse,
     ] = await Promise.all([
       fetch("/api/snapshots/latest", { cache: "no-store" }),
       fetch("/api/snapshots?limit=20", { cache: "no-store" }),
@@ -663,6 +680,7 @@ async function loadDashboard() {
       fetch("/api/order-plans/latest", { cache: "no-store" }),
       fetch("/api/execution-approvals/latest", { cache: "no-store" }),
       fetch("/api/orders?limit=50", { cache: "no-store" }),
+      fetch("/api/order-control", { cache: "no-store" }),
     ]);
     if (
       !latestResponse.ok
@@ -680,6 +698,7 @@ async function loadDashboard() {
       || !orderPlanResponse.ok
       || !executionApprovalResponse.ok
       || !ordersResponse.ok
+      || !orderControlResponse.ok
     ) {
       throw new Error("API request failed");
     }
@@ -690,6 +709,7 @@ async function loadDashboard() {
     const orderPlan = await orderPlanResponse.json();
     const executionApproval = await executionApprovalResponse.json();
     const orders = await ordersResponse.json();
+    const orderControl = await orderControlResponse.json();
     renderSnapshot(latest);
     renderHistory(await historyResponse.json());
     renderAnalysis(analysis);
@@ -706,6 +726,7 @@ async function loadDashboard() {
     renderApproval(analysis, risk, approval);
     renderOrderPlan(orderPlan, risk, executionApproval);
     renderOrderHistory(orders);
+    renderOrderControl(orderControl);
   } catch {
     elements.statusDot.className = "status-dot error";
     elements.statusLabel.textContent = "연결 오류";
@@ -716,6 +737,22 @@ async function loadDashboard() {
 }
 
 elements.refresh.addEventListener("click", loadDashboard);
+elements.ordersEnabled.addEventListener("change", async () => {
+  elements.ordersEnabled.disabled = true;
+  try {
+    const response = await fetch("/api/order-control", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ orders_enabled: elements.ordersEnabled.checked }),
+    });
+    if (!response.ok) throw new Error("주문 제어 상태 변경에 실패했습니다.");
+    await loadDashboard();
+  } catch {
+    elements.ordersEnabled.checked = !elements.ordersEnabled.checked;
+  } finally {
+    elements.ordersEnabled.disabled = false;
+  }
+});
 elements.approveProposal.addEventListener("click", async () => {
   const analysisId = Number(elements.approveProposal.dataset.analysisId);
   if (!analysisId) return;

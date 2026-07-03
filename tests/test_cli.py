@@ -20,6 +20,22 @@ from make_me_rich.storage import SnapshotStore
 
 
 class CliTests(unittest.TestCase):
+    def test_paper_submit_is_blocked_by_order_control(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            database = Path(temporary_directory) / "control.db"
+            SnapshotStore(database).set_order_submission_enabled(False)
+            with (
+                patch(
+                    "make_me_rich.cli.KisSettings.from_env",
+                    return_value=KisSettings("paper", "key", "secret", "12345678"),
+                ),
+                patch("make_me_rich.cli.KisClient") as client,
+            ):
+                exit_code = main(["paper-submit", "--db", str(database)])
+
+        self.assertEqual(1, exit_code)
+        client.assert_not_called()
+
     def test_execution_state_distinguishes_partial_and_terminal_results(self):
         self.assertEqual(
             "PARTIALLY_FILLED",

@@ -128,6 +128,23 @@ class SnapshotStore:
             )
             connection.execute(
                 """
+                CREATE TABLE IF NOT EXISTS order_submission_control (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    orders_enabled INTEGER NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute(
+                """
+                INSERT OR IGNORE INTO order_submission_control (
+                    id, orders_enabled, updated_at
+                ) VALUES (1, 1, ?)
+                """,
+                (datetime.now(timezone.utc).isoformat(),),
+            )
+            connection.execute(
+                """
                 CREATE TABLE IF NOT EXISTS proposal_approvals (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     analysis_id INTEGER NOT NULL UNIQUE,
@@ -620,6 +637,39 @@ class SnapshotStore:
                 (safe_limit,),
             ).fetchall()
         return [self._row_to_broker_order(row) for row in rows]
+
+    def order_submission_control(self) -> dict[str, Any]:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT orders_enabled, updated_at FROM order_submission_control WHERE id = 1"
+            ).fetchone()
+        return {
+            "orders_enabled": bool(row["orders_enabled"]),
+            "updated_at": row["updated_at"],
+        }
+
+    def set_order_submission_enabled(self, enabled: bool) -> dict[str, Any]:
+        self.initialize()
+        timestamp = datetime.now(timezone.utc)
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE order_submission_control
+                SET orders_enabled = ?, updated_at = ?
+                WHERE id = 1
+                """,
+                (int(enabled), timestamp.isoformat()),
+            )
+            self._insert_audit_event(
+                connection,
+                "order_submission.enabled" if enabled else "order_submission.disabled",
+                "order_submission_control",
+                1,
+                {"orders_enabled": enabled},
+                timestamp,
+            )
+        return self.order_submission_control()
 
     def orders_in_state(self, state: str) -> list[dict[str, Any]]:
         self.initialize()
