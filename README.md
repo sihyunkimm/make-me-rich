@@ -85,6 +85,8 @@ python scripts/kis_check.py analyze
 
 관리 페이지 상단의 `신규 주문` 스위치를 끄면 새 실행 승인과 `paper-submit`이 모두 차단됩니다. 체결 대조 같은 읽기 전용 작업은 계속 가능하며, 스위치 변경은 감사 로그에 남습니다.
 
+제출 도중 프로세스가 중단되어 `SUBMITTING` 상태가 5분 이상 지속되면 다음 체결 대조에서 `UNKNOWN`으로 격리합니다. `SUBMITTING` 또는 `UNKNOWN` 주문이 남아 있는 동안에는 중복 주문 위험을 막기 위해 추가 실행 승인과 제출을 거부합니다.
+
 ```powershell
 python scripts/kis_check.py paper-submit
 ```

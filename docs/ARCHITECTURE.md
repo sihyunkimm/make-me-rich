@@ -83,6 +83,8 @@ SUBMITTED -> PARTIALLY_FILLED -> FILLED
 
 단일 로컬 주문 제어 상태가 신규 실행 승인과 `paper-submit` 양쪽의 공통 차단선으로 동작합니다. 관리 페이지에서 중지할 수 있고 변경은 감사 로그에 남습니다. 중지 상태에서도 계좌 조회와 체결 대조는 허용합니다.
 
+제출 시작 시각을 기록하고 5분 이상 `SUBMITTING`에 머문 주문은 `paper-reconcile` 시작 시 `UNKNOWN`으로 격리합니다. `SUBMITTING` 또는 `UNKNOWN` 주문이 있으면 새 실행 승인과 추가 제출을 차단하며 자동 재시도하지 않습니다.
+
 `paper-reconcile`은 `SUBMITTED`와 `PARTIALLY_FILLED` 주문만 KIS 모의계좌의 주문체결내역과 대조합니다. 국내는 주문번호·종목, 해외는 모의 API 제약에 따라 전체 조회 후 주문번호·종목을 함께 비교합니다. 체결 수량과 평균 체결가를 저장하고 `SUBMITTED`, `PARTIALLY_FILLED`, `FILLED`, `CANCELED`, `REJECTED` 중 확인된 상태로만 전이합니다. 조회 결과가 일치하지 않으면 기존 상태를 유지합니다.
 
 ## 초기 운용 정책

@@ -12,6 +12,32 @@ class SnapshotStoreTests(unittest.TestCase):
         self.addCleanup(self.temporary_directory.cleanup)
         self.store = SnapshotStore(Path(self.temporary_directory.name) / "snapshots.db")
 
+    def _create_risk_approved_order(self) -> int:
+        snapshot_id = self.store.save_balance({"positions": [], "summary": []}, "paper")
+        analysis_id = self.store.save_analysis(
+            snapshot_id, "model", "response", {"decision": "review"}
+        )
+        risk_id = self.store.save_risk_evaluation("hash", {}, [])
+        proposal = self.store.approve_proposal(
+            analysis_id, risk_id, snapshot_id, {"allocations": []}
+        )
+        plan = self.store.save_order_plan(
+            proposal["id"], snapshot_id, {"status": "DRAFT", "orders": [], "blockers": []}
+        )
+        orders = [
+            {
+                "idempotency_key": "b" * 64,
+                "symbol": "005930",
+                "market": "KRX",
+                "currency": "KRW",
+                "side": "BUY",
+                "quantity": 1,
+                "limit_price": "10000",
+            }
+        ]
+        self.store.approve_execution(plan["id"], risk_id, orders)
+        return self.store.order_history()[0]["id"]
+
     def test_save_and_load_latest_snapshot(self):
         balance = {
             "positions": [
@@ -186,6 +212,7 @@ class SnapshotStoreTests(unittest.TestCase):
         submitting = self.store.transition_order(
             saved_order["id"], "RISK_APPROVED", "SUBMITTING"
         )
+        self.assertIsNotNone(submitting["submission_started_at"])
         submitted = self.store.transition_order(
             saved_order["id"],
             "SUBMITTING",
@@ -215,6 +242,23 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual("FILLED", filled["state"])
         with self.assertRaisesRegex(ValueError, "이미 실행 승인"):
             self.store.approve_execution(order_plan["id"], risk_id, orders)
+
+    def test_stale_submitting_order_is_quarantined_as_unknown(self):
+        order_id = self._create_risk_approved_order()
+        self.store.transition_order(order_id, "RISK_APPROVED", "SUBMITTING")
+        with self.store._connect() as connection:
+            connection.execute(
+                "UPDATE broker_orders SET submission_started_at = ? WHERE id = ?",
+                ((datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(), order_id),
+            )
+
+        recovered = self.store.quarantine_stale_submitting_orders(
+            stale_after=timedelta(minutes=5)
+        )
+
+        self.assertEqual([order_id], [order["id"] for order in recovered])
+        self.assertEqual("UNKNOWN", recovered[0]["state"])
+        self.assertEqual(1, self.store.unresolved_order_count())
 
     def test_portfolio_risk_metrics_measure_daily_loss_and_drawdown(self):
         first = datetime(2026, 7, 3, 0, 0, tzinfo=timezone.utc)

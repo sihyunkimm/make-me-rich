@@ -240,8 +240,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
         )
 
     def _approve_order_execution(self, order_plan_id: int) -> dict[str, object]:
-        if not self.server.store.order_submission_control()["orders_enabled"]:
+        control = self.server.store.order_submission_control()
+        if not control["orders_enabled"]:
             raise ValueError("신규 주문이 중지되어 실행 승인할 수 없습니다.")
+        if control.get("unresolved_order_count", 0) > 0:
+            raise ValueError("미확정 주문을 먼저 확인해야 실행 승인할 수 있습니다.")
         order_plan = self.server.store.latest_order_plan()
         if not order_plan or order_plan["id"] != order_plan_id:
             raise ValueError("최신 주문 계획만 실행 승인할 수 있습니다.")

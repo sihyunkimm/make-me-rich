@@ -210,6 +210,19 @@ class DashboardHandlerTests(unittest.TestCase):
 
         handler.server.store.latest_order_plan.assert_not_called()
 
+    def test_execution_approval_is_blocked_by_unresolved_order(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.store.order_submission_control.return_value = {
+            "orders_enabled": True,
+            "unresolved_order_count": 1,
+        }
+
+        with self.assertRaisesRegex(ValueError, "미확정 주문"):
+            handler._approve_order_execution(5)
+
+        handler.server.store.latest_order_plan.assert_not_called()
+
     def test_order_plan_full_risk_is_saved_with_policy_hash(self):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.server = Mock()

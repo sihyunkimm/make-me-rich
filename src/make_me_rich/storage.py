@@ -223,6 +223,10 @@ class SnapshotStore:
                 connection.execute(
                     "ALTER TABLE broker_orders ADD COLUMN reconciled_at TEXT"
                 )
+            if "submission_started_at" not in order_columns:
+                connection.execute(
+                    "ALTER TABLE broker_orders ADD COLUMN submission_started_at TEXT"
+                )
 
     def save_balance(
         self,
@@ -647,7 +651,47 @@ class SnapshotStore:
         return {
             "orders_enabled": bool(row["orders_enabled"]),
             "updated_at": row["updated_at"],
+            "unresolved_order_count": self.unresolved_order_count(),
         }
+
+    def unresolved_order_count(self) -> int:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT COUNT(*) AS count
+                FROM broker_orders
+                WHERE state IN ('SUBMITTING', 'UNKNOWN')
+                """
+            ).fetchone()
+        return int(row["count"])
+
+    def quarantine_stale_submitting_orders(
+        self,
+        *,
+        stale_after: timedelta = timedelta(minutes=5),
+        now: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        self.initialize()
+        current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        cutoff = current_time - stale_after
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT id
+                FROM broker_orders
+                WHERE state = 'SUBMITTING'
+                  AND COALESCE(submission_started_at, created_at) < ?
+                ORDER BY id ASC
+                """,
+                (cutoff.isoformat(),),
+            ).fetchall()
+        recovered = []
+        for row in rows:
+            recovered.append(
+                self.transition_order(row["id"], "SUBMITTING", "UNKNOWN")
+            )
+        return recovered
 
     def set_order_submission_enabled(self, enabled: bool) -> dict[str, Any]:
         self.initialize()
@@ -713,12 +757,16 @@ class SnapshotStore:
                 """
                 UPDATE broker_orders
                 SET state = ?, broker_order_number = COALESCE(?, broker_order_number),
-                    submitted_at = CASE WHEN ? = 'SUBMITTED' THEN ? ELSE submitted_at END
+                    submitted_at = CASE WHEN ? = 'SUBMITTED' THEN ? ELSE submitted_at END,
+                    submission_started_at = CASE
+                        WHEN ? = 'SUBMITTING' THEN ? ELSE submission_started_at END
                 WHERE id = ? AND state = ?
                 """,
                 (
                     new_state,
                     broker_order_number,
+                    new_state,
+                    timestamp.isoformat(),
                     new_state,
                     timestamp.isoformat(),
                     order_id,
@@ -1178,6 +1226,7 @@ class SnapshotStore:
             "filled_quantity": row["filled_quantity"],
             "average_fill_price": row["average_fill_price"],
             "reconciled_at": row["reconciled_at"],
+            "submission_started_at": row["submission_started_at"],
         }
 
     @staticmethod

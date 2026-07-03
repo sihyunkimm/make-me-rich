@@ -36,6 +36,23 @@ class CliTests(unittest.TestCase):
         self.assertEqual(1, exit_code)
         client.assert_not_called()
 
+    def test_paper_submit_is_blocked_by_unresolved_order(self):
+        store = Mock()
+        store.order_submission_control.return_value = {"orders_enabled": True}
+        store.unresolved_order_count.return_value = 1
+        with (
+            patch(
+                "make_me_rich.cli.KisSettings.from_env",
+                return_value=KisSettings("paper", "key", "secret", "12345678"),
+            ),
+            patch("make_me_rich.cli.SnapshotStore", return_value=store),
+            patch("make_me_rich.cli.KisClient") as client,
+        ):
+            exit_code = main(["paper-submit"])
+
+        self.assertEqual(1, exit_code)
+        client.assert_not_called()
+
     def test_execution_state_distinguishes_partial_and_terminal_results(self):
         self.assertEqual(
             "PARTIALLY_FILLED",

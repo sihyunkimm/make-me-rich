@@ -517,10 +517,16 @@ function renderOrderHistory(orders) {
 
 function renderOrderControl(control) {
   const enabled = Boolean(control?.orders_enabled);
+  const unresolved = Number(control?.unresolved_order_count || 0);
   elements.ordersEnabled.checked = enabled;
-  elements.orderControlLabel.textContent = enabled ? "신규 주문 허용" : "신규 주문 중지";
-  elements.ordersEnabled.closest("label").classList.toggle("paused", !enabled);
-  if (!enabled) elements.approveExecution.disabled = true;
+  elements.orderControlLabel.textContent = unresolved > 0
+    ? `확인 필요 ${unresolved}건`
+    : enabled ? "신규 주문 허용" : "신규 주문 중지";
+  elements.ordersEnabled.closest("label").classList.toggle(
+    "paused",
+    !enabled || unresolved > 0,
+  );
+  if (!enabled || unresolved > 0) elements.approveExecution.disabled = true;
 }
 
 function renderRiskEvaluation(evaluation) {
