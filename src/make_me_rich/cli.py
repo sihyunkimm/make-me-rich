@@ -159,6 +159,7 @@ def _save_analysis(
     snapshot: dict[str, Any],
     env_file: Path,
     max_context_age_minutes: int,
+    risk_policy_path: Path | None = None,
 ) -> tuple[int, dict[str, Any]]:
     ollama_settings = OllamaSettings.from_env(env_file)
     stored_context = store.latest_research_context()
@@ -166,7 +167,21 @@ def _save_analysis(
     if stored_context:
         research_context = stored_context["content"]
         ensure_research_context_fresh(research_context, max_context_age_minutes)
-    analysis = OllamaClient(ollama_settings).analyze_snapshot(snapshot, research_context)
+    risk_constraints = None
+    if risk_policy_path is not None:
+        policy = RiskPolicy.from_toml(risk_policy_path)
+        risk_constraints = {
+            "max_position_weight": policy.max_position_weight,
+            "max_country_weight": policy.max_country_weight,
+            "max_currency_weight": policy.max_currency_weight,
+            "min_cash_weight": policy.min_cash_weight,
+            "max_daily_turnover": policy.max_daily_turnover,
+            "max_orders_per_trading_day": policy.max_orders_per_trading_day,
+            "require_source_attribution": policy.require_source_attribution,
+        }
+    analysis = OllamaClient(ollama_settings).analyze_snapshot(
+        snapshot, research_context, risk_constraints
+    )
     analysis_id = store.save_analysis(
         snapshot["id"],
         analysis["model"],
@@ -174,6 +189,15 @@ def _save_analysis(
         analysis["result"],
     )
     return analysis_id, analysis
+
+
+def _needs_initial_portfolio_run(snapshot: dict[str, Any]) -> bool:
+    positions = snapshot.get("positions") or []
+    has_holdings = any(float(item.get("hldg_qty") or 0) != 0 for item in positions)
+    has_candidates = any(
+        item.get("eligible_for_proposal") is True for item in positions
+    )
+    return not has_holdings and not has_candidates
 
 
 def _ensure_snapshot_fresh(
@@ -231,7 +255,11 @@ def _run_shadow(args: argparse.Namespace) -> None:
         if not snapshot or snapshot["id"] != snapshot_id:
             raise OllamaApiError("방금 저장한 계좌 스냅샷을 읽을 수 없습니다.")
         analysis_id, analysis = _save_analysis(
-            store, snapshot, args.env_file, args.max_context_age_minutes
+            store,
+            snapshot,
+            args.env_file,
+            args.max_context_age_minutes,
+            args.risk_policy,
         )
         if analysis["result"].get("proposal", {}).get("status") == "proposed":
             store.update_operation(operation_id, "risk_checking")
@@ -586,9 +614,19 @@ def main(argv: list[str] | None = None) -> int:
             snapshot = store.latest()
             if not snapshot:
                 raise OllamaApiError("분석할 계좌 스냅샷이 없습니다.")
+            if (
+                _needs_initial_portfolio_run(snapshot)
+                and args.universe_config.exists()
+            ):
+                _run_shadow(args)
+                return 0
             _ensure_snapshot_fresh(snapshot, args.max_snapshot_age_minutes)
             analysis_id, analysis = _save_analysis(
-                store, snapshot, args.env_file, args.max_context_age_minutes
+                store,
+                snapshot,
+                args.env_file,
+                args.max_context_age_minutes,
+                args.risk_policy,
             )
             print(f"섀도 분석 저장 완료: #{analysis_id}")
             print(analysis["result"]["summary"])

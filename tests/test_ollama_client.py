@@ -47,9 +47,51 @@ class OllamaClientTests(unittest.TestCase):
         self.assertIn("hold도 유효한 최종 운용 결정", instructions)
         self.assertIn("현금 100% 배분", instructions)
         self.assertEqual(1, analysis_input["account_snapshot"]["id"])
+        self.assertEqual("rebalance", analysis_input["analysis_mode"])
         self.assertIsNotNone(analysis_input["research_context"])
         self.assertEqual("hold", analysis["result"]["decision"])
         self.assertEqual("2026-07-04T00:00:00Z", analysis["response_id"])
+
+    def test_empty_account_with_candidates_uses_initial_portfolio_mode(self):
+        result = {
+            "decision": "hold",
+            "summary": "초기 구성을 검토했습니다.",
+            "confidence": 0.5,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": self.empty_proposal(),
+        }
+        self.client._request_json = Mock(
+            return_value={
+                "model": "qwen3:8b",
+                "message": {"role": "assistant", "content": json.dumps(result)},
+            }
+        )
+        constraints = {
+            "max_position_weight": 0.1,
+            "max_daily_turnover": 0.2,
+        }
+
+        self.client.analyze_snapshot(
+            {
+                "positions": [
+                    {
+                        "pdno": "AAPL",
+                        "hldg_qty": "0",
+                        "eligible_for_proposal": True,
+                    }
+                ]
+            },
+            None,
+            constraints,
+        )
+
+        payload = self.client._request_json.call_args.args[0]
+        analysis_input = json.loads(payload["messages"][1]["content"])
+        self.assertEqual("initial_portfolio", analysis_input["analysis_mode"])
+        self.assertEqual(constraints, analysis_input["risk_constraints"])
+        self.assertIn("첫 목표 포트폴리오", payload["messages"][0]["content"])
 
     def test_missing_output_text_is_rejected(self):
         with self.assertRaisesRegex(OllamaApiError, "분석 텍스트"):

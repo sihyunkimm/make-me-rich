@@ -10,6 +10,7 @@ from make_me_rich.cli import (
     _collect_snapshot,
     _ensure_snapshot_fresh,
     _execution_state,
+    _needs_initial_portfolio_run,
     _save_proposal_risk_evaluation,
     _save_analysis,
     main,
@@ -259,9 +260,110 @@ poll_interval_seconds = 30
                 _save_analysis(store, store.latest(), Path(".env"), 120)
 
             ollama_client.return_value.analyze_snapshot.assert_called_once_with(
-                store.latest(), context
+                store.latest(), context, None
             )
             self.assertEqual(snapshot_id, store.latest_analysis()["snapshot_id"])
+
+    def test_analysis_receives_risk_constraints(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            store = SnapshotStore(root / "analysis.db")
+            store.save_balance({"positions": [], "summary": []}, "paper")
+            policy_path = root / "risk.toml"
+            policy_path.write_text(
+                """
+version = 1
+[portfolio]
+max_position_weight = 0.10
+max_country_weight = 0.70
+max_currency_weight = 0.80
+min_cash_weight = 0.05
+[trading]
+max_orders_per_trading_day = 10
+max_daily_turnover = 0.20
+allow_market_orders = false
+require_fresh_quote = true
+max_quote_age_seconds = 30
+[loss_limits]
+max_daily_loss = 0.02
+max_drawdown = 0.10
+[automation]
+require_source_attribution = true
+allow_ai_policy_changes = false
+""".strip(),
+                encoding="utf-8",
+            )
+            analysis = {
+                "response_id": "response",
+                "model": "qwen3:8b",
+                "result": {"decision": "hold"},
+            }
+
+            with (
+                patch(
+                    "make_me_rich.cli.OllamaSettings.from_env",
+                    return_value=OllamaSettings(),
+                ),
+                patch("make_me_rich.cli.OllamaClient") as ollama_client,
+            ):
+                ollama_client.return_value.analyze_snapshot.return_value = analysis
+                _save_analysis(
+                    store,
+                    store.latest(),
+                    Path(".env"),
+                    120,
+                    policy_path,
+                )
+
+            constraints = ollama_client.return_value.analyze_snapshot.call_args.args[2]
+            self.assertEqual(0.10, constraints["max_position_weight"])
+            self.assertEqual(0.20, constraints["max_daily_turnover"])
+            self.assertTrue(constraints["require_source_attribution"])
+
+    def test_empty_account_without_candidates_needs_initial_portfolio_run(self):
+        self.assertTrue(
+            _needs_initial_portfolio_run(
+                {"positions": [], "cash_weight": 1.0}
+            )
+        )
+        self.assertFalse(
+            _needs_initial_portfolio_run(
+                {
+                    "positions": [
+                        {
+                            "pdno": "AAPL",
+                            "hldg_qty": "0",
+                            "eligible_for_proposal": True,
+                        }
+                    ]
+                }
+            )
+        )
+
+    def test_analyze_bootstraps_shadow_run_for_empty_account(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            database = root / "analysis.db"
+            universe = root / "universe.toml"
+            universe.write_text("version = 1", encoding="utf-8")
+            SnapshotStore(database).save_balance(
+                {"positions": [], "summary": [{"tot_evlu_amt": "10000000"}]},
+                "paper",
+            )
+
+            with patch("make_me_rich.cli._run_shadow") as run_shadow:
+                exit_code = main(
+                    [
+                        "analyze",
+                        "--db",
+                        str(database),
+                        "--universe-config",
+                        str(universe),
+                    ]
+                )
+
+            self.assertEqual(0, exit_code)
+            run_shadow.assert_called_once()
 
     def test_market_context_is_added_to_held_positions(self):
         client = Mock()

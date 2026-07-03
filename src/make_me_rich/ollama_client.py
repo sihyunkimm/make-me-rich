@@ -93,17 +93,39 @@ class OllamaClient:
         self,
         snapshot: dict[str, Any],
         research_context: dict[str, Any] | None = None,
+        risk_constraints: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        held_positions = [
+            position
+            for position in snapshot.get("positions") or []
+            if float(position.get("hldg_qty") or 0) != 0
+        ]
+        eligible_candidates = [
+            position
+            for position in snapshot.get("positions") or []
+            if position.get("eligible_for_proposal") is True
+        ]
+        analysis_mode = (
+            "initial_portfolio"
+            if not held_positions and eligible_candidates
+            else "rebalance"
+        )
         analysis_input = {
+            "analysis_mode": analysis_mode,
             "account_snapshot": snapshot,
             "research_context": research_context,
+            "risk_constraints": risk_constraints,
         }
         instructions = (
                     "당신은 읽기 전용 포트폴리오 리스크 분석가다. 제공된 계좌 스냅샷만 사용한다. "
                     "자료에 없는 시장 상황, 뉴스, 가격 전망을 만들지 않는다. 주문이나 매수·매도 지시를 "
                     "생성하지 않는다. hold도 유효한 최종 운용 결정이며 항상 hold 또는 review 중 하나를 "
                     "결정한다. 보유 주식이 없으면 이를 포지션 부재가 아니라 현금 100% 배분으로 해석한다. "
-                    "데이터가 부족하면 현금 배분 유지 여부를 판단해 decision을 hold로 하고 data_gaps에 명시한다. "
+                    "analysis_mode가 initial_portfolio이면 보유 종목이 없다는 이유만으로 hold하지 않는다. "
+                    "후보 종목별 시세와 출처가 있으면 risk_constraints를 지키는 첫 목표 포트폴리오를 구성하고 "
+                    "decision을 review, proposal.status를 proposed로 작성한다. 현금 계좌의 신규 목표 비중 합계는 "
+                    "max_daily_turnover를 넘지 않는다. 근거가 실제로 부족할 때만 현금 배분 유지 여부를 판단해 "
+                    "decision을 hold로 하고 data_gaps에 명시한다. "
                     "연구 항목은 source가 명시된 내용만 근거로 사용하고 사실과 요약을 구분한다. "
                     "충분한 근거가 있을 때만 현재 보유 종목 또는 eligible_for_proposal이 true인 "
                     "후보 종목에 한정한 목표 비중을 proposal로 제안한다. 입력에 없는 종목을 추가하지 "
