@@ -12,6 +12,7 @@ const elements = {
   history: document.querySelector("#history"),
   historyCount: document.querySelector("#history-count"),
   refresh: document.querySelector("#refresh"),
+  syncAccount: document.querySelector("#sync-account"),
   analysisMeta: document.querySelector("#analysis-meta"),
   analysisDecision: document.querySelector("#analysis-decision"),
   analysisSummary: document.querySelector("#analysis-summary"),
@@ -745,6 +746,28 @@ async function loadDashboard() {
 }
 
 elements.refresh.addEventListener("click", loadDashboard);
+elements.syncAccount.addEventListener("click", async () => {
+  elements.syncAccount.disabled = true;
+  elements.statusDot.className = "status-dot warning";
+  elements.statusLabel.textContent = "KIS 계좌 동기화 중";
+  elements.capturedAt.textContent = "국내·해외 잔고를 읽고 있습니다.";
+  try {
+    const response = await fetch("/api/account/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "계좌 동기화에 실패했습니다.");
+    await loadDashboard();
+  } catch (error) {
+    elements.statusDot.className = "status-dot error";
+    elements.statusLabel.textContent = "계좌 동기화 실패";
+    elements.capturedAt.textContent = error.message;
+  } finally {
+    elements.syncAccount.disabled = false;
+  }
+});
 elements.reconcileOrders.addEventListener("click", async () => {
   elements.reconcileOrders.disabled = true;
   elements.orderSyncStatus.textContent = "KIS 확인 중";

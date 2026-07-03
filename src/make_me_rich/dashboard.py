@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from make_me_rich.account_sync import collect_account_snapshot
 from make_me_rich.config import ConfigError, KisSettings
 from make_me_rich.execution import build_order_draft, build_order_risk_plan
 from make_me_rich.kis import KisApiError, KisClient
@@ -134,6 +135,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "/api/execution-approvals",
             "/api/order-control",
             "/api/orders/reconcile",
+            "/api/account/sync",
         }:
             self.send_error(404)
             return
@@ -150,7 +152,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if length < 1 or length > 1024:
                 raise ValueError("요청 본문 크기가 올바르지 않습니다.")
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
-            if parsed.path == "/api/orders/reconcile":
+            if parsed.path == "/api/account/sync":
+                result = self._sync_account()
+            elif parsed.path == "/api/orders/reconcile":
                 result = self._reconcile_orders()
             elif parsed.path == "/api/order-control":
                 enabled = payload.get("orders_enabled")
@@ -183,6 +187,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if settings.environment != "paper":
             raise KisApiError("paper 환경에서만 체결 동기화를 실행할 수 있습니다.")
         return reconcile_paper_orders(self.server.store, KisClient(settings))
+
+    def _sync_account(self) -> dict[str, object]:
+        settings = KisSettings.from_env(self.server.env_file)
+        balance = collect_account_snapshot(KisClient(settings), settings.environment)
+        snapshot_id = self.server.store.save_balance(balance, settings.environment)
+        snapshot = self.server.store.latest()
+        if not snapshot or snapshot["id"] != snapshot_id:
+            raise KisApiError("저장한 계좌 스냅샷을 읽을 수 없습니다.")
+        return snapshot
 
     def _approve_latest_proposal(self, analysis_id: int) -> dict[str, object]:
         analysis = self.server.store.latest_analysis()

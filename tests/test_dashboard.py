@@ -131,6 +131,30 @@ class DashboardHandlerTests(unittest.TestCase):
         self.assertEqual(expected, result)
         reconcile.assert_called_once_with(handler.server.store, client.return_value)
 
+    def test_sync_account_saves_kis_snapshot(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.env_file = Path(".env")
+        handler.server.store.save_balance.return_value = 8
+        handler.server.store.latest.return_value = {"id": 8, "environment": "paper"}
+        balance = {"positions": [], "summary": [], "overseas_summary": []}
+        with (
+            patch(
+                "make_me_rich.dashboard.KisSettings.from_env",
+                return_value=KisSettings("paper", "key", "secret", "12345678"),
+            ),
+            patch("make_me_rich.dashboard.KisClient") as client,
+            patch(
+                "make_me_rich.dashboard.collect_account_snapshot",
+                return_value=balance,
+            ) as collect,
+        ):
+            result = handler._sync_account()
+
+        self.assertEqual(8, result["id"])
+        collect.assert_called_once_with(client.return_value, "paper")
+        handler.server.store.save_balance.assert_called_once_with(balance, "paper")
+
     def test_approval_requires_matching_latest_analysis_and_risk_check(self):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.server = Mock()
