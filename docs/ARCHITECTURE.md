@@ -87,6 +87,8 @@ SUBMITTED -> PARTIALLY_FILLED -> FILLED
 
 `paper-reconcile`은 `SUBMITTED`와 `PARTIALLY_FILLED` 주문만 KIS 모의계좌의 주문체결내역과 대조합니다. 국내는 주문번호·종목, 해외는 모의 API 제약에 따라 전체 조회 후 주문번호·종목을 함께 비교합니다. 체결 수량과 평균 체결가를 저장하고 `SUBMITTED`, `PARTIALLY_FILLED`, `FILLED`, `CANCELED`, `REJECTED` 중 확인된 상태로만 전이합니다. 조회 결과가 일치하지 않으면 기존 상태를 유지합니다.
 
+CLI와 관리 페이지의 `체결 동기화`는 동일한 대조 서비스를 호출합니다. 대조할 활성 주문이 없으면 외부 주문내역 API를 호출하지 않습니다.
+
 ## 초기 운용 정책
 
 기본 정책은 장기적으로 고정할 최종값이 아니라 모의투자에서 검증할 보수적인 출발점입니다.

@@ -1,0 +1,70 @@
+import unittest
+from datetime import datetime, timezone
+from unittest.mock import Mock
+
+from make_me_rich.reconciliation import reconcile_paper_orders
+
+
+class ReconciliationTests(unittest.TestCase):
+    def test_matching_execution_updates_internal_order(self):
+        store = Mock()
+        store.quarantine_stale_submitting_orders.return_value = []
+        store.orders_in_states.return_value = [
+            {
+                "id": 3,
+                "state": "SUBMITTED",
+                "submitted_at": "2026-07-03T01:00:00+00:00",
+                "broker_order_number": "0009",
+                "symbol": "005930",
+                "market": "KRX",
+                "quantity": 2,
+            }
+        ]
+        store.reconcile_order.return_value = {
+            "id": 3,
+            "state": "PARTIALLY_FILLED",
+            "filled_quantity": 1,
+            "quantity": 2,
+        }
+        client = Mock()
+        client.get_paper_order_history.return_value = [
+            {
+                "broker_order_number": "9",
+                "symbol": "005930",
+                "filled_quantity": 1,
+                "average_fill_price": "70100",
+                "canceled": False,
+                "rejected": False,
+            }
+        ]
+
+        result = reconcile_paper_orders(
+            store,
+            client,
+            now=datetime(2026, 7, 3, 3, 0, tzinfo=timezone.utc),
+        )
+
+        self.assertEqual(1, result["matched_order_count"])
+        store.reconcile_order.assert_called_once_with(
+            3,
+            "SUBMITTED",
+            "PARTIALLY_FILLED",
+            filled_quantity=1,
+            average_fill_price="70100",
+        )
+        self.assertEqual("KRX", client.get_paper_order_history.call_args.args[0])
+
+    def test_no_active_orders_does_not_call_kis(self):
+        store = Mock()
+        store.quarantine_stale_submitting_orders.return_value = []
+        store.orders_in_states.return_value = []
+        client = Mock()
+
+        result = reconcile_paper_orders(store, client)
+
+        self.assertEqual(0, result["active_order_count"])
+        client.get_paper_order_history.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

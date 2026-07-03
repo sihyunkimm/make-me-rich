@@ -97,6 +97,8 @@ python scripts/kis_check.py paper-submit
 python scripts/kis_check.py paper-reconcile
 ```
 
+같은 읽기 전용 체결 대조는 관리 페이지의 `체결 동기화` 버튼으로도 실행할 수 있습니다. 대조할 제출 주문이 없으면 KIS 주문내역 API를 호출하지 않습니다.
+
 계좌 스냅샷 수집과 섀도 분석을 한 번에 실행하려면 다음 명령을 사용합니다. 이때 보유 종목의 KIS 현재가, 전일 대비, 거래량과 수집 시각을 분석 입력에 추가합니다.
 
 ```powershell

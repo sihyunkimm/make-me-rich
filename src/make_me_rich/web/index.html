@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Make Me Rich</title>
-  <link rel="stylesheet" href="/styles.css?v=9">
+  <link rel="stylesheet" href="/styles.css?v=10">
 </head>
 <body>
   <header class="topbar">
@@ -161,7 +161,11 @@
           <p class="eyebrow">ORDER TIMELINE</p>
           <h2>주문 상태</h2>
         </div>
-        <span id="order-count" class="muted"></span>
+        <div class="section-actions">
+          <span id="order-sync-status" class="muted"></span>
+          <span id="order-count" class="muted"></span>
+          <button id="reconcile-orders" type="button">체결 동기화</button>
+        </div>
       </div>
       <ol id="order-history" class="order-history"></ol>
     </section>
@@ -230,6 +234,6 @@
     </section>
   </main>
 
-  <script src="/app.js?v=12"></script>
+  <script src="/app.js?v=13"></script>
 </body>
 </html>

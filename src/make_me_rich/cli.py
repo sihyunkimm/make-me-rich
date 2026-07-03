@@ -26,6 +26,10 @@ from make_me_rich.research import (
     ensure_research_context_fresh,
     validate_research_context,
 )
+from make_me_rich.reconciliation import (
+    execution_state as _execution_state,
+    reconcile_paper_orders,
+)
 from make_me_rich.scheduler import ScheduleError, ScheduleSettings, ShadowScheduler
 from make_me_rich.storage import SnapshotStore
 from make_me_rich.universe import (
@@ -421,81 +425,26 @@ def _run_paper_submit(args: argparse.Namespace) -> None:
         print(f"모의주문 제출 완료: 내부 #{order['id']} / KIS #{result['broker_order_number']}")
 
 
-def _normalized_order_number(value: object) -> str:
-    normalized = str(value or "").strip().lstrip("0")
-    return normalized or "0"
-
-
-def _execution_state(execution: dict[str, Any], ordered_quantity: int) -> str:
-    filled_quantity = int(execution.get("filled_quantity") or 0)
-    if execution.get("rejected") and filled_quantity == 0:
-        return "REJECTED"
-    if execution.get("canceled") and filled_quantity < ordered_quantity:
-        return "CANCELED"
-    if filled_quantity >= ordered_quantity:
-        return "FILLED"
-    if filled_quantity > 0:
-        return "PARTIALLY_FILLED"
-    return "SUBMITTED"
-
-
 def _run_paper_reconcile(args: argparse.Namespace) -> None:
     settings = KisSettings.from_env(args.env_file)
     if settings.environment != "paper":
         raise KisApiError("paper 환경에서만 paper-reconcile을 실행할 수 있습니다.")
     store = SnapshotStore(args.db)
-    quarantined = store.quarantine_stale_submitting_orders()
-    for order in quarantined:
+    result = reconcile_paper_orders(store, KisClient(settings))
+    for order in result["quarantined_orders"]:
         print(f"중단된 제출 주문 격리: 내부 #{order['id']} / UNKNOWN")
-    orders = store.orders_in_states(("SUBMITTED", "PARTIALLY_FILLED"))
-    if not orders:
+    if result["active_order_count"] == 0:
         print("대조할 제출 주문이 없습니다.")
         return
-
-    now = datetime.now(timezone.utc)
-    submitted_times = [
-        datetime.fromisoformat(order["submitted_at"]).astimezone(timezone.utc)
-        for order in orders
-        if order.get("submitted_at")
-    ]
-    earliest = min(submitted_times, default=now) - timedelta(days=1)
-    earliest = max(earliest, now - timedelta(days=89))
-    kst = timezone(timedelta(hours=9))
-    start_date = earliest.astimezone(kst).date()
-    end_date = now.astimezone(kst).date()
-    client = KisClient(settings)
-    executions: list[dict[str, Any]] = []
-    if any(order["market"] == "KRX" for order in orders):
-        executions.extend(client.get_paper_order_history("KRX", start_date, end_date))
-    if any(order["market"] != "KRX" for order in orders):
-        executions.extend(client.get_paper_order_history("OVERSEAS", start_date, end_date))
-
-    matched = 0
-    for order in orders:
-        candidates = [
-            execution
-            for execution in executions
-            if _normalized_order_number(execution.get("broker_order_number"))
-            == _normalized_order_number(order.get("broker_order_number"))
-            and str(execution.get("symbol") or "").upper() == order["symbol"].upper()
-        ]
-        if not candidates:
-            continue
-        execution = max(candidates, key=lambda item: int(item.get("filled_quantity") or 0))
-        new_state = _execution_state(execution, order["quantity"])
-        updated = store.reconcile_order(
-            order["id"],
-            order["state"],
-            new_state,
-            filled_quantity=int(execution.get("filled_quantity") or 0),
-            average_fill_price=str(execution.get("average_fill_price") or "0"),
-        )
-        matched += 1
+    for updated in result["updates"]:
         print(
-            f"체결 대조 완료: 내부 #{order['id']} / {updated['state']} / "
+            f"체결 대조 완료: 내부 #{updated['id']} / {updated['state']} / "
             f"{updated['filled_quantity']}/{updated['quantity']}주"
         )
-    print(f"체결 대조 결과: {matched}/{len(orders)}건 일치")
+    print(
+        f"체결 대조 결과: {result['matched_order_count']}/"
+        f"{result['active_order_count']}건 일치"
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -579,6 +528,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.port,
                 args.schedule_config,
                 args.risk_policy,
+                args.env_file,
             )
             return 0
 

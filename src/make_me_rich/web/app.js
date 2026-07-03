@@ -30,6 +30,8 @@ const elements = {
   approveExecution: document.querySelector("#approve-execution"),
   orderHistory: document.querySelector("#order-history"),
   orderCount: document.querySelector("#order-count"),
+  reconcileOrders: document.querySelector("#reconcile-orders"),
+  orderSyncStatus: document.querySelector("#order-sync-status"),
   analysisHistory: document.querySelector("#analysis-history"),
   analysisHistoryCount: document.querySelector("#analysis-history-count"),
   auditHistory: document.querySelector("#audit-history"),
@@ -743,6 +745,27 @@ async function loadDashboard() {
 }
 
 elements.refresh.addEventListener("click", loadDashboard);
+elements.reconcileOrders.addEventListener("click", async () => {
+  elements.reconcileOrders.disabled = true;
+  elements.orderSyncStatus.textContent = "KIS 확인 중";
+  try {
+    const response = await fetch("/api/orders/reconcile", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "체결 동기화에 실패했습니다.");
+    await loadDashboard();
+    elements.orderSyncStatus.textContent = result.active_order_count > 0
+      ? `${result.matched_order_count}/${result.active_order_count}건 대조`
+      : "대조할 주문 없음";
+  } catch (error) {
+    elements.orderSyncStatus.textContent = error.message;
+  } finally {
+    elements.reconcileOrders.disabled = false;
+  }
+});
 elements.ordersEnabled.addEventListener("change", async () => {
   elements.ordersEnabled.disabled = true;
   try {

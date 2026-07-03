@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from make_me_rich.dashboard import DashboardHandler
+from make_me_rich.config import KisSettings
 
 
 class DashboardHandlerTests(unittest.TestCase):
@@ -103,6 +104,32 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.do_GET()
 
         handler._send_json.assert_called_once_with({"orders_enabled": False})
+
+    def test_reconcile_orders_uses_paper_kis_client(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.env_file = Path(".env")
+        expected = {
+            "quarantined_orders": [],
+            "active_order_count": 0,
+            "matched_order_count": 0,
+            "updates": [],
+        }
+        with (
+            patch(
+                "make_me_rich.dashboard.KisSettings.from_env",
+                return_value=KisSettings("paper", "key", "secret", "12345678"),
+            ),
+            patch("make_me_rich.dashboard.KisClient") as client,
+            patch(
+                "make_me_rich.dashboard.reconcile_paper_orders",
+                return_value=expected,
+            ) as reconcile,
+        ):
+            result = handler._reconcile_orders()
+
+        self.assertEqual(expected, result)
+        reconcile.assert_called_once_with(handler.server.store, client.return_value)
 
     def test_approval_requires_matching_latest_analysis_and_risk_check(self):
         handler = DashboardHandler.__new__(DashboardHandler)

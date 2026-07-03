@@ -7,7 +7,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from make_me_rich.config import ConfigError, KisSettings
 from make_me_rich.execution import build_order_draft, build_order_risk_plan
+from make_me_rich.kis import KisApiError, KisClient
+from make_me_rich.reconciliation import reconcile_paper_orders
 from make_me_rich.risk import RiskEngine, RiskPolicy
 from make_me_rich.storage import SnapshotStore
 from make_me_rich.scheduler import schedule_status
@@ -23,11 +26,13 @@ class DashboardServer(ThreadingHTTPServer):
         store: SnapshotStore,
         schedule_config: Path,
         risk_policy: Path,
+        env_file: Path,
     ) -> None:
         super().__init__(address, DashboardHandler)
         self.store = store
         self.schedule_config = schedule_config
         self.risk_policy = risk_policy
+        self.env_file = env_file
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -128,6 +133,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "/api/approvals",
             "/api/execution-approvals",
             "/api/order-control",
+            "/api/orders/reconcile",
         }:
             self.send_error(404)
             return
@@ -144,7 +150,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if length < 1 or length > 1024:
                 raise ValueError("요청 본문 크기가 올바르지 않습니다.")
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
-            if parsed.path == "/api/order-control":
+            if parsed.path == "/api/orders/reconcile":
+                result = self._reconcile_orders()
+            elif parsed.path == "/api/order-control":
                 enabled = payload.get("orders_enabled")
                 if not isinstance(enabled, bool):
                     raise ValueError("orders_enabled 불리언 값이 필요합니다.")
@@ -159,10 +167,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if isinstance(order_plan_id, bool) or not isinstance(order_plan_id, int):
                     raise ValueError("order_plan_id가 필요합니다.")
                 result = self._approve_order_execution(order_plan_id)
-        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+        except (
+            UnicodeDecodeError,
+            json.JSONDecodeError,
+            ValueError,
+            ConfigError,
+            KisApiError,
+        ) as exc:
             self._send_json({"error": str(exc)}, status=400)
             return
         self._send_json(result, status=201)
+
+    def _reconcile_orders(self) -> dict[str, object]:
+        settings = KisSettings.from_env(self.server.env_file)
+        if settings.environment != "paper":
+            raise KisApiError("paper 환경에서만 체결 동기화를 실행할 수 있습니다.")
+        return reconcile_paper_orders(self.server.store, KisClient(settings))
 
     def _approve_latest_proposal(self, analysis_id: int) -> dict[str, object]:
         analysis = self.server.store.latest_analysis()
@@ -294,10 +314,13 @@ def serve_dashboard(
     port: int = 8000,
     schedule_config: Path = Path("config/schedule.toml"),
     risk_policy: Path = Path("config/risk-policy.example.toml"),
+    env_file: Path = Path(".env"),
 ) -> None:
     store = SnapshotStore(database)
     store.initialize()
-    server = DashboardServer((host, port), store, schedule_config, risk_policy)
+    server = DashboardServer(
+        (host, port), store, schedule_config, risk_policy, env_file
+    )
     print(f"관리 페이지: http://{host}:{port}")
     try:
         server.serve_forever()
