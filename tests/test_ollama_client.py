@@ -39,10 +39,13 @@ class OllamaClientTests(unittest.TestCase):
 
         payload = self.client._request_json.call_args.args[0]
         analysis_input = json.loads(payload["messages"][1]["content"])
+        instructions = payload["messages"][0]["content"]
         self.assertFalse(payload["stream"])
         self.assertFalse(payload["think"])
         self.assertEqual("object", payload["format"]["type"])
         self.assertEqual(8192, payload["options"]["num_ctx"])
+        self.assertIn("hold도 유효한 최종 운용 결정", instructions)
+        self.assertIn("현금 100% 배분", instructions)
         self.assertEqual(1, analysis_input["account_snapshot"]["id"])
         self.assertIsNotNone(analysis_input["research_context"])
         self.assertEqual("hold", analysis["result"]["decision"])

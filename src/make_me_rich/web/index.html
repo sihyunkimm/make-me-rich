@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Make Me Rich</title>
-  <link rel="stylesheet" href="/styles.css?v=11">
+  <link rel="stylesheet" href="/styles.css?v=13">
 </head>
 <body>
   <header class="topbar">
@@ -32,16 +32,25 @@
 
     <section class="metrics" aria-label="계좌 요약">
       <div class="metric">
-        <span>국내 평가금액</span>
+        <span>총 자산</span>
         <strong id="total-value">-</strong>
+      </div>
+      <div class="metric">
+        <span>현금 비중</span>
+        <strong id="cash-weight">-</strong>
+      </div>
+      <div class="metric">
+        <span>국내 자산</span>
+        <strong id="domestic-value">-</strong>
+      </div>
+      <div class="metric">
+        <span>해외 자산 · KIS 원화 요약</span>
+        <strong id="overseas-value">-</strong>
+        <small id="overseas-value-note"></small>
       </div>
       <div class="metric">
         <span>국내 평가손익</span>
         <strong id="profit-loss">-</strong>
-      </div>
-      <div class="metric">
-        <span>보유 종목</span>
-        <strong id="position-count">-</strong>
       </div>
       <div class="metric">
         <span>해외 평가손익</span>
@@ -186,7 +195,7 @@
       <div class="section-heading">
         <div>
           <p class="eyebrow">POSITIONS</p>
-          <h2>보유 종목</h2>
+          <h2>보유 자산</h2>
         </div>
       </div>
       <div class="table-wrap">
@@ -235,6 +244,6 @@
     </section>
   </main>
 
-  <script src="/app.js?v=14"></script>
+  <script src="/app.js?v=17"></script>
 </body>
 </html>

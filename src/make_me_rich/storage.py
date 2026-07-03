@@ -1296,6 +1296,12 @@ class SnapshotStore:
         snapshot["position_count"] = sum(
             1 for item in positions if float(item.get("hldg_qty") or 0) != 0
         )
+        if snapshot["position_count"] == 0:
+            snapshot["cash_evaluation_amount"] = snapshot["total_evaluation_amount"]
+            snapshot["cash_weight"] = 1.0
+        else:
+            snapshot["cash_evaluation_amount"] = None
+            snapshot["cash_weight"] = None
         if include_positions:
             snapshot["positions"] = positions
         return snapshot

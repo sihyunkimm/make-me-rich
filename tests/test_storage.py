@@ -55,7 +55,24 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertIsNotNone(snapshot)
         self.assertEqual("150000", snapshot["total_evaluation_amount"])
         self.assertEqual(1, snapshot["position_count"])
+        self.assertIsNone(snapshot["cash_weight"])
         self.assertEqual("005930", snapshot["positions"][0]["pdno"])
+
+    def test_empty_positions_are_reported_as_full_cash_allocation(self):
+        self.store.save_balance(
+            {
+                "positions": [],
+                "summary": [{"tot_evlu_amt": "10000000"}],
+                "overseas_summary": [{"tot_asst_amt": "390764500"}],
+            },
+            "paper",
+        )
+
+        snapshot = self.store.latest()
+
+        self.assertEqual(0, snapshot["position_count"])
+        self.assertEqual("400764500", snapshot["cash_evaluation_amount"])
+        self.assertEqual(1.0, snapshot["cash_weight"])
 
     def test_snapshot_combines_domestic_and_overseas_krw_totals(self):
         self.store.save_balance(

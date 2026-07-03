@@ -4,8 +4,11 @@ const elements = {
   statusLabel: document.querySelector("#status-label"),
   capturedAt: document.querySelector("#captured-at"),
   totalValue: document.querySelector("#total-value"),
+  cashWeight: document.querySelector("#cash-weight"),
+  domesticValue: document.querySelector("#domestic-value"),
+  overseasValue: document.querySelector("#overseas-value"),
+  overseasValueNote: document.querySelector("#overseas-value-note"),
   profitLoss: document.querySelector("#profit-loss"),
-  positionCount: document.querySelector("#position-count"),
   overseasProfitLoss: document.querySelector("#overseas-profit-loss"),
   positions: document.querySelector("#positions"),
   emptyState: document.querySelector("#empty-state"),
@@ -103,9 +106,14 @@ function renderPositions(snapshot) {
 
   if (snapshot && positions.length === 0) {
     const row = document.createElement("tr");
-    const cell = createCell(row, "현재 보유 종목이 없습니다.");
-    cell.colSpan = 8;
-    cell.className = "muted";
+    createCell(row, "현금 및 예수금");
+    createCell(row, "원화 환산");
+    createCell(row, "-");
+    createCell(row, "-");
+    createCell(row, "-");
+    createCell(row, money(snapshot.cash_evaluation_amount));
+    createCell(row, "-");
+    createCell(row, `${number.format(Number(snapshot.cash_weight) * 100)}% 비중`);
     elements.positions.append(row);
   }
 }
@@ -137,8 +145,11 @@ function renderSnapshot(snapshot) {
     elements.statusLabel.textContent = "스냅샷 없음";
     elements.capturedAt.textContent = "KIS 잔고를 한 번 저장하면 여기에 표시됩니다.";
     elements.totalValue.textContent = "-";
+    elements.cashWeight.textContent = "-";
+    elements.domesticValue.textContent = "-";
+    elements.overseasValue.textContent = "-";
+    elements.overseasValueNote.textContent = "";
     elements.profitLoss.textContent = "-";
-    elements.positionCount.textContent = "-";
     elements.overseasProfitLoss.textContent = "-";
     renderPositions(null);
     return;
@@ -149,9 +160,20 @@ function renderSnapshot(snapshot) {
   elements.statusLabel.textContent = "정상";
   elements.capturedAt.textContent = `최근 수집 ${new Date(snapshot.captured_at).toLocaleString("ko-KR")}`;
   elements.totalValue.textContent = money(snapshot.total_evaluation_amount);
-  elements.profitLoss.textContent = money(snapshot.evaluation_profit_loss);
-  setProfitStyle(elements.profitLoss, snapshot.evaluation_profit_loss);
-  elements.positionCount.textContent = `${snapshot.position_count}개`;
+  elements.cashWeight.textContent = snapshot.cash_weight === null
+    ? "산출 대기"
+    : `${number.format(Number(snapshot.cash_weight) * 100)}%`;
+  elements.domesticValue.textContent = money(snapshot.domestic_evaluation_amount);
+  elements.overseasValue.textContent = money(snapshot.overseas_evaluation_amount);
+  const overseasPositionCount = snapshot.positions.filter((item) => (
+    item.scope === "overseas" && Number(item.hldg_qty || 0) !== 0
+  )).length;
+  elements.overseasValueNote.textContent = overseasPositionCount === 0
+    && Number(snapshot.overseas_evaluation_amount || 0) !== 0
+    ? "보유종목 0 · KIS 모의계좌 원화 요약값"
+    : "";
+  elements.profitLoss.textContent = money(snapshot.domestic_profit_loss);
+  setProfitStyle(elements.profitLoss, snapshot.domestic_profit_loss);
   const overseasProfit = new Map();
   for (const position of snapshot.positions.filter((item) => item.scope === "overseas")) {
     const currency = position.currency || "USD";
@@ -300,22 +322,27 @@ function renderAnalysis(analysis) {
   if (!analysis) return;
   const result = analysis.result;
   elements.analysisMeta.textContent = `${analysis.model} · ${new Date(analysis.created_at).toLocaleString("ko-KR")}`;
-  elements.analysisDecision.textContent = result.decision === "hold" ? "HOLD" : "REVIEW";
+  elements.analysisDecision.textContent = result.decision === "hold" ? "HOLD · 유지 결정" : "REVIEW · 변경 검토";
   elements.analysisDecision.className = `decision ${result.decision}`;
   elements.analysisSummary.textContent = result.summary;
   renderList(elements.analysisObservations, result.observations, (item) => `${item.title}: ${item.detail}`);
   renderList(elements.analysisRisks, result.risks);
   renderList(elements.analysisGaps, result.data_gaps);
-  renderProposal(result.proposal);
+  renderProposal(result.proposal, result.decision);
 }
 
-function renderProposal(proposal) {
+function renderProposal(proposal, decision) {
   elements.proposalAllocations.replaceChildren();
   if (!proposal || proposal.status !== "proposed") {
-    elements.proposalCash.textContent = "제안 없음";
+    const cashWeight = proposal?.cash_weight;
+    elements.proposalCash.textContent = typeof cashWeight === "number"
+      ? `현금 목표 ${number.format(cashWeight * 100)}%`
+      : "현재 배분 유지";
     const empty = document.createElement("li");
     empty.className = "proposal-empty";
-    empty.textContent = "충분한 근거가 없어 목표 비중을 제안하지 않았습니다.";
+    empty.textContent = decision === "hold"
+      ? "HOLD 결정이 완료되었습니다. 현재 배분을 유지하며 실행할 주문은 없습니다."
+      : "변경 검토 결정이 기록됐지만 실행할 목표 비중 제안은 없습니다.";
     elements.proposalAllocations.append(empty);
     return;
   }
@@ -350,7 +377,11 @@ function renderApproval(analysis, risk, approval) {
   elements.approveProposal.dataset.analysisId = "";
   const proposal = analysis?.result?.proposal;
   if (!analysis || proposal?.status !== "proposed") {
-    elements.approvalStatus.textContent = "승인할 목표 포트폴리오 제안이 없습니다.";
+    elements.approvalStatus.textContent = !analysis
+      ? "승인할 목표 포트폴리오 제안이 없습니다."
+      : analysis.result.decision === "hold"
+        ? "HOLD 결정 완료 · 실행할 주문 없음"
+        : "변경 검토 완료 · 실행할 목표 비중 제안 없음";
     return;
   }
   if (approval?.analysis_id === analysis.id) {

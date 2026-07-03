@@ -125,7 +125,7 @@ main { padding-bottom: 48px; }
 
 .metrics {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   padding: 0 clamp(20px, 4vw, 64px);
@@ -140,10 +140,13 @@ main { padding-bottom: 48px; }
   border-right: 1px solid var(--border);
 }
 
-.metric + .metric { padding-left: clamp(20px, 3vw, 44px); }
-.metric:last-child { border-right: 0; }
+.metric { padding-left: clamp(20px, 3vw, 44px); }
+.metric:nth-child(3n + 1) { padding-left: 0; }
+.metric:nth-child(3n) { border-right: 0; }
+.metric:nth-child(n + 4) { border-top: 1px solid var(--border); }
 .metric span { color: var(--muted); font-size: 0.78rem; }
 .metric strong { margin-top: 7px; font-size: clamp(1.3rem, 2vw, 1.8rem); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.metric small { min-height: 1.1em; margin-top: 5px; color: var(--muted); font-size: 0.68rem; }
 .positive { color: var(--green); }
 .negative { color: var(--red); }
 
@@ -404,11 +407,10 @@ th:first-child, td:first-child { text-align: left; }
   .status-line span:last-child { width: 100%; padding-left: 17px; }
   .metrics { padding: 0 18px; grid-template-columns: 1fr 1fr; }
   .metric { min-height: 92px; padding: 17px 0; }
-  .metric + .metric { padding-left: 16px; }
-  .metric:nth-child(2) { border-right: 0; }
+  .metric:nth-child(n) { border-right: 1px solid var(--border); }
   .metric:nth-child(n + 3) { border-top: 1px solid var(--border); }
-  .metric:nth-child(3) { border-right: 1px solid var(--border); padding-left: 0; }
-  .metric:last-child { padding-left: 16px; }
+  .metric:nth-child(2n + 1) { padding-left: 0; }
+  .metric:nth-child(2n) { padding-left: 16px; border-right: 0; }
   .workspace { width: calc(100% - 36px); margin-top: 26px; }
   .analysis > div:first-child { flex-direction: column; gap: 8px; }
   .operation-current { flex-direction: column; gap: 8px; }
