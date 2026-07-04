@@ -57,6 +57,7 @@ const elements = {
   operationSummary: document.querySelector("#operation-summary"),
   operationHistory: document.querySelector("#operation-history"),
   scheduleSummary: document.querySelector("#schedule-summary"),
+  runAnalysis: document.querySelector("#run-analysis"),
   ordersEnabled: document.querySelector("#orders-enabled"),
   orderControlLabel: document.querySelector("#order-control-label"),
 };
@@ -73,6 +74,7 @@ const money = (value, currency = "KRW") => {
 const quantity = (value) => `${number.format(Number(value || 0))}주`;
 let chartSnapshot = null;
 let chartHistory = [];
+let operationPollTimer = null;
 
 function prepareCanvas(canvas) {
   const bounds = canvas.getBoundingClientRect();
@@ -406,7 +408,22 @@ function renderOperations(latest, history) {
     elements.operationStatus.textContent = "실행 없음";
     elements.operationStatus.className = "decision";
     elements.operationSummary.textContent = "저장된 자동 운용 실행이 없습니다.";
+    elements.runAnalysis.disabled = false;
+    elements.runAnalysis.textContent = "AI 분석 실행";
     return;
+  }
+
+  const running = latest.status === "running";
+  elements.runAnalysis.disabled = running;
+  elements.runAnalysis.textContent = running ? "AI 분석 실행 중" : "AI 분석 실행";
+  if (running && !operationPollTimer) {
+    operationPollTimer = window.setTimeout(() => {
+      operationPollTimer = null;
+      loadDashboard();
+    }, 2000);
+  } else if (!running && operationPollTimer) {
+    window.clearTimeout(operationPollTimer);
+    operationPollTimer = null;
   }
 
   elements.operationMeta.textContent = `#${latest.id} · ${new Date(latest.started_at).toLocaleString("ko-KR")}`;
@@ -946,6 +963,25 @@ async function loadDashboard() {
 }
 
 elements.refresh.addEventListener("click", loadDashboard);
+elements.runAnalysis.addEventListener("click", async () => {
+  elements.runAnalysis.disabled = true;
+  elements.runAnalysis.textContent = "AI 분석 시작 중";
+  elements.operationSummary.textContent = "KIS 조회와 AI 분석을 시작하고 있습니다.";
+  try {
+    const response = await fetch("/api/operations/shadow-run", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "AI 분석을 시작하지 못했습니다.");
+    window.setTimeout(loadDashboard, 300);
+  } catch (error) {
+    elements.operationSummary.textContent = error.message;
+    elements.runAnalysis.disabled = false;
+    elements.runAnalysis.textContent = "AI 분석 실행";
+  }
+});
 let resizeFrame = null;
 window.addEventListener("resize", () => {
   if (resizeFrame) window.cancelAnimationFrame(resizeFrame);

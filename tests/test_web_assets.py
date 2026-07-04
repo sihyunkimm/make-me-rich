@@ -20,6 +20,7 @@ class WebAssetTests(unittest.TestCase):
         for element_id in (
             "allocation-chart",
             "asset-trend-chart",
+            "run-analysis",
             "approve-proposal",
             "approve-execution",
         ):
@@ -35,8 +36,18 @@ class WebAssetTests(unittest.TestCase):
             "trend-summary",
             "total-profit-loss",
             "profit-rate",
+            "run-analysis",
         ):
             self.assertIn(f'querySelector("#{element_id}")', self.script)
+
+    def test_analysis_button_uses_read_only_shadow_run_endpoint(self):
+        self.assertIn('fetch("/api/operations/shadow-run"', self.script)
+        handler = self.script[
+            self.script.index('elements.runAnalysis.addEventListener("click"'):
+            self.script.index("let resizeFrame")
+        ]
+        self.assertNotIn("/api/approvals", handler)
+        self.assertNotIn("/api/execution-approvals", handler)
 
 
 if __name__ == "__main__":

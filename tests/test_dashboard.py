@@ -1,13 +1,47 @@
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Event, Lock
 from unittest.mock import Mock, patch
 
-from make_me_rich.dashboard import DashboardHandler
+from make_me_rich.dashboard import DashboardHandler, DashboardServer
 from make_me_rich.config import KisSettings
 
 
 class DashboardHandlerTests(unittest.TestCase):
+    def test_shadow_run_route_starts_background_analysis(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.path = "/api/operations/shadow-run"
+        handler.headers = {"Content-Type": "application/json", "Content-Length": "2"}
+        handler.rfile = Mock()
+        handler.rfile.read.return_value = b"{}"
+        handler.server = Mock()
+        handler.server.start_shadow_run.return_value = True
+        handler._send_json = Mock()
+
+        handler.do_POST()
+
+        handler.server.start_shadow_run.assert_called_once_with()
+        handler._send_json.assert_called_once_with(
+            {"status": "accepted", "command": "shadow-run"}, status=202
+        )
+
+    def test_shadow_run_route_rejects_duplicate_execution(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.path = "/api/operations/shadow-run"
+        handler.headers = {"Content-Type": "application/json", "Content-Length": "2"}
+        handler.rfile = Mock()
+        handler.rfile.read.return_value = b"{}"
+        handler.server = Mock()
+        handler.server.start_shadow_run.return_value = False
+        handler._send_json = Mock()
+
+        handler.do_POST()
+
+        handler._send_json.assert_called_once_with(
+            {"error": "이미 자동 운용 작업이 실행 중입니다."}, status=409
+        )
+
     def test_audit_route_uses_requested_limit(self):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.path = "/api/audit?limit=7"
@@ -481,6 +515,45 @@ class DashboardHandlerTests(unittest.TestCase):
         handler._send_json.assert_called_once_with(
             {"configured": True, "runtime": {"status": "running"}}
         )
+
+
+class DashboardServerTests(unittest.TestCase):
+    def test_start_shadow_run_prevents_overlapping_threads(self):
+        started = Event()
+        release = Event()
+        runner = Mock(side_effect=lambda: (started.set(), release.wait(1)))
+        server = DashboardServer.__new__(DashboardServer)
+        server.store = Mock()
+        server.store.latest_operation.return_value = None
+        server.shadow_runner = runner
+        server._shadow_lock = Lock()
+        server._shadow_active = False
+
+        self.assertTrue(server.start_shadow_run())
+        self.assertTrue(started.wait(1))
+        self.assertFalse(server.start_shadow_run())
+        release.set()
+
+    def test_start_shadow_run_rejects_recorded_running_operation(self):
+        server = DashboardServer.__new__(DashboardServer)
+        server.store = Mock()
+        server.store.latest_operation.return_value = {"status": "running"}
+        server.shadow_runner = Mock()
+        server._shadow_lock = Lock()
+        server._shadow_active = False
+
+        self.assertFalse(server.start_shadow_run())
+        server.shadow_runner.assert_not_called()
+
+    def test_shadow_runner_failure_releases_server_lock(self):
+        server = DashboardServer.__new__(DashboardServer)
+        server.shadow_runner = Mock(side_effect=RuntimeError("실패"))
+        server._shadow_lock = Lock()
+        server._shadow_active = True
+
+        server._run_shadow()
+
+        self.assertFalse(server._shadow_active)
 
 
 if __name__ == "__main__":

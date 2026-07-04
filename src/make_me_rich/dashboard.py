@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-import json
 import hashlib
+import json
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Lock, Thread
 from urllib.parse import parse_qs, urlparse
 
 from make_me_rich.account_sync import collect_account_snapshot
@@ -29,12 +31,34 @@ class DashboardServer(ThreadingHTTPServer):
         schedule_config: Path,
         risk_policy: Path,
         env_file: Path,
+        shadow_runner: Callable[[], None],
     ) -> None:
         super().__init__(address, DashboardHandler)
         self.store = store
         self.schedule_config = schedule_config
         self.risk_policy = risk_policy
         self.env_file = env_file
+        self.shadow_runner = shadow_runner
+        self._shadow_lock = Lock()
+        self._shadow_active = False
+
+    def start_shadow_run(self) -> bool:
+        with self._shadow_lock:
+            latest = self.store.latest_operation()
+            if self._shadow_active or (latest and latest["status"] == "running"):
+                return False
+            self._shadow_active = True
+            Thread(target=self._run_shadow, daemon=True).start()
+            return True
+
+    def _run_shadow(self) -> None:
+        try:
+            self.shadow_runner()
+        except Exception:
+            pass
+        finally:
+            with self._shadow_lock:
+                self._shadow_active = False
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -137,6 +161,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "/api/order-control",
             "/api/orders/reconcile",
             "/api/account/sync",
+            "/api/operations/shadow-run",
         }:
             self.send_error(404)
             return
@@ -153,6 +178,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if length < 1 or length > 1024:
                 raise ValueError("요청 본문 크기가 올바르지 않습니다.")
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            if parsed.path == "/api/operations/shadow-run":
+                if not self.server.start_shadow_run():
+                    self._send_json(
+                        {"error": "이미 자동 운용 작업이 실행 중입니다."},
+                        status=409,
+                    )
+                    return
+                self._send_json(
+                    {"status": "accepted", "command": "shadow-run"}, status=202
+                )
+                return
             if parsed.path == "/api/account/sync":
                 result = self._sync_account()
             elif parsed.path == "/api/orders/reconcile":
@@ -376,11 +412,13 @@ def serve_dashboard(
     schedule_config: Path = Path("config/schedule.toml"),
     risk_policy: Path = Path("config/risk-policy.example.toml"),
     env_file: Path = Path(".env"),
+    *,
+    shadow_runner: Callable[[], None],
 ) -> None:
     store = SnapshotStore(database)
     store.initialize()
     server = DashboardServer(
-        (host, port), store, schedule_config, risk_policy, env_file
+        (host, port), store, schedule_config, risk_policy, env_file, shadow_runner
     )
     print(f"관리 페이지: http://{host}:{port}")
     try:

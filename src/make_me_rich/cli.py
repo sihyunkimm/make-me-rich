@@ -538,6 +538,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.schedule_config,
                 args.risk_policy,
                 args.env_file,
+                shadow_runner=lambda: _run_shadow(args),
             )
             return 0
 
