@@ -57,6 +57,8 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual(1, snapshot["position_count"])
         self.assertIsNone(snapshot["cash_weight"])
         self.assertEqual("005930", snapshot["positions"][0]["pdno"])
+        self.assertEqual(snapshot, self.store.get_snapshot(snapshot_id))
+        self.assertIsNone(self.store.get_snapshot(snapshot_id + 1))
 
     def test_empty_positions_are_reported_as_full_cash_allocation(self):
         self.store.save_balance(

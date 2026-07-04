@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import hashlib
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -205,12 +206,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not isinstance(proposal, dict) or proposal.get("status") != "proposed":
             raise ValueError("승인할 목표 포트폴리오 제안이 없습니다.")
 
-        snapshot = self.server.store.latest()
-        if not snapshot or snapshot["id"] != analysis["snapshot_id"]:
-            raise ValueError("최신 계좌 스냅샷에 대한 제안만 승인할 수 있습니다.")
-        captured_at = datetime.fromisoformat(snapshot["captured_at"]).astimezone(timezone.utc)
-        if datetime.now(timezone.utc) - captured_at > timedelta(minutes=30):
-            raise ValueError("계좌 스냅샷이 30분보다 오래되어 승인할 수 없습니다.")
+        snapshot = self.server.store.get_snapshot(analysis["snapshot_id"])
+        latest_snapshot = self.server.store.latest()
+        self._ensure_account_state_current(snapshot, latest_snapshot, "제안")
 
         risk = self.server.store.latest_risk_evaluation()
         plan = risk.get("plan", {}) if risk else {}
@@ -219,7 +217,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             or not risk["passed"]
             or plan.get("evaluation_scope") != "proposal"
             or plan.get("analysis_id") != analysis_id
-            or plan.get("snapshot_id") != snapshot["id"]
+            or plan.get("snapshot_id") != analysis["snapshot_id"]
         ):
             raise ValueError("이 제안과 일치하는 통과된 리스크 검사가 필요합니다.")
         draft = build_order_draft(
@@ -284,12 +282,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if order_plan["status"] != "DRAFT":
             raise ValueError("차단된 주문 계획은 실행 승인할 수 없습니다.")
 
-        snapshot = self.server.store.latest()
-        if not snapshot or snapshot["id"] != order_plan["snapshot_id"]:
-            raise ValueError("최신 계좌 스냅샷에 대한 주문 계획만 승인할 수 있습니다.")
-        captured_at = datetime.fromisoformat(snapshot["captured_at"]).astimezone(timezone.utc)
-        if datetime.now(timezone.utc) - captured_at > timedelta(minutes=30):
-            raise ValueError("계좌 스냅샷이 30분보다 오래되어 실행 승인할 수 없습니다.")
+        snapshot = self.server.store.get_snapshot(order_plan["snapshot_id"])
+        latest_snapshot = self.server.store.latest()
+        self._ensure_account_state_current(snapshot, latest_snapshot, "주문 계획")
 
         risk = self.server.store.latest_risk_evaluation()
         risk_plan = risk.get("plan", {}) if risk else {}
@@ -302,6 +297,59 @@ class DashboardHandler(BaseHTTPRequestHandler):
             raise ValueError("이 주문 계획과 일치하는 통과된 전체 리스크 검사가 필요합니다.")
         orders = order_plan.get("plan", {}).get("orders") or []
         return self.server.store.approve_execution(order_plan_id, risk["id"], orders)
+
+    @staticmethod
+    def _ensure_account_state_current(
+        reference: dict[str, object] | None,
+        latest: dict[str, object] | None,
+        subject: str,
+    ) -> None:
+        if not reference or not latest:
+            raise ValueError("계좌 스냅샷을 확인할 수 없습니다.")
+        now = datetime.now(timezone.utc)
+        for snapshot in (reference, latest):
+            captured_at = datetime.fromisoformat(str(snapshot["captured_at"])).astimezone(
+                timezone.utc
+            )
+            if now - captured_at > timedelta(minutes=30):
+                raise ValueError(f"{subject} 계좌 스냅샷이 30분보다 오래되었습니다.")
+        if DashboardHandler._account_state_signature(
+            reference
+        ) != DashboardHandler._account_state_signature(latest):
+            raise ValueError(
+                f"{subject} 생성 이후 계좌 구성이 변경되었습니다. 새 분석이 필요합니다."
+            )
+
+    @staticmethod
+    def _account_state_signature(snapshot: dict[str, object]) -> tuple[object, ...]:
+        def amount(key: str) -> Decimal:
+            try:
+                return Decimal(str(snapshot.get(key) or "0"))
+            except (InvalidOperation, ValueError):
+                return Decimal("0")
+
+        holdings = []
+        for position in snapshot.get("positions") or []:
+            try:
+                quantity = Decimal(str(position.get("hldg_qty") or "0"))
+            except (InvalidOperation, ValueError):
+                quantity = Decimal("0")
+            if quantity == 0:
+                continue
+            holdings.append(
+                (
+                    str(position.get("pdno") or ""),
+                    str(position.get("market") or ""),
+                    str(position.get("currency") or ""),
+                    quantity,
+                )
+            )
+        return (
+            snapshot.get("environment"),
+            amount("domestic_evaluation_amount"),
+            amount("overseas_evaluation_amount"),
+            tuple(sorted(holdings)),
+        )
 
     def _send_json(self, payload: object, *, status: int = 200) -> None:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")

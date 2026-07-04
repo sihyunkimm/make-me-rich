@@ -289,6 +289,14 @@ class SnapshotStore:
             ).fetchone()
         return self._row_to_snapshot(row) if row else None
 
+    def get_snapshot(self, snapshot_id: int) -> dict[str, Any] | None:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM account_snapshots WHERE id = ?", (snapshot_id,)
+            ).fetchone()
+        return self._row_to_snapshot(row) if row else None
+
     def history(self, limit: int = 20) -> list[dict[str, Any]]:
         self.initialize()
         safe_limit = max(1, min(limit, 100))

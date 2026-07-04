@@ -165,9 +165,28 @@ class DashboardHandlerTests(unittest.TestCase):
             "snapshot_id": 4,
             "result": {"proposal": proposal},
         }
-        handler.server.store.latest.return_value = {
+        reference_snapshot = {
             "id": 4,
             "captured_at": captured_at,
+            "environment": "paper",
+            "domestic_evaluation_amount": "10000000",
+            "overseas_evaluation_amount": "390764500",
+            "positions": [
+                {
+                    "pdno": "005930",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                }
+            ],
+        }
+        handler.server.store.get_snapshot.return_value = reference_snapshot
+        handler.server.store.latest.return_value = {
+            **reference_snapshot,
+            "id": 5,
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+            "positions": [],
         }
         handler.server.store.latest_risk_evaluation.return_value = {
             "id": 9,
@@ -200,7 +219,7 @@ class DashboardHandlerTests(unittest.TestCase):
             7, 9, 4, proposal
         )
         build_draft.assert_called_once_with(
-            handler.server.store.latest.return_value,
+            reference_snapshot,
             {"analysis_id": 7, "proposal": proposal},
         )
         handler.server.store.save_order_plan.assert_called_once_with(
@@ -216,7 +235,7 @@ class DashboardHandlerTests(unittest.TestCase):
         save_risk.assert_called_once_with(
             handler.server.store.save_order_plan.return_value,
             handler.server.store.latest_risk_evaluation.return_value["plan"],
-            handler.server.store.latest.return_value,
+            reference_snapshot,
         )
 
     def test_execution_approval_requires_matching_order_plan_risk(self):
@@ -228,9 +247,28 @@ class DashboardHandlerTests(unittest.TestCase):
             "status": "DRAFT",
             "plan": {"orders": [{"symbol": "005930"}]},
         }
-        handler.server.store.latest.return_value = {
+        reference_snapshot = {
             "id": 4,
             "captured_at": datetime.now(timezone.utc).isoformat(),
+            "environment": "paper",
+            "domestic_evaluation_amount": "10000000",
+            "overseas_evaluation_amount": "390764500",
+            "positions": [
+                {
+                    "pdno": "005930",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                }
+            ],
+        }
+        handler.server.store.get_snapshot.return_value = reference_snapshot
+        handler.server.store.latest.return_value = {
+            **reference_snapshot,
+            "id": 5,
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+            "positions": [],
         }
         handler.server.store.latest_risk_evaluation.return_value = {
             "id": 9,
@@ -248,6 +286,41 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server.store.approve_execution.assert_called_once_with(
             5, 9, [{"symbol": "005930"}]
         )
+
+    def test_execution_approval_rejects_changed_account_state(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        captured_at = datetime.now(timezone.utc).isoformat()
+        handler.server.store.latest_order_plan.return_value = {
+            "id": 5,
+            "snapshot_id": 4,
+            "status": "DRAFT",
+            "plan": {"orders": [{"symbol": "005930"}]},
+        }
+        handler.server.store.get_snapshot.return_value = {
+            "id": 4,
+            "captured_at": captured_at,
+            "environment": "paper",
+            "domestic_evaluation_amount": "10000000",
+            "overseas_evaluation_amount": "390764500",
+            "positions": [],
+        }
+        handler.server.store.latest.return_value = {
+            "id": 5,
+            "captured_at": captured_at,
+            "environment": "paper",
+            "domestic_evaluation_amount": "9000000",
+            "overseas_evaluation_amount": "390764500",
+            "positions": [],
+        }
+        handler.server.store.order_submission_control.return_value = {
+            "orders_enabled": True
+        }
+
+        with self.assertRaisesRegex(ValueError, "계좌 구성이 변경"):
+            handler._approve_order_execution(5)
+
+        handler.server.store.approve_execution.assert_not_called()
 
     def test_execution_approval_is_blocked_when_order_submission_is_paused(self):
         handler = DashboardHandler.__new__(DashboardHandler)
@@ -332,10 +405,16 @@ class DashboardHandlerTests(unittest.TestCase):
             "snapshot_id": 4,
             "result": {"proposal": {"status": "proposed"}},
         }
-        handler.server.store.latest.return_value = {
+        matching_snapshot = {
             "id": 4,
             "captured_at": datetime.now(timezone.utc).isoformat(),
+            "environment": "paper",
+            "domestic_evaluation_amount": "10000000",
+            "overseas_evaluation_amount": "390764500",
+            "positions": [],
         }
+        handler.server.store.get_snapshot.return_value = matching_snapshot
+        handler.server.store.latest.return_value = matching_snapshot
         handler.server.store.latest_risk_evaluation.return_value = {
             "id": 9,
             "passed": True,

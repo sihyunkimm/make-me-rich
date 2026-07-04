@@ -125,7 +125,7 @@ main { padding-bottom: 48px; }
 
 .metrics {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   background: var(--surface);
   border-bottom: 1px solid var(--border);
   padding: 0 clamp(20px, 4vw, 64px);
@@ -141,14 +141,75 @@ main { padding-bottom: 48px; }
 }
 
 .metric { padding-left: clamp(20px, 3vw, 44px); }
-.metric:nth-child(3n + 1) { padding-left: 0; }
-.metric:nth-child(3n) { border-right: 0; }
-.metric:nth-child(n + 4) { border-top: 1px solid var(--border); }
+.metric:first-child { padding-left: 0; }
+.metric:last-child { border-right: 0; }
 .metric span { color: var(--muted); font-size: 0.78rem; }
 .metric strong { margin-top: 7px; font-size: clamp(1.3rem, 2vw, 1.8rem); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.metric small { min-height: 1.1em; margin-top: 5px; color: var(--muted); font-size: 0.68rem; }
+.metric small { min-height: 1.1em; margin-top: 5px; display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); font-size: 0.68rem; }
+.metric small b { color: #334139; font-weight: 600; }
 .positive { color: var(--green); }
 .negative { color: var(--red); }
+
+.home-grid {
+  width: min(1440px, calc(100% - 40px));
+  margin: 24px auto 0;
+  display: grid;
+  grid-template-columns: minmax(250px, 0.8fr) minmax(320px, 1.1fr) minmax(390px, 1.35fr);
+  align-items: start;
+  gap: 16px;
+}
+
+.dashboard-panel {
+  min-width: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.panel-heading {
+  min-height: 58px;
+  padding: 12px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.panel-heading .eyebrow { margin-bottom: 3px; }
+.dashboard-panel canvas { width: 100%; height: 220px; display: block; }
+.chart-legend { margin: 0; padding: 0 14px 14px; list-style: none; }
+.chart-legend li {
+  min-height: 32px;
+  display: grid;
+  grid-template-columns: 10px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 0.74rem;
+}
+.chart-legend li:first-child { border-top: 0; }
+.chart-legend strong { font-variant-numeric: tabular-nums; }
+.chart-swatch { width: 9px; height: 9px; border-radius: 2px; }
+.trend-panel canvas { height: 286px; padding: 8px 8px 0; }
+
+.action-panel { overflow: hidden; }
+.action-decision { padding: 14px; display: flex; align-items: flex-start; gap: 12px; }
+.action-decision p { margin: 1px 0 0; color: #334139; font-size: 0.8rem; line-height: 1.55; }
+.action-panel .proposal-block { margin: 0; padding: 14px; border-top: 1px solid var(--border); }
+.action-panel .proposal-allocations li {
+  grid-template-columns: 1fr auto auto;
+  gap: 5px 10px;
+}
+.action-panel .proposal-allocations li > span:nth-child(4),
+.action-panel .proposal-sources { grid-column: 1 / -1; }
+.action-panel .proposal-sources { justify-content: flex-start; }
+.action-risk { padding: 12px 14px; display: flex; align-items: flex-start; gap: 10px; border-top: 1px solid var(--border); }
+.action-risk ul { margin: 4px 0 0; padding-left: 17px; color: #334139; font-size: 0.72rem; line-height: 1.5; }
+.action-panel .order-plan-result { padding: 14px; border-top: 1px solid var(--border); border-bottom: 0; }
+.action-panel .order-plan-orders li { grid-template-columns: auto 1fr auto; gap: 5px 9px; }
+.action-panel .order-plan-orders li span:nth-child(4),
+.action-panel .order-plan-orders li span:nth-child(5) { grid-column: 2 / -1; text-align: right; }
 
 .workspace {
   width: min(1180px, calc(100% - 40px));
@@ -188,7 +249,6 @@ main { padding-bottom: 48px; }
 .operation-history li span:last-child { text-align: right; color: #334139; }
 .analysis-section { margin-top: 38px; }
 .analysis { padding: 20px 14px; background: var(--surface); border-bottom: 1px solid var(--border); }
-.analysis > div:first-child { display: flex; align-items: flex-start; gap: 14px; }
 .analysis p { margin: 1px 0 0; color: #334139; font-size: 0.88rem; line-height: 1.65; }
 .decision {
   flex: 0 0 auto;
@@ -394,6 +454,18 @@ th:first-child, td:first-child { text-align: left; }
 
 .history li span:not(:first-child) { text-align: right; }
 
+@media (max-width: 1180px) {
+  .home-grid { grid-template-columns: minmax(250px, 0.8fr) minmax(360px, 1.2fr); }
+  .action-panel { grid-column: 1 / -1; }
+  .action-panel .proposal-allocations li { grid-template-columns: 0.7fr 0.8fr 0.55fr 2.4fr 0.7fr; }
+  .action-panel .proposal-allocations li > span:nth-child(4),
+  .action-panel .proposal-sources { grid-column: auto; }
+  .action-panel .proposal-sources { justify-content: flex-end; }
+  .action-panel .order-plan-orders li { grid-template-columns: 0.55fr 1.1fr 0.7fr 0.8fr 1.25fr; }
+  .action-panel .order-plan-orders li span:nth-child(4),
+  .action-panel .order-plan-orders li span:nth-child(5) { grid-column: auto; text-align: right; }
+}
+
 @media (max-width: 680px) {
   .topbar { align-items: flex-start; }
   .header-actions { flex-wrap: wrap; justify-content: flex-end; }
@@ -411,6 +483,19 @@ th:first-child, td:first-child { text-align: left; }
   .metric:nth-child(n + 3) { border-top: 1px solid var(--border); }
   .metric:nth-child(2n + 1) { padding-left: 0; }
   .metric:nth-child(2n) { padding-left: 16px; border-right: 0; }
+  .home-grid { width: calc(100% - 36px); grid-template-columns: 1fr; }
+  .action-panel { grid-column: auto; }
+  .dashboard-panel canvas { height: 210px; }
+  .trend-panel canvas { height: 230px; }
+  .panel-heading { align-items: flex-start; }
+  .action-decision { flex-direction: column; gap: 8px; }
+  .action-panel .proposal-allocations li { grid-template-columns: 1fr auto; gap: 5px 12px; }
+  .action-panel .proposal-allocations li > span:nth-child(4),
+  .action-panel .proposal-sources { grid-column: 1 / -1; }
+  .action-panel .proposal-sources { justify-content: flex-start; }
+  .action-panel .order-plan-orders li { grid-template-columns: auto 1fr auto; gap: 5px 10px; }
+  .action-panel .order-plan-orders li span:nth-child(4),
+  .action-panel .order-plan-orders li span:nth-child(5) { grid-column: 2 / -1; text-align: right; }
   .workspace { width: calc(100% - 36px); margin-top: 26px; }
   .analysis > div:first-child { flex-direction: column; gap: 8px; }
   .operation-current { flex-direction: column; gap: 8px; }

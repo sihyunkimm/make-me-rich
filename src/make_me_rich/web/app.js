@@ -4,10 +4,17 @@ const elements = {
   statusLabel: document.querySelector("#status-label"),
   capturedAt: document.querySelector("#captured-at"),
   totalValue: document.querySelector("#total-value"),
+  totalProfitLoss: document.querySelector("#total-profit-loss"),
+  profitRate: document.querySelector("#profit-rate"),
   cashWeight: document.querySelector("#cash-weight"),
   domesticValue: document.querySelector("#domestic-value"),
   overseasValue: document.querySelector("#overseas-value"),
   overseasValueNote: document.querySelector("#overseas-value-note"),
+  cashPositionNote: document.querySelector("#cash-position-note"),
+  allocationChart: document.querySelector("#allocation-chart"),
+  allocationLegend: document.querySelector("#allocation-legend"),
+  assetTrendChart: document.querySelector("#asset-trend-chart"),
+  trendSummary: document.querySelector("#trend-summary"),
   profitLoss: document.querySelector("#profit-loss"),
   overseasProfitLoss: document.querySelector("#overseas-profit-loss"),
   positions: document.querySelector("#positions"),
@@ -55,11 +62,156 @@ const elements = {
 };
 
 const number = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
+const compactNumber = new Intl.NumberFormat("ko-KR", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
 const money = (value, currency = "KRW") => {
   const amount = number.format(Number(value || 0));
   return currency === "KRW" ? `${amount}원` : `${currency} ${amount}`;
 };
 const quantity = (value) => `${number.format(Number(value || 0))}주`;
+let chartSnapshot = null;
+let chartHistory = [];
+
+function prepareCanvas(canvas) {
+  const bounds = canvas.getBoundingClientRect();
+  if (!bounds.width || !bounds.height) return null;
+  const ratio = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.round(bounds.width * ratio);
+  canvas.height = Math.round(bounds.height * ratio);
+  const context = canvas.getContext("2d");
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  context.clearRect(0, 0, bounds.width, bounds.height);
+  return { context, width: bounds.width, height: bounds.height };
+}
+
+function renderAllocationChart(snapshot) {
+  const prepared = prepareCanvas(elements.allocationChart);
+  elements.allocationLegend.replaceChildren();
+  if (!prepared || !snapshot) return;
+  const { context, width, height } = prepared;
+  const values = [
+    { label: "국내", value: Number(snapshot.domestic_evaluation_amount || 0), color: "#176b45" },
+    { label: "해외", value: Number(snapshot.overseas_evaluation_amount || 0), color: "#d4a63d" },
+  ];
+  const total = values.reduce((sum, item) => sum + item.value, 0);
+  const centerX = width / 2;
+  const centerY = height / 2;
+  const radius = Math.min(width, height) * 0.34;
+  const lineWidth = Math.max(22, radius * 0.36);
+  let angle = -Math.PI / 2;
+  for (const item of values) {
+    const share = total > 0 ? item.value / total : 0;
+    if (share > 0) {
+      context.beginPath();
+      context.arc(centerX, centerY, radius, angle, angle + Math.PI * 2 * share);
+      context.strokeStyle = item.color;
+      context.lineWidth = lineWidth;
+      context.stroke();
+      angle += Math.PI * 2 * share;
+    }
+    const legend = document.createElement("li");
+    const swatch = document.createElement("span");
+    swatch.className = "chart-swatch";
+    swatch.style.backgroundColor = item.color;
+    const label = document.createElement("span");
+    label.textContent = `${item.label} ${total > 0 ? number.format(share * 100) : 0}%`;
+    const value = document.createElement("strong");
+    value.textContent = money(item.value);
+    legend.append(swatch, label, value);
+    elements.allocationLegend.append(legend);
+  }
+  if (total <= 0) {
+    context.beginPath();
+    context.arc(centerX, centerY, radius, 0, Math.PI * 2);
+    context.strokeStyle = "#d9dfda";
+    context.lineWidth = lineWidth;
+    context.stroke();
+  }
+  context.textAlign = "center";
+  context.fillStyle = "#66726a";
+  context.font = '12px Inter, "Segoe UI", sans-serif';
+  context.fillText("총 자산", centerX, centerY - 5);
+  context.fillStyle = "#17211b";
+  context.font = '700 17px Inter, "Segoe UI", sans-serif';
+  context.fillText(`${compactNumber.format(total)}원`, centerX, centerY + 18);
+  elements.allocationChart.setAttribute(
+    "aria-label",
+    `국내 ${money(values[0].value)}, 해외 ${money(values[1].value)}`,
+  );
+}
+
+function renderTrendChart(history) {
+  const prepared = prepareCanvas(elements.assetTrendChart);
+  if (!prepared) return;
+  const { context, width, height } = prepared;
+  const points = [...history].reverse().map((item) => ({
+    time: new Date(item.captured_at),
+    value: Number(item.total_evaluation_amount || 0),
+  }));
+  if (points.length === 0) {
+    elements.trendSummary.textContent = "수집 이력 없음";
+    return;
+  }
+  const values = points.map((item) => item.value);
+  const minimum = Math.min(...values);
+  const maximum = Math.max(...values);
+  const isFlat = maximum === minimum;
+  const range = maximum - minimum || Math.max(maximum * 0.01, 1);
+  const padding = { top: 20, right: 12, bottom: 28, left: 12 };
+  const plotWidth = width - padding.left - padding.right;
+  const plotHeight = height - padding.top - padding.bottom;
+  const x = (index) => padding.left + (points.length === 1 ? plotWidth / 2 : plotWidth * index / (points.length - 1));
+  const y = (value) => isFlat
+    ? padding.top + plotHeight / 2
+    : padding.top + plotHeight - ((value - minimum) / range) * plotHeight;
+  context.strokeStyle = "#e4e9e5";
+  context.lineWidth = 1;
+  for (let index = 0; index < 3; index += 1) {
+    const gridY = padding.top + plotHeight * index / 2;
+    context.beginPath();
+    context.moveTo(padding.left, gridY);
+    context.lineTo(width - padding.right, gridY);
+    context.stroke();
+  }
+  context.beginPath();
+  points.forEach((point, index) => {
+    if (index === 0) context.moveTo(x(index), y(point.value));
+    else context.lineTo(x(index), y(point.value));
+  });
+  context.strokeStyle = "#176b45";
+  context.lineWidth = 2.5;
+  context.stroke();
+  for (const [index, point] of points.entries()) {
+    context.beginPath();
+    context.arc(x(index), y(point.value), 3, 0, Math.PI * 2);
+    context.fillStyle = "#ffffff";
+    context.fill();
+    context.strokeStyle = "#176b45";
+    context.lineWidth = 2;
+    context.stroke();
+  }
+  context.fillStyle = "#66726a";
+  context.font = '11px Inter, "Segoe UI", sans-serif';
+  context.textAlign = "left";
+  context.fillText(points[0].time.toLocaleDateString("ko-KR"), padding.left, height - 7);
+  context.textAlign = "right";
+  context.fillText(points.at(-1).time.toLocaleDateString("ko-KR"), width - padding.right, height - 7);
+  const change = points.at(-1).value - points[0].value;
+  elements.trendSummary.textContent = `${points.length}회 · ${change >= 0 ? "+" : ""}${money(change)}`;
+  elements.assetTrendChart.setAttribute(
+    "aria-label",
+    `${points[0].time.toLocaleDateString("ko-KR")}부터 ${points.at(-1).time.toLocaleDateString("ko-KR")}까지 총자산 변화 ${money(change)}`,
+  );
+}
+
+function renderCharts(snapshot, history) {
+  chartSnapshot = snapshot;
+  chartHistory = history;
+  renderAllocationChart(snapshot);
+  renderTrendChart(history);
+}
 
 function setProfitStyle(element, value) {
   const amount = Number(value || 0);
@@ -145,10 +297,13 @@ function renderSnapshot(snapshot) {
     elements.statusLabel.textContent = "스냅샷 없음";
     elements.capturedAt.textContent = "KIS 잔고를 한 번 저장하면 여기에 표시됩니다.";
     elements.totalValue.textContent = "-";
+    elements.totalProfitLoss.textContent = "-";
+    elements.profitRate.textContent = "-";
     elements.cashWeight.textContent = "-";
     elements.domesticValue.textContent = "-";
     elements.overseasValue.textContent = "-";
     elements.overseasValueNote.textContent = "";
+    elements.cashPositionNote.textContent = "";
     elements.profitLoss.textContent = "-";
     elements.overseasProfitLoss.textContent = "-";
     renderPositions(null);
@@ -160,9 +315,20 @@ function renderSnapshot(snapshot) {
   elements.statusLabel.textContent = "정상";
   elements.capturedAt.textContent = `최근 수집 ${new Date(snapshot.captured_at).toLocaleString("ko-KR")}`;
   elements.totalValue.textContent = money(snapshot.total_evaluation_amount);
+  const totalValue = Number(snapshot.total_evaluation_amount || 0);
+  const totalProfit = Number(snapshot.evaluation_profit_loss || 0);
+  const estimatedPrincipal = totalValue - totalProfit;
+  const profitRate = estimatedPrincipal > 0 ? totalProfit / estimatedPrincipal * 100 : 0;
+  elements.totalProfitLoss.textContent = money(totalProfit);
+  elements.profitRate.textContent = `${number.format(profitRate)}%`;
+  setProfitStyle(elements.totalProfitLoss, totalProfit);
+  setProfitStyle(elements.profitRate, profitRate);
   elements.cashWeight.textContent = snapshot.cash_weight === null
     ? "산출 대기"
     : `${number.format(Number(snapshot.cash_weight) * 100)}%`;
+  elements.cashPositionNote.textContent = snapshot.position_count === 0
+    ? "보유주식 0 · 현금성 배분"
+    : `${snapshot.position_count}종목 보유`;
   elements.domesticValue.textContent = money(snapshot.domestic_evaluation_amount);
   elements.overseasValue.textContent = money(snapshot.overseas_evaluation_amount);
   const overseasPositionCount = snapshot.positions.filter((item) => (
@@ -744,6 +910,7 @@ async function loadDashboard() {
       throw new Error("API request failed");
     }
     const latest = await latestResponse.json();
+    const history = await historyResponse.json();
     const analysis = await analysisResponse.json();
     const risk = await riskResponse.json();
     const approval = await approvalResponse.json();
@@ -752,7 +919,8 @@ async function loadDashboard() {
     const orders = await ordersResponse.json();
     const orderControl = await orderControlResponse.json();
     renderSnapshot(latest);
-    renderHistory(await historyResponse.json());
+    renderHistory(history);
+    renderCharts(latest, history);
     renderAnalysis(analysis);
     renderAnalysisHistory(await analysisHistoryResponse.json());
     renderAuditHistory(await auditResponse.json());
@@ -778,6 +946,11 @@ async function loadDashboard() {
 }
 
 elements.refresh.addEventListener("click", loadDashboard);
+let resizeFrame = null;
+window.addEventListener("resize", () => {
+  if (resizeFrame) window.cancelAnimationFrame(resizeFrame);
+  resizeFrame = window.requestAnimationFrame(() => renderCharts(chartSnapshot, chartHistory));
+});
 elements.syncAccount.addEventListener("click", async () => {
   elements.syncAccount.disabled = true;
   elements.statusDot.className = "status-dot warning";
