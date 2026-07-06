@@ -5,6 +5,7 @@ import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -15,6 +16,10 @@ from make_me_rich.config import KisSettings
 
 class KisApiError(RuntimeError):
     pass
+
+
+_SHARED_RATE_LOCK = Lock()
+_SHARED_NEXT_REQUEST_AT = {"paper": 0.0, "live": 0.0}
 
 
 @dataclass(frozen=True)
@@ -36,8 +41,9 @@ class KisClient:
         self.cache_dir = cache_dir
         self._monotonic = monotonic
         self._sleep = sleep
-        self._minimum_request_interval = 1.05 if settings.environment == "paper" else 0.12
+        self._minimum_request_interval = 1.25 if settings.environment == "paper" else 0.12
         self._next_request_at = 0.0
+        self._use_shared_rate_limit = monotonic is time.monotonic and sleep is time.sleep
 
     @property
     def token_cache_path(self) -> Path:
@@ -515,7 +521,6 @@ class KisClient:
         query: dict[str, str] | None = None,
         body: dict[str, str] | None = None,
     ) -> KisResponse:
-        self._wait_for_rate_limit()
         url = f"{self.settings.base_url}{path}"
         if query:
             url = f"{url}?{urlencode(query)}"
@@ -523,24 +528,57 @@ class KisClient:
         request_headers = {"Content-Type": "application/json", "Accept": "application/json"}
         request_headers.update(headers or {})
         request = Request(url, data=data, headers=request_headers, method=method)
-        try:
-            with urlopen(request, timeout=15) as raw_response:
-                response_body = json.loads(raw_response.read().decode("utf-8"))
-                response_headers = {key.lower(): value for key, value in raw_response.headers.items()}
-                return KisResponse(response_body, response_headers)
-        except HTTPError as exc:
+        for attempt in range(3):
+            self._wait_for_rate_limit()
             try:
-                detail = json.loads(exc.read().decode("utf-8"))
-                message = detail.get("msg1") or detail.get("error_description") or "HTTP 오류"
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                message = "HTTP 오류"
-            raise KisApiError(f"KIS API HTTP {exc.code}: {message}") from exc
-        except URLError as exc:
-            raise KisApiError(f"KIS API에 연결할 수 없습니다: {exc.reason}") from exc
-        except json.JSONDecodeError as exc:
-            raise KisApiError("KIS API가 유효한 JSON을 반환하지 않았습니다.") from exc
+                with urlopen(request, timeout=15) as raw_response:
+                    response_body = json.loads(raw_response.read().decode("utf-8"))
+                    response_headers = {
+                        key.lower(): value for key, value in raw_response.headers.items()
+                    }
+                    return KisResponse(response_body, response_headers)
+            except HTTPError as exc:
+                try:
+                    detail = json.loads(exc.read().decode("utf-8"))
+                    message = (
+                        detail.get("msg1")
+                        or detail.get("error_description")
+                        or "HTTP 오류"
+                    )
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    message = "HTTP 오류"
+                if "초당 거래건수" in message and attempt < 2:
+                    self._sleep(2.0 * (attempt + 1))
+                    continue
+                if "초당 거래건수" in message:
+                    raise KisApiError(
+                        "KIS 요청이 몰려 조회를 잠시 멈췄어요. 잠시 후 다시 시도해 주세요."
+                    ) from exc
+                raise KisApiError(f"KIS API HTTP {exc.code}: {message}") from exc
+            except URLError as exc:
+                if attempt < 2:
+                    self._sleep(1.0 * (attempt + 1))
+                    continue
+                raise KisApiError(
+                    "KIS 서버에 잠시 연결되지 않았어요. 잠시 후 다시 시도해 주세요."
+                ) from exc
+            except json.JSONDecodeError as exc:
+                raise KisApiError("KIS API가 유효한 JSON을 반환하지 않았습니다.") from exc
+        raise KisApiError("KIS API 요청을 완료하지 못했습니다.")
 
     def _wait_for_rate_limit(self) -> None:
+        if self._use_shared_rate_limit:
+            with _SHARED_RATE_LOCK:
+                now = self._monotonic()
+                next_request_at = _SHARED_NEXT_REQUEST_AT[self.settings.environment]
+                wait_seconds = next_request_at - now
+                if wait_seconds > 0:
+                    self._sleep(wait_seconds)
+                    now = self._monotonic()
+                _SHARED_NEXT_REQUEST_AT[self.settings.environment] = (
+                    max(now, next_request_at) + self._minimum_request_interval
+                )
+            return
         now = self._monotonic()
         wait_seconds = self._next_request_at - now
         if wait_seconds > 0:

@@ -129,6 +129,27 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual("10000000", snapshot["cash_evaluation_amount"])
         self.assertEqual(1.0, snapshot["cash_weight"])
 
+    def test_cash_weight_uses_domestic_and_overseas_cash_with_positions(self):
+        self.store.save_balance(
+            {
+                "positions": [
+                    {"pdno": "005930", "scope": "domestic", "hldg_qty": "2"}
+                ],
+                "summary": [
+                    {"tot_evlu_amt": "10000000", "dnca_tot_amt": "2500000"}
+                ],
+                "overseas_cash": [
+                    {"currency": "USD", "amount": "100", "krw_amount": "150000"}
+                ],
+            },
+            "paper",
+        )
+
+        snapshot = self.store.latest()
+
+        self.assertEqual("2650000", snapshot["cash_evaluation_amount"])
+        self.assertAlmostEqual(2650000 / 10150000, snapshot["cash_weight"])
+
     def test_overseas_total_uses_detailed_cash_and_positions_only(self):
         self.store.save_balance(
             {

@@ -54,6 +54,10 @@ class SnapshotStore:
                     "ALTER TABLE account_snapshots ADD COLUMN "
                     "overseas_reported_total_amount TEXT NOT NULL DEFAULT '0'"
                 )
+            if "cash_evaluation_amount" not in snapshot_columns:
+                connection.execute(
+                    "ALTER TABLE account_snapshots ADD COLUMN cash_evaluation_amount TEXT"
+                )
             if details_added:
                 connection.execute(
                     "UPDATE account_snapshots SET overseas_reported_total_amount = "
@@ -259,6 +263,12 @@ class SnapshotStore:
         overseas_evaluation = self._verified_overseas_amount(
             {"cash": overseas_cash}, positions
         )
+        total_evaluation = self._add_amounts(
+            str(totals.get("tot_evlu_amt") or "0"), overseas_evaluation
+        )
+        cash_evaluation = self._verified_cash_amount(
+            totals, overseas_cash, positions, total_evaluation
+        )
         timestamp = captured_at or datetime.now(timezone.utc)
         with self._connect() as connection:
             cursor = connection.execute(
@@ -272,8 +282,9 @@ class SnapshotStore:
                     overseas_profit_loss,
                     overseas_details_json,
                     overseas_reported_total_amount,
-                    positions_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    positions_json,
+                    cash_evaluation_amount
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     timestamp.astimezone(timezone.utc).isoformat(),
@@ -289,6 +300,7 @@ class SnapshotStore:
                     json.dumps({"cash": overseas_cash}, ensure_ascii=False),
                     str(overseas_totals.get("tot_asst_amt") or "0"),
                     json.dumps(positions, ensure_ascii=False),
+                    cash_evaluation,
                 ),
             )
             snapshot_id = int(cursor.lastrowid)
@@ -1358,11 +1370,20 @@ class SnapshotStore:
         snapshot["position_count"] = sum(
             1 for item in positions if float(item.get("hldg_qty") or 0) != 0
         )
-        if snapshot["position_count"] == 0:
-            snapshot["cash_evaluation_amount"] = snapshot["total_evaluation_amount"]
-            snapshot["cash_weight"] = 1.0
-        else:
-            snapshot["cash_evaluation_amount"] = None
+        stored_cash = row["cash_evaluation_amount"]
+        if stored_cash is None and snapshot["position_count"] == 0:
+            stored_cash = snapshot["total_evaluation_amount"]
+        snapshot["cash_evaluation_amount"] = (
+            str(stored_cash) if stored_cash is not None else None
+        )
+        try:
+            total = Decimal(snapshot["total_evaluation_amount"])
+            snapshot["cash_weight"] = (
+                float(Decimal(str(stored_cash)) / total)
+                if stored_cash is not None and total > 0
+                else None
+            )
+        except (InvalidOperation, ValueError):
             snapshot["cash_weight"] = None
         if include_positions:
             snapshot["positions"] = positions
@@ -1396,6 +1417,31 @@ class SnapshotStore:
             return format(total, "f")
         except (InvalidOperation, ValueError):
             return "0"
+
+    @staticmethod
+    def _verified_cash_amount(
+        domestic_summary: dict[str, Any],
+        overseas_cash: list[dict[str, Any]],
+        positions: list[dict[str, Any]],
+        total_evaluation: str,
+    ) -> str | None:
+        domestic_cash = domestic_summary.get("dnca_tot_amt")
+        if domestic_cash not in (None, ""):
+            try:
+                overseas_cash_krw = sum(
+                    (
+                        Decimal(str(item.get("krw_amount") or "0"))
+                        for item in overseas_cash
+                    ),
+                    Decimal("0"),
+                )
+                return format(Decimal(str(domestic_cash)) + overseas_cash_krw, "f")
+            except (InvalidOperation, ValueError):
+                return None
+        has_position = any(
+            SnapshotStore._is_nonzero(item.get("hldg_qty")) for item in positions
+        )
+        return None if has_position else total_evaluation
 
     @staticmethod
     def _is_nonzero(value: object) -> bool:

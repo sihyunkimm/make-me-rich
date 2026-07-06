@@ -102,6 +102,7 @@ main { padding-bottom: 48px; }
   padding: 11px clamp(20px, 4vw, 64px);
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 9px;
   color: #334139;
   background: var(--surface);
@@ -109,7 +110,13 @@ main { padding-bottom: 48px; }
   font-size: 0.82rem;
 }
 
-.status-line span:last-child { color: var(--muted); }
+.status-copy, .status-actions { display: flex; align-items: center; }
+.status-copy { min-width: 0; gap: 9px; }
+.status-copy span:last-child { color: var(--muted); }
+.status-actions { gap: 8px; }
+.status-actions button { min-height: 30px; padding: 5px 10px; color: #334139; background: #f7f9f7; border-color: var(--border); font-size: 0.75rem; }
+.status-actions #sync-account { color: #fff; background: var(--green); border-color: var(--green); }
+.status-actions button:hover { filter: brightness(0.97); }
 
 .status-dot {
   width: 8px;
@@ -125,7 +132,7 @@ main { padding-bottom: 48px; }
 
 .metrics {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr);
+  grid-template-columns: minmax(0, 1.55fr) minmax(360px, 1fr);
   gap: 14px;
   background: #edf1ed;
   border-bottom: 1px solid var(--border);
@@ -501,8 +508,10 @@ th:first-child, td:first-child { text-align: left; }
   .product-name { display: none; }
   h1 { font-size: 1.08rem; }
   .environment { min-width: 52px; }
-  .status-line { padding: 10px 18px; flex-wrap: wrap; }
-  .status-line span:last-child { width: 100%; padding-left: 17px; }
+  .status-line { padding: 10px 18px; align-items: stretch; flex-direction: column; }
+  .status-copy { flex-wrap: wrap; }
+  .status-copy span:last-child { width: 100%; padding-left: 17px; }
+  .status-actions { justify-content: flex-end; }
   .metrics { padding: 14px 18px; grid-template-columns: 1fr; }
   .metric { min-height: 0; padding: 15px; }
   .asset-summary-heading { align-items: stretch; }

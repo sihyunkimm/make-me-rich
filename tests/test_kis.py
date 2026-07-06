@@ -1,8 +1,10 @@
+import io
 import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, patch
+from urllib.error import HTTPError, URLError
 
 from make_me_rich.account_sync import add_overseas_krw_values
 from make_me_rich.config import KisSettings
@@ -268,7 +270,7 @@ class KisClientTests(unittest.TestCase):
         self.assertEqual(2, result[0]["filled_quantity"])
 
     def test_paper_requests_are_spaced_at_least_one_second_apart(self):
-        clock = Mock(side_effect=[0.0, 0.0, 1.05])
+        clock = Mock(side_effect=[0.0, 0.0, 1.25])
         sleep = Mock()
         client = KisClient(
             self.client.settings,
@@ -280,7 +282,47 @@ class KisClientTests(unittest.TestCase):
         client._wait_for_rate_limit()
         client._wait_for_rate_limit()
 
-        sleep.assert_called_once_with(1.05)
+        sleep.assert_called_once_with(1.25)
+
+    def test_rate_limit_response_is_retried(self):
+        error = HTTPError(
+            "https://example.test",
+            500,
+            "Internal Server Error",
+            {},
+            io.BytesIO('{"msg1":"초당 거래건수를 초과하였습니다."}'.encode()),
+        )
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = b'{"rt_cd":"0"}'
+        response.headers.items.return_value = []
+        self.client._wait_for_rate_limit = Mock()
+        self.client._sleep = Mock()
+
+        with patch("make_me_rich.kis.urlopen", side_effect=[error, response]) as open_url:
+            result = self.client._request_json("GET", "/test")
+
+        self.assertEqual("0", result.body["rt_cd"])
+        self.assertEqual(2, open_url.call_count)
+        self.client._sleep.assert_called_once_with(2.0)
+
+    def test_connection_refusal_is_retried_with_friendly_error(self):
+        self.client._wait_for_rate_limit = Mock()
+        self.client._sleep = Mock()
+
+        with (
+            patch(
+                "make_me_rich.kis.urlopen",
+                side_effect=URLError(ConnectionRefusedError(10061, "refused")),
+            ),
+            self.assertRaisesRegex(KisApiError, "잠시 연결되지 않았어요"),
+        ):
+            self.client._request_json("GET", "/test")
+
+        self.assertEqual(
+            [1.0, 2.0],
+            [item.args[0] for item in self.client._sleep.call_args_list],
+        )
 
     def test_live_requests_use_conservative_spacing(self):
         settings = KisSettings("live", "key", "secret", "12345678")

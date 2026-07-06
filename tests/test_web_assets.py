@@ -61,7 +61,7 @@ class WebAssetTests(unittest.TestCase):
     def test_order_plan_button_uses_preview_endpoint(self):
         self.assertIn('fetch("/api/order-plans/preview"', self.script)
         self.assertIn('elements.buildOrderPlan.dataset.action = "refresh"', self.script)
-        self.assertIn('"새 주문 계획 준비"', self.script)
+        self.assertIn('"새 주문 계획"', self.script)
         self.assertIn('fetch("/api/operations/shadow-run"', self.script)
         self.assertNotIn("이전 KIS 계좌총액", self.script)
 
@@ -72,6 +72,19 @@ class WebAssetTests(unittest.TestCase):
         self.assertEqual("승인", re.search(
             r'id="approve-portfolio-change"[^>]*>([^<]+)', self.html
         ).group(1))
+
+    def test_account_data_actions_are_grouped_with_collection_status(self):
+        header = self.html[self.html.index('<header class="topbar">'):self.html.index("</header>")]
+        status = self.html[
+            self.html.index('<section class="status-line"'):
+            self.html.index('<section class="metrics"')
+        ]
+
+        self.assertNotIn('id="sync-account"', header)
+        self.assertNotIn('id="refresh"', header)
+        self.assertIn('class="status-actions"', status)
+        self.assertIn('id="sync-account"', status)
+        self.assertIn('id="refresh"', status)
 
 
 if __name__ == "__main__":

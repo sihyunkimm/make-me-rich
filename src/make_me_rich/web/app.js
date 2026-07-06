@@ -337,7 +337,9 @@ function renderSnapshot(snapshot) {
     : `${number.format(Number(snapshot.cash_weight) * 100)}%`;
   elements.cashPositionNote.textContent = snapshot.position_count === 0
     ? "보유주식 0 · 현금성 배분"
-    : `${snapshot.position_count}종목 보유`;
+    : snapshot.cash_evaluation_amount === null
+      ? `${snapshot.position_count}종목 · 현금 확인 중`
+      : `${snapshot.position_count}종목 · 현금 ${money(snapshot.cash_evaluation_amount)}`;
   elements.domesticValue.textContent = money(snapshot.domestic_evaluation_amount);
   elements.overseasValue.textContent = money(snapshot.overseas_evaluation_amount);
   elements.overseasCurrencyDetails.replaceChildren();
@@ -629,7 +631,7 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
   }
   if (isPlanContextStale(analysis, snapshot)) {
     elements.approvalStatus.textContent = "계좌 정보가 오래되어 지금은 승인할 수 없어요. 최신 잔고를 확인해 새 주문 계획을 준비해 주세요.";
-    elements.buildOrderPlan.textContent = "새 주문 계획 준비";
+    elements.buildOrderPlan.textContent = "새 주문 계획";
     elements.buildOrderPlan.dataset.action = "refresh";
     elements.buildOrderPlan.disabled = false;
     return;
