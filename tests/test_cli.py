@@ -112,13 +112,33 @@ class CliTests(unittest.TestCase):
         }
         client.get_overseas_present_balance.return_value = {
             "positions": [],
-            "cash": [],
-            "summary": [{"tot_asst_amt": "320000"}],
+            "cash": [
+                {
+                    "crcy_cd": "USD",
+                    "crcy_cd_name": "미국달러",
+                    "frcr_dncl_amt_2": "205.24",
+                    "frcr_evlu_amt2": "281199",
+                    "frst_bltn_exrt": "1370.1",
+                }
+            ],
+            "summary": [
+                {"frcr_evlu_tota": "281199", "tot_asst_amt": "530537"}
+            ],
         }
 
         balance = _collect_snapshot(client, "paper")
 
-        self.assertEqual("320000", balance["overseas_summary"][0]["tot_asst_amt"])
+        self.assertEqual("281199", balance["overseas_summary"][0]["frcr_evlu_tota"])
+        self.assertEqual(
+            {
+                "currency": "USD",
+                "name": "미국달러",
+                "amount": "205.24",
+                "krw_amount": "281199",
+                "exchange_rate": "1370.1",
+            },
+            balance["overseas_cash"][0],
+        )
         client.get_overseas_present_balance.assert_called_once_with()
 
     @patch("make_me_rich.cli.collect_official_context")

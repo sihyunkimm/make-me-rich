@@ -1,3 +1,4 @@
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -7,6 +8,45 @@ from make_me_rich.storage import SnapshotStore
 
 
 class SnapshotStoreTests(unittest.TestCase):
+    def test_legacy_overseas_total_is_excluded_without_detailed_balance(self):
+        database = Path(self.temporary_directory.name) / "legacy.db"
+        connection = sqlite3.connect(database)
+        try:
+            connection.execute(
+                """
+                CREATE TABLE account_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    captured_at TEXT NOT NULL,
+                    environment TEXT NOT NULL,
+                    total_evaluation_amount TEXT NOT NULL,
+                    evaluation_profit_loss TEXT NOT NULL,
+                    positions_json TEXT NOT NULL,
+                    overseas_evaluation_amount TEXT NOT NULL DEFAULT '0',
+                    overseas_profit_loss TEXT NOT NULL DEFAULT '0'
+                )
+                """
+            )
+            connection.execute(
+                """
+                INSERT INTO account_snapshots (
+                    captured_at, environment, total_evaluation_amount,
+                    evaluation_profit_loss, positions_json,
+                    overseas_evaluation_amount, overseas_profit_loss
+                ) VALUES (?, 'paper', '10000000', '0', '[]', '390764500', '0')
+                """,
+                (datetime.now(timezone.utc).isoformat(),),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        snapshot = SnapshotStore(database).latest()
+
+        self.assertEqual("10000000", snapshot["total_evaluation_amount"])
+        self.assertEqual("0", snapshot["overseas_evaluation_amount"])
+        self.assertEqual("390764500", snapshot["overseas_reported_total_amount"])
+        self.assertEqual("legacy_unverified", snapshot["overseas_data_status"])
+
     def setUp(self):
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary_directory.cleanup)
@@ -65,7 +105,10 @@ class SnapshotStoreTests(unittest.TestCase):
             {
                 "positions": [],
                 "summary": [{"tot_evlu_amt": "10000000"}],
-                "overseas_summary": [{"tot_asst_amt": "390764500"}],
+                "overseas_summary": [
+                    {"frcr_evlu_tota": "0", "tot_asst_amt": "390764500"}
+                ],
+                "overseas_cash": [],
             },
             "paper",
         )
@@ -73,7 +116,10 @@ class SnapshotStoreTests(unittest.TestCase):
         snapshot = self.store.latest()
 
         self.assertEqual(0, snapshot["position_count"])
-        self.assertEqual("400764500", snapshot["cash_evaluation_amount"])
+        self.assertEqual("10000000", snapshot["total_evaluation_amount"])
+        self.assertEqual("0", snapshot["overseas_evaluation_amount"])
+        self.assertEqual("390764500", snapshot["overseas_reported_total_amount"])
+        self.assertEqual("10000000", snapshot["cash_evaluation_amount"])
         self.assertEqual(1.0, snapshot["cash_weight"])
 
     def test_snapshot_combines_domestic_and_overseas_krw_totals(self):
@@ -84,7 +130,20 @@ class SnapshotStoreTests(unittest.TestCase):
                     {"tot_evlu_amt": "1000000", "evlu_pfls_smtl_amt": "10000"}
                 ],
                 "overseas_summary": [
-                    {"tot_asst_amt": "320000", "tot_evlu_pfls_amt": "-5000"}
+                    {
+                        "frcr_evlu_tota": "320000",
+                        "tot_asst_amt": "1320000",
+                        "tot_evlu_pfls_amt": "-5000",
+                    }
+                ],
+                "overseas_cash": [
+                    {
+                        "currency": "USD",
+                        "name": "미국달러",
+                        "amount": "200",
+                        "krw_amount": "320000",
+                        "exchange_rate": "1600",
+                    }
                 ],
             },
             "paper",
@@ -95,6 +154,10 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual("1320000", snapshot["total_evaluation_amount"])
         self.assertEqual("1000000", snapshot["domestic_evaluation_amount"])
         self.assertEqual("320000", snapshot["overseas_evaluation_amount"])
+        self.assertEqual("1320000", snapshot["overseas_reported_total_amount"])
+        self.assertEqual("USD", snapshot["overseas_currencies"][0]["currency"])
+        self.assertEqual("200", snapshot["overseas_currencies"][0]["amount"])
+        self.assertEqual("320000", snapshot["overseas_currencies"][0]["krw_amount"])
         self.assertEqual("5000", snapshot["evaluation_profit_loss"])
         self.assertEqual("-5000", snapshot["overseas_profit_loss"])
 

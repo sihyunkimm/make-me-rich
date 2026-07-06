@@ -4,12 +4,25 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import Mock
 
+from make_me_rich.account_sync import add_overseas_krw_values
 from make_me_rich.config import KisSettings
 from make_me_rich.cli import _normalize_overseas_positions
 from make_me_rich.kis import KisApiError, KisClient, KisResponse
 
 
 class KisClientTests(unittest.TestCase):
+    def test_present_balance_adds_krw_value_to_overseas_position(self):
+        positions = [
+            {"pdno": "AAPL", "scope": "overseas", "currency": "USD"}
+        ]
+
+        add_overseas_krw_values(
+            positions,
+            [{"pdno": "AAPL", "tr_crcy_cd": "USD", "frcr_evlu_amt2": "438432"}],
+        )
+
+        self.assertEqual("438432", positions[0]["krw_evaluation_amount"])
+
     def setUp(self):
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary_directory.cleanup)

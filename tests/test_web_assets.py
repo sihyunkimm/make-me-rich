@@ -21,8 +21,8 @@ class WebAssetTests(unittest.TestCase):
             "allocation-chart",
             "asset-trend-chart",
             "run-analysis",
-            "approve-proposal",
-            "approve-execution",
+            "approve-portfolio-change",
+            "overseas-currency-details",
         ):
             self.assertEqual(1, self.html.count(f'id="{element_id}"'))
 
@@ -37,6 +37,8 @@ class WebAssetTests(unittest.TestCase):
             "total-profit-loss",
             "profit-rate",
             "run-analysis",
+            "approve-portfolio-change",
+            "overseas-currency-details",
         ):
             self.assertIn(f'querySelector("#{element_id}")', self.script)
 
@@ -48,6 +50,11 @@ class WebAssetTests(unittest.TestCase):
         ]
         self.assertNotIn("/api/approvals", handler)
         self.assertNotIn("/api/execution-approvals", handler)
+
+    def test_portfolio_change_uses_one_combined_approval_endpoint(self):
+        self.assertIn('fetch("/api/portfolio-changes/approve"', self.script)
+        self.assertNotIn('fetch("/api/approvals"', self.script)
+        self.assertNotIn('fetch("/api/execution-approvals"', self.script)
 
 
 if __name__ == "__main__":

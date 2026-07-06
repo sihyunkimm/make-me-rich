@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Make Me Rich</title>
-  <link rel="stylesheet" href="/styles.css?v=14">
+  <link rel="stylesheet" href="/styles.css?v=15">
 </head>
 <body>
   <header class="topbar">
@@ -36,6 +36,7 @@
         <strong id="total-value">-</strong>
         <small><span>국내 <b id="domestic-value">-</b></span><span>해외 <b id="overseas-value">-</b></span></small>
         <small id="overseas-value-note"></small>
+        <ul id="overseas-currency-details" class="currency-details"></ul>
       </div>
       <div class="metric">
         <span>총 평가손익</span>
@@ -100,7 +101,7 @@
           </ol>
           <div class="proposal-approval">
             <p id="approval-status" class="muted">승인할 제안을 확인하고 있습니다.</p>
-            <button id="approve-proposal" type="button" disabled>포트폴리오 제안 승인</button>
+            <button id="approve-portfolio-change" type="button" disabled>포트폴리오 변경 및 주문 실행 승인</button>
           </div>
         </div>
         <div class="action-risk">
@@ -118,7 +119,6 @@
             <ol id="order-plan-orders" class="order-plan-orders"></ol>
             <div class="execution-approval">
               <p id="execution-approval-status" class="muted">실행 승인 상태를 확인하고 있습니다.</p>
-              <button id="approve-execution" type="button" disabled>주문 실행 승인</button>
             </div>
           </div>
         </div>
@@ -261,6 +261,6 @@
     </section>
   </main>
 
-  <script src="/app.js?v=18"></script>
+  <script src="/app.js?v=19"></script>
 </body>
 </html>

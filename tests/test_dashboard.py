@@ -9,6 +9,66 @@ from make_me_rich.config import KisSettings
 
 
 class DashboardHandlerTests(unittest.TestCase):
+    def test_combined_approval_route_uses_analysis_id(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.path = "/api/portfolio-changes/approve"
+        handler.headers = {"Content-Type": "application/json", "Content-Length": "18"}
+        handler.rfile = Mock()
+        handler.rfile.read.return_value = b'{"analysis_id": 7}'
+        handler.server = Mock()
+        handler._approve_portfolio_change = Mock(return_value={"execution_approval": {"id": 6}})
+        handler._send_json = Mock()
+
+        handler.do_POST()
+
+        handler._approve_portfolio_change.assert_called_once_with(7)
+        handler._send_json.assert_called_once_with(
+            {"execution_approval": {"id": 6}}, status=201
+        )
+
+    def test_combined_approval_creates_proposal_and_execution_approval(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.store.order_submission_control.return_value = {
+            "orders_enabled": True,
+            "unresolved_order_count": 0,
+        }
+        handler.server.store.approval_for_analysis.side_effect = [None, {"id": 2}]
+        handler.server.store.order_plan_for_approval.return_value = {
+            "id": 5,
+            "status": "DRAFT",
+        }
+        handler.server.store.execution_approval_for_plan.return_value = None
+        handler._approve_latest_proposal = Mock(return_value={"id": 2})
+        handler._approve_order_execution = Mock(return_value={"id": 6})
+
+        result = handler._approve_portfolio_change(7)
+
+        self.assertEqual({"id": 2}, result["proposal_approval"])
+        self.assertEqual({"id": 5, "status": "DRAFT"}, result["order_plan"])
+        self.assertEqual({"id": 6}, result["execution_approval"])
+        handler._approve_latest_proposal.assert_called_once_with(7)
+        handler._approve_order_execution.assert_called_once_with(5)
+
+    def test_combined_approval_stops_at_blocked_order_plan(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.store.order_submission_control.return_value = {
+            "orders_enabled": True,
+            "unresolved_order_count": 0,
+        }
+        handler.server.store.approval_for_analysis.return_value = {"id": 2}
+        handler.server.store.order_plan_for_approval.return_value = {
+            "id": 5,
+            "status": "BLOCKED",
+        }
+        handler.server.store.execution_approval_for_plan.return_value = None
+
+        result = handler._approve_portfolio_change(7)
+
+        self.assertIsNone(result["execution_approval"])
+        handler.server.store.approve_execution.assert_not_called()
+
     def test_shadow_run_route_starts_background_analysis(self):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.path = "/api/operations/shadow-run"

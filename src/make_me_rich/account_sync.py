@@ -55,6 +55,42 @@ def normalize_overseas_positions(result: dict[str, Any]) -> list[dict[str, Any]]
     ]
 
 
+def normalize_overseas_cash(cash: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "currency": item.get("crcy_cd"),
+            "name": item.get("crcy_cd_name") or item.get("crcy_cd"),
+            "amount": item.get("frcr_dncl_amt_2") or "0",
+            "krw_amount": item.get("frcr_evlu_amt2") or "0",
+            "exchange_rate": item.get("frst_bltn_exrt") or "0",
+        }
+        for item in cash
+        if item.get("crcy_cd")
+    ]
+
+
+def add_overseas_krw_values(
+    positions: list[dict[str, Any]], present_positions: list[dict[str, Any]]
+) -> None:
+    for position in positions:
+        if position.get("scope") != "overseas":
+            continue
+        symbol = str(position.get("pdno") or "")
+        currency = str(position.get("currency") or "")
+        matches = [
+            item
+            for item in present_positions
+            if str(
+                item.get("ovrs_pdno") or item.get("pdno") or item.get("std_pdno") or ""
+            )
+            == symbol
+            and str(item.get("tr_crcy_cd") or item.get("crcy_cd") or currency)
+            == currency
+        ]
+        if len(matches) == 1 and matches[0].get("frcr_evlu_amt2") not in (None, ""):
+            position["krw_evaluation_amount"] = matches[0]["frcr_evlu_amt2"]
+
+
 def collect_account_snapshot(client: KisClient, environment: str) -> dict[str, Any]:
     domestic = client.get_domestic_balance()
     positions = normalize_domestic_positions(domestic["positions"])
@@ -65,8 +101,10 @@ def collect_account_snapshot(client: KisClient, environment: str) -> dict[str, A
         positions.extend(normalize_overseas_positions(overseas))
 
     overseas_present = client.get_overseas_present_balance()
+    add_overseas_krw_values(positions, overseas_present["positions"])
     return {
         "positions": positions,
         "summary": domestic["summary"],
         "overseas_summary": overseas_present["summary"],
+        "overseas_cash": normalize_overseas_cash(overseas_present["cash"]),
     }

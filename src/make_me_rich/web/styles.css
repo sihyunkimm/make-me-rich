@@ -147,6 +147,9 @@ main { padding-bottom: 48px; }
 .metric strong { margin-top: 7px; font-size: clamp(1.3rem, 2vw, 1.8rem); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .metric small { min-height: 1.1em; margin-top: 5px; display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); font-size: 0.68rem; }
 .metric small b { color: #334139; font-weight: 600; }
+.currency-details { margin: 5px 0 0; padding: 0; list-style: none; }
+.currency-details li { display: flex; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 0.7rem; }
+.currency-details strong { color: #334139; font-variant-numeric: tabular-nums; }
 .positive { color: var(--green); }
 .negative { color: var(--red); }
 

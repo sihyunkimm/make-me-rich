@@ -10,6 +10,7 @@ const elements = {
   domesticValue: document.querySelector("#domestic-value"),
   overseasValue: document.querySelector("#overseas-value"),
   overseasValueNote: document.querySelector("#overseas-value-note"),
+  overseasCurrencyDetails: document.querySelector("#overseas-currency-details"),
   cashPositionNote: document.querySelector("#cash-position-note"),
   allocationChart: document.querySelector("#allocation-chart"),
   allocationLegend: document.querySelector("#allocation-legend"),
@@ -32,13 +33,12 @@ const elements = {
   proposalCash: document.querySelector("#proposal-cash"),
   proposalAllocations: document.querySelector("#proposal-allocations"),
   approvalStatus: document.querySelector("#approval-status"),
-  approveProposal: document.querySelector("#approve-proposal"),
+  approvePortfolioChange: document.querySelector("#approve-portfolio-change"),
   orderPlanMeta: document.querySelector("#order-plan-meta"),
   orderPlanStatus: document.querySelector("#order-plan-status"),
   orderPlanBlockers: document.querySelector("#order-plan-blockers"),
   orderPlanOrders: document.querySelector("#order-plan-orders"),
   executionApprovalStatus: document.querySelector("#execution-approval-status"),
-  approveExecution: document.querySelector("#approve-execution"),
   orderHistory: document.querySelector("#order-history"),
   orderCount: document.querySelector("#order-count"),
   reconcileOrders: document.querySelector("#reconcile-orders"),
@@ -250,7 +250,12 @@ function renderPositions(snapshot) {
     createCell(row, quantity(item.hldg_qty));
     createCell(row, money(item.pchs_avg_pric, item.currency));
     createCell(row, money(item.prpr, item.currency));
-    createCell(row, money(item.evlu_amt, item.currency));
+    const valuation = item.scope === "overseas"
+      ? `${money(item.evlu_amt, item.currency)} · ${item.krw_evaluation_amount
+        ? money(item.krw_evaluation_amount)
+        : "원화 환산 미제공"}`
+      : money(item.evlu_amt, item.currency);
+    createCell(row, valuation);
     const profitCell = createCell(row, money(item.evlu_pfls_amt, item.currency));
     setProfitStyle(profitCell, item.evlu_pfls_amt);
     const rateCell = createCell(row, `${number.format(Number(item.evlu_pfls_rt || 0))}%`);
@@ -305,6 +310,7 @@ function renderSnapshot(snapshot) {
     elements.domesticValue.textContent = "-";
     elements.overseasValue.textContent = "-";
     elements.overseasValueNote.textContent = "";
+    elements.overseasCurrencyDetails.replaceChildren();
     elements.cashPositionNote.textContent = "";
     elements.profitLoss.textContent = "-";
     elements.overseasProfitLoss.textContent = "-";
@@ -333,13 +339,28 @@ function renderSnapshot(snapshot) {
     : `${snapshot.position_count}종목 보유`;
   elements.domesticValue.textContent = money(snapshot.domestic_evaluation_amount);
   elements.overseasValue.textContent = money(snapshot.overseas_evaluation_amount);
+  elements.overseasCurrencyDetails.replaceChildren();
+  for (const detail of snapshot.overseas_currencies || []) {
+    const item = document.createElement("li");
+    const label = document.createElement("span");
+    label.textContent = `${detail.name || detail.currency} 현금`;
+    const value = document.createElement("strong");
+    value.textContent = `${money(detail.amount, detail.currency)} · ${money(detail.krw_amount)}`;
+    item.append(label, value);
+    elements.overseasCurrencyDetails.append(item);
+  }
   const overseasPositionCount = snapshot.positions.filter((item) => (
     item.scope === "overseas" && Number(item.hldg_qty || 0) !== 0
   )).length;
-  elements.overseasValueNote.textContent = overseasPositionCount === 0
-    && Number(snapshot.overseas_evaluation_amount || 0) !== 0
-    ? "보유종목 0 · KIS 모의계좌 원화 요약값"
-    : "";
+  if (snapshot.overseas_data_status === "legacy_unverified") {
+    elements.overseasValueNote.textContent = Number(snapshot.overseas_reported_total_amount || 0)
+      ? `이전 KIS 계좌총액 ${money(snapshot.overseas_reported_total_amount)} · 해외 상세가 없어 총자산에서 제외`
+      : "이전 해외 상세 데이터 없음";
+  } else if (overseasPositionCount === 0 && Number(snapshot.overseas_evaluation_amount || 0) !== 0) {
+    elements.overseasValueNote.textContent = "보유종목 0 · 외화 현금 원화 환산 포함";
+  } else {
+    elements.overseasValueNote.textContent = "";
+  }
   elements.profitLoss.textContent = money(snapshot.domestic_profit_loss);
   setProfitStyle(elements.profitLoss, snapshot.domestic_profit_loss);
   const overseasProfit = new Map();
@@ -555,9 +576,9 @@ function renderProposal(proposal, decision) {
   }
 }
 
-function renderApproval(analysis, risk, approval) {
-  elements.approveProposal.disabled = true;
-  elements.approveProposal.dataset.analysisId = "";
+function renderApproval(analysis, risk, approval, orderPlan, executionApproval) {
+  elements.approvePortfolioChange.disabled = true;
+  elements.approvePortfolioChange.dataset.analysisId = "";
   const proposal = analysis?.result?.proposal;
   if (!analysis || proposal?.status !== "proposed") {
     elements.approvalStatus.textContent = !analysis
@@ -567,12 +588,24 @@ function renderApproval(analysis, risk, approval) {
         : "변경 검토 완료 · 실행할 목표 비중 제안 없음";
     return;
   }
-  if (approval?.analysis_id === analysis.id) {
-    elements.approvalStatus.textContent = `제안 승인 완료 · ${new Date(approval.approved_at).toLocaleString("ko-KR")} · 주문 미실행`;
-    elements.approveProposal.textContent = "승인 완료";
+  if (executionApproval?.order_plan_id === orderPlan?.id && approval?.analysis_id === analysis.id) {
+    elements.approvalStatus.textContent = `통합 승인 완료 · ${new Date(executionApproval.approved_at).toLocaleString("ko-KR")} · KIS 주문 미전송`;
+    elements.approvePortfolioChange.textContent = "변경 및 실행 승인 완료";
     return;
   }
-  elements.approveProposal.textContent = "포트폴리오 제안 승인";
+  if (approval?.analysis_id === analysis.id && orderPlan?.status === "BLOCKED") {
+    elements.approvalStatus.textContent = "주문 계획이 리스크 검사에서 차단되어 실행 승인되지 않았습니다.";
+    elements.approvePortfolioChange.textContent = "주문 계획 차단됨";
+    return;
+  }
+  if (approval?.analysis_id === analysis.id && orderPlan) {
+    elements.approvalStatus.textContent = "이전 통합 승인이 중간 단계에서 멈췄습니다. 안전 검사를 다시 확인하고 완료할 수 있습니다.";
+    elements.approvePortfolioChange.textContent = "변경 및 실행 승인 계속";
+    elements.approvePortfolioChange.dataset.analysisId = String(analysis.id);
+    elements.approvePortfolioChange.disabled = false;
+    return;
+  }
+  elements.approvePortfolioChange.textContent = "포트폴리오 변경 및 주문 실행 승인";
   const plan = risk?.plan;
   const matches = risk?.passed
     && plan?.evaluation_scope === "proposal"
@@ -582,16 +615,14 @@ function renderApproval(analysis, risk, approval) {
     elements.approvalStatus.textContent = "이 제안과 일치하는 리스크 검사 통과가 필요합니다.";
     return;
   }
-  elements.approvalStatus.textContent = "승인하면 제안이 고정되고 주문 초안이 생성됩니다. 주문은 실행되지 않습니다.";
-  elements.approveProposal.dataset.analysisId = String(analysis.id);
-  elements.approveProposal.disabled = false;
+  elements.approvalStatus.textContent = "한 번의 승인으로 제안을 고정하고 리스크 검사 후 내부 주문을 생성합니다. KIS에는 전송하지 않습니다.";
+  elements.approvePortfolioChange.dataset.analysisId = String(analysis.id);
+  elements.approvePortfolioChange.disabled = false;
 }
 
-function renderOrderPlan(orderPlan, risk, executionApproval) {
+function renderOrderPlan(orderPlan, executionApproval) {
   elements.orderPlanBlockers.replaceChildren();
   elements.orderPlanOrders.replaceChildren();
-  elements.approveExecution.disabled = true;
-  elements.approveExecution.dataset.orderPlanId = "";
   if (!orderPlan) {
     elements.orderPlanMeta.textContent = "";
     elements.orderPlanStatus.textContent = "초안 없음";
@@ -633,25 +664,13 @@ function renderOrderPlan(orderPlan, risk, executionApproval) {
 
   if (executionApproval?.order_plan_id === orderPlan.id) {
     elements.executionApprovalStatus.textContent = `실행 승인 완료 · ${new Date(executionApproval.approved_at).toLocaleString("ko-KR")} · KIS 주문 미전송`;
-    elements.approveExecution.textContent = "실행 승인 완료";
     return;
   }
-  elements.approveExecution.textContent = "주문 실행 승인";
-  const riskPlan = risk?.plan;
-  const riskMatches = risk?.passed
-    && riskPlan?.evaluation_scope === "order_plan"
-    && riskPlan?.order_plan_id === orderPlan.id;
   if (blocked) {
-    elements.executionApprovalStatus.textContent = "차단 사유를 해결해야 실행 승인할 수 있습니다.";
+    elements.executionApprovalStatus.textContent = "통합 승인 중 주문 계획이 차단됐습니다.";
     return;
   }
-  if (!riskMatches) {
-    elements.executionApprovalStatus.textContent = "이 초안과 일치하는 전체 리스크 검사 통과가 필요합니다.";
-    return;
-  }
-  elements.executionApprovalStatus.textContent = "승인은 주문 전송 후보를 고정합니다. KIS 주문은 아직 실행되지 않습니다.";
-  elements.approveExecution.dataset.orderPlanId = String(orderPlan.id);
-  elements.approveExecution.disabled = false;
+  elements.executionApprovalStatus.textContent = "통합 승인을 완료하면 내부 주문이 생성됩니다. KIS 주문은 별도 제출입니다.";
 }
 
 function renderAnalysisHistory(history) {
@@ -744,7 +763,7 @@ function renderOrderControl(control) {
     "paused",
     !enabled || unresolved > 0,
   );
-  if (!enabled || unresolved > 0) elements.approveExecution.disabled = true;
+  if (!enabled || unresolved > 0) elements.approvePortfolioChange.disabled = true;
 }
 
 function renderRiskEvaluation(evaluation) {
@@ -949,8 +968,8 @@ async function loadDashboard() {
       await operationHistoryResponse.json(),
     );
     renderSchedule(await scheduleResponse.json());
-    renderApproval(analysis, risk, approval);
-    renderOrderPlan(orderPlan, risk, executionApproval);
+    renderApproval(analysis, risk, approval, orderPlan, executionApproval);
+    renderOrderPlan(orderPlan, executionApproval);
     renderOrderHistory(orders);
     renderOrderControl(orderControl);
   } catch {
@@ -1046,13 +1065,13 @@ elements.ordersEnabled.addEventListener("change", async () => {
     elements.ordersEnabled.disabled = false;
   }
 });
-elements.approveProposal.addEventListener("click", async () => {
-  const analysisId = Number(elements.approveProposal.dataset.analysisId);
+elements.approvePortfolioChange.addEventListener("click", async () => {
+  const analysisId = Number(elements.approvePortfolioChange.dataset.analysisId);
   if (!analysisId) return;
-  elements.approveProposal.disabled = true;
-  elements.approvalStatus.textContent = "승인 기록을 저장하고 있습니다.";
+  elements.approvePortfolioChange.disabled = true;
+  elements.approvalStatus.textContent = "포트폴리오 변경과 내부 주문 실행 승인을 저장하고 있습니다.";
   try {
-    const response = await fetch("/api/approvals", {
+    const response = await fetch("/api/portfolio-changes/approve", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ analysis_id: analysisId }),
@@ -1064,28 +1083,7 @@ elements.approveProposal.addEventListener("click", async () => {
     await loadDashboard();
   } catch (error) {
     elements.approvalStatus.textContent = error.message;
-    elements.approveProposal.disabled = false;
-  }
-});
-elements.approveExecution.addEventListener("click", async () => {
-  const orderPlanId = Number(elements.approveExecution.dataset.orderPlanId);
-  if (!orderPlanId) return;
-  elements.approveExecution.disabled = true;
-  elements.executionApprovalStatus.textContent = "실행 승인 기록을 저장하고 있습니다.";
-  try {
-    const response = await fetch("/api/execution-approvals", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ order_plan_id: orderPlanId }),
-    });
-    if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.error || "실행 승인에 실패했습니다.");
-    }
-    await loadDashboard();
-  } catch (error) {
-    elements.executionApprovalStatus.textContent = error.message;
-    elements.approveExecution.disabled = false;
+    elements.approvePortfolioChange.disabled = false;
   }
 });
 loadDashboard();

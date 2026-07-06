@@ -156,12 +156,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path not in {
-            "/api/approvals",
-            "/api/execution-approvals",
             "/api/order-control",
             "/api/orders/reconcile",
             "/api/account/sync",
             "/api/operations/shadow-run",
+            "/api/portfolio-changes/approve",
         }:
             self.send_error(404)
             return
@@ -189,7 +188,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     {"status": "accepted", "command": "shadow-run"}, status=202
                 )
                 return
-            if parsed.path == "/api/account/sync":
+            if parsed.path == "/api/portfolio-changes/approve":
+                analysis_id = payload.get("analysis_id")
+                if isinstance(analysis_id, bool) or not isinstance(analysis_id, int):
+                    raise ValueError("analysis_id가 필요합니다.")
+                result = self._approve_portfolio_change(analysis_id)
+            elif parsed.path == "/api/account/sync":
                 result = self._sync_account()
             elif parsed.path == "/api/orders/reconcile":
                 result = self._reconcile_orders()
@@ -198,16 +202,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if not isinstance(enabled, bool):
                     raise ValueError("orders_enabled 불리언 값이 필요합니다.")
                 result = self.server.store.set_order_submission_enabled(enabled)
-            elif parsed.path == "/api/approvals":
-                analysis_id = payload.get("analysis_id")
-                if isinstance(analysis_id, bool) or not isinstance(analysis_id, int):
-                    raise ValueError("analysis_id가 필요합니다.")
-                result = self._approve_latest_proposal(analysis_id)
-            else:
-                order_plan_id = payload.get("order_plan_id")
-                if isinstance(order_plan_id, bool) or not isinstance(order_plan_id, int):
-                    raise ValueError("order_plan_id가 필요합니다.")
-                result = self._approve_order_execution(order_plan_id)
         except (
             UnicodeDecodeError,
             json.JSONDecodeError,
@@ -218,6 +212,31 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json({"error": str(exc)}, status=400)
             return
         self._send_json(result, status=201)
+
+    def _approve_portfolio_change(self, analysis_id: int) -> dict[str, object]:
+        control = self.server.store.order_submission_control()
+        if not control["orders_enabled"]:
+            raise ValueError("신규 주문이 중지되어 변경을 승인할 수 없습니다.")
+        if control.get("unresolved_order_count", 0) > 0:
+            raise ValueError("미확정 주문을 먼저 확인해야 변경을 승인할 수 있습니다.")
+
+        approval = self.server.store.approval_for_analysis(analysis_id)
+        if not approval:
+            approval = self._approve_latest_proposal(analysis_id)
+        order_plan = self.server.store.order_plan_for_approval(approval["id"])
+        if not order_plan:
+            raise ValueError("승인에 연결된 주문 계획을 찾을 수 없습니다.")
+
+        execution_approval = self.server.store.execution_approval_for_plan(
+            order_plan["id"]
+        )
+        if order_plan["status"] != "BLOCKED" and not execution_approval:
+            execution_approval = self._approve_order_execution(order_plan["id"])
+        return {
+            "proposal_approval": approval,
+            "order_plan": order_plan,
+            "execution_approval": execution_approval,
+        }
 
     def _reconcile_orders(self) -> dict[str, object]:
         settings = KisSettings.from_env(self.server.env_file)
