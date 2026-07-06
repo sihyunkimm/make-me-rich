@@ -9,6 +9,69 @@ from make_me_rich.config import KisSettings
 
 
 class DashboardHandlerTests(unittest.TestCase):
+    def test_order_plan_preview_does_not_create_approvals_or_orders(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.risk_policy = Path("config/risk-policy.example.toml")
+        handler.server.store.portfolio_risk_metrics.return_value = {
+            "daily_loss": 0.0,
+            "drawdown": 0.0,
+            "approved_order_count": 0,
+            "approved_turnover_notional": 0.0,
+        }
+        draft = {
+            "status": "DRAFT",
+            "analysis_id": 7,
+            "snapshot_id": 4,
+            "orders": [
+                {
+                    "base_price": "10000",
+                    "quantity": 1,
+                    "order_type": "LIMIT",
+                }
+            ],
+            "blockers": [],
+        }
+        handler._build_order_draft_for_analysis = Mock(
+            return_value=(
+                draft,
+                {"id": 4, "total_evaluation_amount": "1000000"},
+                {
+                    "evaluation_scope": "proposal",
+                    "analysis_id": 7,
+                    "allocations": [],
+                    "cash_weight": 1.0,
+                    "all_sources_attributed": True,
+                },
+                {"id": 9},
+                {"status": "proposed"},
+            )
+        )
+
+        preview = handler._preview_order_plan(7)
+
+        self.assertTrue(preview["preview"])
+        self.assertEqual("DRAFT", preview["status"])
+        self.assertTrue(preview["risk"]["passed"])
+        handler.server.store.approve_proposal.assert_not_called()
+        handler.server.store.save_order_plan.assert_not_called()
+        handler.server.store.approve_execution.assert_not_called()
+
+    def test_order_plan_preview_route_uses_analysis_id(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.path = "/api/order-plans/preview"
+        handler.headers = {"Content-Type": "application/json", "Content-Length": "18"}
+        handler.rfile = Mock()
+        handler.rfile.read.return_value = b'{"analysis_id": 7}'
+        handler.server = Mock()
+        handler._preview_order_plan = Mock(return_value={"preview": True})
+        handler._send_json = Mock()
+
+        handler.do_POST()
+
+        handler._preview_order_plan.assert_called_once_with(7)
+        handler._send_json.assert_called_once_with({"preview": True}, status=201)
+
     def test_combined_approval_route_uses_analysis_id(self):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.path = "/api/portfolio-changes/approve"

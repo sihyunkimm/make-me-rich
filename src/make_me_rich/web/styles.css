@@ -297,6 +297,7 @@ main { padding-bottom: 48px; }
 }
 .proposal-approval p { margin: 0; text-align: right; font-size: 0.76rem; }
 .proposal-approval button { min-width: 122px; background: var(--green); border-color: var(--green); }
+.proposal-approval #build-order-plan { color: var(--green); background: var(--surface); }
 .proposal-approval button:disabled { color: #7b857e; background: #e8ece9; border-color: #d4dad6; cursor: not-allowed; }
 .analysis-history-section { margin-top: 38px; }
 .analysis-history { margin: 0; padding: 0; list-style: none; background: var(--surface); }

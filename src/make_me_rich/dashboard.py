@@ -158,6 +158,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if parsed.path not in {
             "/api/order-control",
             "/api/orders/reconcile",
+            "/api/order-plans/preview",
             "/api/account/sync",
             "/api/operations/shadow-run",
             "/api/portfolio-changes/approve",
@@ -188,7 +189,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     {"status": "accepted", "command": "shadow-run"}, status=202
                 )
                 return
-            if parsed.path == "/api/portfolio-changes/approve":
+            if parsed.path == "/api/order-plans/preview":
+                analysis_id = payload.get("analysis_id")
+                if isinstance(analysis_id, bool) or not isinstance(analysis_id, int):
+                    raise ValueError("analysis_id가 필요합니다.")
+                result = self._preview_order_plan(analysis_id)
+            elif parsed.path == "/api/portfolio-changes/approve":
                 analysis_id = payload.get("analysis_id")
                 if isinstance(analysis_id, bool) or not isinstance(analysis_id, int):
                     raise ValueError("analysis_id가 필요합니다.")
@@ -253,7 +259,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
             raise KisApiError("저장한 계좌 스냅샷을 읽을 수 없습니다.")
         return snapshot
 
-    def _approve_latest_proposal(self, analysis_id: int) -> dict[str, object]:
+    def _build_order_draft_for_analysis(
+        self, analysis_id: int
+    ) -> tuple[
+        dict[str, object],
+        dict[str, object],
+        dict[str, object],
+        dict[str, object],
+        dict[str, object],
+    ]:
         analysis = self.server.store.latest_analysis()
         if not analysis or analysis["id"] != analysis_id:
             raise ValueError("최신 AI 분석만 승인할 수 있습니다.")
@@ -278,6 +292,46 @@ class DashboardHandler(BaseHTTPRequestHandler):
         draft = build_order_draft(
             snapshot,
             {"analysis_id": analysis_id, "proposal": proposal},
+        )
+        return draft, snapshot, plan, risk, proposal
+
+    def _preview_order_plan(self, analysis_id: int) -> dict[str, object]:
+        draft, snapshot, proposal_plan, _, _ = self._build_order_draft_for_analysis(
+            analysis_id
+        )
+        blockers = list(draft.get("blockers") or [])
+        if blockers:
+            violations = [
+                {"code": "order_plan_blocked", "message": str(message)}
+                for message in blockers
+            ]
+        else:
+            risk_plan = build_order_risk_plan(
+                proposal_plan,
+                {"id": None, "approval_id": None, "plan": draft},
+                snapshot.get("total_evaluation_amount"),
+                self.server.store.portfolio_risk_metrics(),
+            )
+            policy = RiskPolicy.from_toml(self.server.risk_policy)
+            violations = [
+                {"code": item.code, "message": item.message}
+                for item in RiskEngine(policy).evaluate(risk_plan)
+            ]
+            blockers.extend(item["message"] for item in violations)
+        return {
+            "id": None,
+            "approval_id": None,
+            "snapshot_id": snapshot["id"],
+            "created_at": None,
+            "status": "BLOCKED" if blockers else "DRAFT",
+            "plan": {**draft, "blockers": blockers},
+            "preview": True,
+            "risk": {"passed": not violations, "violations": violations},
+        }
+
+    def _approve_latest_proposal(self, analysis_id: int) -> dict[str, object]:
+        draft, snapshot, plan, risk, proposal = self._build_order_draft_for_analysis(
+            analysis_id
         )
         approval = self.server.store.approve_proposal(
             analysis_id, risk["id"], snapshot["id"], proposal

@@ -21,6 +21,7 @@ class WebAssetTests(unittest.TestCase):
             "allocation-chart",
             "asset-trend-chart",
             "run-analysis",
+            "build-order-plan",
             "approve-portfolio-change",
             "overseas-currency-details",
         ):
@@ -37,6 +38,7 @@ class WebAssetTests(unittest.TestCase):
             "total-profit-loss",
             "profit-rate",
             "run-analysis",
+            "build-order-plan",
             "approve-portfolio-change",
             "overseas-currency-details",
         ):
@@ -55,6 +57,10 @@ class WebAssetTests(unittest.TestCase):
         self.assertIn('fetch("/api/portfolio-changes/approve"', self.script)
         self.assertNotIn('fetch("/api/approvals"', self.script)
         self.assertNotIn('fetch("/api/execution-approvals"', self.script)
+
+    def test_order_plan_button_uses_preview_endpoint(self):
+        self.assertIn('fetch("/api/order-plans/preview"', self.script)
+        self.assertNotIn("이전 KIS 계좌총액", self.script)
 
 
 if __name__ == "__main__":

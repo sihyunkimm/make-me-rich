@@ -33,6 +33,7 @@ const elements = {
   proposalCash: document.querySelector("#proposal-cash"),
   proposalAllocations: document.querySelector("#proposal-allocations"),
   approvalStatus: document.querySelector("#approval-status"),
+  buildOrderPlan: document.querySelector("#build-order-plan"),
   approvePortfolioChange: document.querySelector("#approve-portfolio-change"),
   orderPlanMeta: document.querySelector("#order-plan-meta"),
   orderPlanStatus: document.querySelector("#order-plan-status"),
@@ -352,11 +353,9 @@ function renderSnapshot(snapshot) {
   const overseasPositionCount = snapshot.positions.filter((item) => (
     item.scope === "overseas" && Number(item.hldg_qty || 0) !== 0
   )).length;
-  if (snapshot.overseas_data_status === "legacy_unverified") {
-    elements.overseasValueNote.textContent = Number(snapshot.overseas_reported_total_amount || 0)
-      ? `이전 KIS 계좌총액 ${money(snapshot.overseas_reported_total_amount)} · 해외 상세가 없어 총자산에서 제외`
-      : "이전 해외 상세 데이터 없음";
-  } else if (overseasPositionCount === 0 && Number(snapshot.overseas_evaluation_amount || 0) !== 0) {
+  if (snapshot.overseas_data_status !== "legacy_unverified"
+    && overseasPositionCount === 0
+    && Number(snapshot.overseas_evaluation_amount || 0) !== 0) {
     elements.overseasValueNote.textContent = "보유종목 0 · 외화 현금 원화 환산 포함";
   } else {
     elements.overseasValueNote.textContent = "";
@@ -577,6 +576,9 @@ function renderProposal(proposal, decision) {
 }
 
 function renderApproval(analysis, risk, approval, orderPlan, executionApproval) {
+  elements.buildOrderPlan.disabled = true;
+  elements.buildOrderPlan.dataset.analysisId = "";
+  elements.buildOrderPlan.textContent = orderPlan ? "주문 계획 생성됨" : "주문 계획 세우기";
   elements.approvePortfolioChange.disabled = true;
   elements.approvePortfolioChange.dataset.analysisId = "";
   const proposal = analysis?.result?.proposal;
@@ -615,6 +617,8 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval) 
     elements.approvalStatus.textContent = "이 제안과 일치하는 리스크 검사 통과가 필요합니다.";
     return;
   }
+  elements.buildOrderPlan.dataset.analysisId = String(analysis.id);
+  elements.buildOrderPlan.disabled = false;
   elements.approvalStatus.textContent = "한 번의 승인으로 제안을 고정하고 리스크 검사 후 내부 주문을 생성합니다. KIS에는 전송하지 않습니다.";
   elements.approvePortfolioChange.dataset.analysisId = String(analysis.id);
   elements.approvePortfolioChange.disabled = false;
@@ -633,7 +637,9 @@ function renderOrderPlan(orderPlan, executionApproval) {
 
   const plan = orderPlan.plan || {};
   const blocked = orderPlan.status === "BLOCKED";
-  elements.orderPlanMeta.textContent = `승인 #${orderPlan.approval_id} · ${new Date(orderPlan.created_at).toLocaleString("ko-KR")}`;
+  elements.orderPlanMeta.textContent = orderPlan.preview
+    ? "승인 전 미리보기 · 저장되지 않음"
+    : `승인 #${orderPlan.approval_id} · ${new Date(orderPlan.created_at).toLocaleString("ko-KR")}`;
   elements.orderPlanStatus.textContent = blocked ? "BLOCKED" : "DRAFT";
   elements.orderPlanStatus.className = `decision ${blocked ? "blocked" : "review"}`;
 
@@ -667,7 +673,13 @@ function renderOrderPlan(orderPlan, executionApproval) {
     return;
   }
   if (blocked) {
-    elements.executionApprovalStatus.textContent = "통합 승인 중 주문 계획이 차단됐습니다.";
+    elements.executionApprovalStatus.textContent = orderPlan.preview
+      ? "미리보기에서 차단 사유가 확인됐습니다. 승인되지 않았습니다."
+      : "통합 승인 중 주문 계획이 차단됐습니다.";
+    return;
+  }
+  if (orderPlan.preview) {
+    elements.executionApprovalStatus.textContent = "미리보기 완료 · 아직 승인되거나 저장되지 않았습니다.";
     return;
   }
   elements.executionApprovalStatus.textContent = "통합 승인을 완료하면 내부 주문이 생성됩니다. KIS 주문은 별도 제출입니다.";
@@ -1063,6 +1075,28 @@ elements.ordersEnabled.addEventListener("change", async () => {
     elements.ordersEnabled.checked = !elements.ordersEnabled.checked;
   } finally {
     elements.ordersEnabled.disabled = false;
+  }
+});
+elements.buildOrderPlan.addEventListener("click", async () => {
+  const analysisId = Number(elements.buildOrderPlan.dataset.analysisId);
+  if (!analysisId) return;
+  elements.buildOrderPlan.disabled = true;
+  elements.buildOrderPlan.textContent = "주문 계획 계산 중";
+  try {
+    const response = await fetch("/api/order-plans/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ analysis_id: analysisId }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "주문 계획을 만들지 못했습니다.");
+    renderOrderPlan(result, null);
+    elements.buildOrderPlan.textContent = "주문 계획 다시 세우기";
+  } catch (error) {
+    elements.executionApprovalStatus.textContent = error.message;
+    elements.buildOrderPlan.textContent = "주문 계획 세우기";
+  } finally {
+    elements.buildOrderPlan.disabled = false;
   }
 });
 elements.approvePortfolioChange.addEventListener("click", async () => {
