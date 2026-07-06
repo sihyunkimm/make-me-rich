@@ -595,14 +595,25 @@ function renderProposal(proposal, decision) {
   }
 }
 
-function renderApproval(analysis, risk, approval, orderPlan, executionApproval) {
+function isPlanContextStale(analysis, snapshot) {
+  if (!analysis || !snapshot || analysis.snapshot_id !== snapshot.id) return true;
+  const capturedAt = Date.parse(snapshot.captured_at);
+  return !Number.isFinite(capturedAt) || Date.now() - capturedAt > 30 * 60 * 1000;
+}
+
+function renderApproval(analysis, risk, approval, orderPlan, executionApproval, snapshot) {
   elements.buildOrderPlan.disabled = true;
   elements.buildOrderPlan.dataset.analysisId = "";
-  elements.buildOrderPlan.textContent = orderPlan ? "주문 계획 생성됨" : "주문 계획 세우기";
+  elements.buildOrderPlan.dataset.action = "preview";
   elements.approvePortfolioChange.disabled = true;
   elements.approvePortfolioChange.dataset.analysisId = "";
   elements.approvePortfolioChange.textContent = "승인";
   const proposal = analysis?.result?.proposal;
+  const currentApproval = approval?.analysis_id === analysis?.id ? approval : null;
+  const currentOrderPlan = currentApproval && orderPlan?.approval_id === currentApproval.id
+    ? orderPlan
+    : null;
+  elements.buildOrderPlan.textContent = currentOrderPlan ? "주문 계획 생성됨" : "주문 계획 세우기";
   if (!analysis || proposal?.status !== "proposed") {
     elements.approvalStatus.textContent = !analysis
       ? "승인할 목표 포트폴리오 제안이 없습니다."
@@ -611,17 +622,24 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval) 
         : "변경 검토 완료 · 실행할 목표 비중 제안 없음";
     return;
   }
-  if (executionApproval?.order_plan_id === orderPlan?.id && approval?.analysis_id === analysis.id) {
+  if (executionApproval?.order_plan_id === currentOrderPlan?.id) {
     elements.approvalStatus.textContent = `통합 승인 완료 · ${new Date(executionApproval.approved_at).toLocaleString("ko-KR")} · KIS 주문 미전송`;
     elements.approvePortfolioChange.textContent = "승인 완료";
     return;
   }
-  if (approval?.analysis_id === analysis.id && orderPlan?.status === "BLOCKED") {
+  if (isPlanContextStale(analysis, snapshot)) {
+    elements.approvalStatus.textContent = "계좌 정보가 오래되어 지금은 승인할 수 없어요. 최신 잔고를 확인해 새 주문 계획을 준비해 주세요.";
+    elements.buildOrderPlan.textContent = "새 주문 계획 준비";
+    elements.buildOrderPlan.dataset.action = "refresh";
+    elements.buildOrderPlan.disabled = false;
+    return;
+  }
+  if (currentOrderPlan?.status === "BLOCKED") {
     elements.approvalStatus.textContent = "주문 계획이 리스크 검사에서 차단되어 실행 승인되지 않았습니다.";
     elements.approvePortfolioChange.textContent = "승인 불가";
     return;
   }
-  if (approval?.analysis_id === analysis.id && orderPlan) {
+  if (currentOrderPlan) {
     elements.approvalStatus.textContent = "이전 통합 승인이 중간 단계에서 멈췄습니다. 안전 검사를 다시 확인하고 완료할 수 있습니다.";
     elements.approvePortfolioChange.textContent = "승인";
     elements.approvePortfolioChange.dataset.analysisId = String(analysis.id);
@@ -645,7 +663,7 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval) 
   elements.approvePortfolioChange.disabled = false;
 }
 
-function renderOrderPlan(orderPlan, executionApproval) {
+function renderOrderPlan(orderPlan, executionApproval, snapshot) {
   elements.orderPlanBlockers.replaceChildren();
   elements.orderPlanOrders.replaceChildren();
   if (!orderPlan) {
@@ -658,11 +676,17 @@ function renderOrderPlan(orderPlan, executionApproval) {
 
   const plan = orderPlan.plan || {};
   const blocked = orderPlan.status === "BLOCKED";
+  const snapshotCapturedAt = Date.parse(snapshot?.captured_at);
+  const stale = !executionApproval
+    && (!snapshot
+      || orderPlan.snapshot_id !== snapshot.id
+      || !Number.isFinite(snapshotCapturedAt)
+      || Date.now() - snapshotCapturedAt > 30 * 60 * 1000);
   elements.orderPlanMeta.textContent = orderPlan.preview
     ? "승인 전 미리보기 · 저장되지 않음"
     : `승인 #${orderPlan.approval_id} · ${new Date(orderPlan.created_at).toLocaleString("ko-KR")}`;
-  elements.orderPlanStatus.textContent = blocked ? "BLOCKED" : "DRAFT";
-  elements.orderPlanStatus.className = `decision ${blocked ? "blocked" : "review"}`;
+  elements.orderPlanStatus.textContent = stale ? "갱신 필요" : blocked ? "BLOCKED" : "DRAFT";
+  elements.orderPlanStatus.className = `decision ${blocked || stale ? "blocked" : "review"}`;
 
   for (const message of plan.blockers || []) {
     const item = document.createElement("li");
@@ -691,6 +715,10 @@ function renderOrderPlan(orderPlan, executionApproval) {
 
   if (executionApproval?.order_plan_id === orderPlan.id) {
     elements.executionApprovalStatus.textContent = `실행 승인 완료 · ${new Date(executionApproval.approved_at).toLocaleString("ko-KR")} · KIS 주문 미전송`;
+    return;
+  }
+  if (stale) {
+    elements.executionApprovalStatus.textContent = "이 계획은 이전 계좌 정보를 기준으로 만들어졌어요. 새 주문 계획을 준비해 주세요.";
     return;
   }
   if (blocked) {
@@ -1001,8 +1029,8 @@ async function loadDashboard() {
       await operationHistoryResponse.json(),
     );
     renderSchedule(await scheduleResponse.json());
-    renderApproval(analysis, risk, approval, orderPlan, executionApproval);
-    renderOrderPlan(orderPlan, executionApproval);
+    renderApproval(analysis, risk, approval, orderPlan, executionApproval, latest);
+    renderOrderPlan(orderPlan, executionApproval, latest);
     renderOrderHistory(orders);
     renderOrderControl(orderControl);
   } catch {
@@ -1100,10 +1128,23 @@ elements.ordersEnabled.addEventListener("change", async () => {
 });
 elements.buildOrderPlan.addEventListener("click", async () => {
   const analysisId = Number(elements.buildOrderPlan.dataset.analysisId);
-  if (!analysisId) return;
+  const action = elements.buildOrderPlan.dataset.action;
+  if (action !== "refresh" && !analysisId) return;
   elements.buildOrderPlan.disabled = true;
-  elements.buildOrderPlan.textContent = "주문 계획 계산 중";
+  elements.buildOrderPlan.textContent = action === "refresh" ? "새 계획 준비 중" : "주문 계획 계산 중";
   try {
+    if (action === "refresh") {
+      const response = await fetch("/api/operations/shadow-run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "새 주문 계획 준비를 시작하지 못했어요.");
+      elements.approvalStatus.textContent = "최신 잔고를 확인하고 새 주문 계획을 준비하고 있어요. 잠시만 기다려 주세요.";
+      window.setTimeout(loadDashboard, 300);
+      return;
+    }
     const response = await fetch("/api/order-plans/preview", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1111,13 +1152,13 @@ elements.buildOrderPlan.addEventListener("click", async () => {
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "주문 계획을 만들지 못했습니다.");
-    renderOrderPlan(result, null);
+    renderOrderPlan(result, null, chartSnapshot);
     elements.buildOrderPlan.textContent = "주문 계획 다시 세우기";
   } catch (error) {
     elements.executionApprovalStatus.textContent = error.message;
     elements.buildOrderPlan.textContent = "주문 계획 세우기";
   } finally {
-    elements.buildOrderPlan.disabled = false;
+    if (action !== "refresh") elements.buildOrderPlan.disabled = false;
   }
 });
 elements.approvePortfolioChange.addEventListener("click", async () => {

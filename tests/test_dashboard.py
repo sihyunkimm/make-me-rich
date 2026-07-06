@@ -1,5 +1,5 @@
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import Event, Lock
 from unittest.mock import Mock, patch
@@ -9,6 +9,15 @@ from make_me_rich.config import KisSettings
 
 
 class DashboardHandlerTests(unittest.TestCase):
+    def test_stale_account_state_uses_actionable_message(self):
+        captured_at = (datetime.now(timezone.utc) - timedelta(minutes=31)).isoformat()
+        snapshot = {"captured_at": captured_at}
+
+        with self.assertRaisesRegex(ValueError, "최신 잔고.*새 주문 계획"):
+            DashboardHandler._ensure_account_state_current(
+                snapshot, snapshot, "주문 계획"
+            )
+
     def test_order_plan_preview_does_not_create_approvals_or_orders(self):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.server = Mock()

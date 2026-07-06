@@ -60,6 +60,9 @@ class WebAssetTests(unittest.TestCase):
 
     def test_order_plan_button_uses_preview_endpoint(self):
         self.assertIn('fetch("/api/order-plans/preview"', self.script)
+        self.assertIn('elements.buildOrderPlan.dataset.action = "refresh"', self.script)
+        self.assertIn('"새 주문 계획 준비"', self.script)
+        self.assertIn('fetch("/api/operations/shadow-run"', self.script)
         self.assertNotIn("이전 KIS 계좌총액", self.script)
 
     def test_asset_summary_uses_stable_nested_cards(self):

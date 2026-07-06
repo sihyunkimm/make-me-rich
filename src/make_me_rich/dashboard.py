@@ -421,7 +421,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 timezone.utc
             )
             if now - captured_at > timedelta(minutes=30):
-                raise ValueError(f"{subject} 계좌 스냅샷이 30분보다 오래되었습니다.")
+                raise ValueError(
+                    "계좌 정보가 오래되어 안전하게 승인할 수 없어요. "
+                    "최신 잔고를 확인한 뒤 새 주문 계획을 만들어 주세요."
+                )
         if DashboardHandler._account_state_signature(
             reference
         ) != DashboardHandler._account_state_signature(latest):
