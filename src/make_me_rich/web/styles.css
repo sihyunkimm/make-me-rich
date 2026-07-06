@@ -114,6 +114,10 @@ main { padding-bottom: 48px; }
 .status-copy { min-width: 0; gap: 9px; }
 .status-copy span:last-child { color: var(--muted); }
 .status-actions { gap: 8px; }
+.action-feedback { min-width: 220px; color: var(--muted); text-align: right; font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+.action-feedback[data-state="working"] { color: var(--amber); }
+.action-feedback[data-state="success"] { color: var(--green); }
+.action-feedback[data-state="error"] { color: var(--red); }
 .status-actions button { min-height: 30px; padding: 5px 10px; color: #334139; background: #f7f9f7; border-color: var(--border); font-size: 0.75rem; }
 .status-actions #sync-account { color: #fff; background: var(--green); border-color: var(--green); }
 .status-actions button:hover { filter: brightness(0.97); }
@@ -511,7 +515,8 @@ th:first-child, td:first-child { text-align: left; }
   .status-line { padding: 10px 18px; align-items: stretch; flex-direction: column; }
   .status-copy { flex-wrap: wrap; }
   .status-copy span:last-child { width: 100%; padding-left: 17px; }
-  .status-actions { justify-content: flex-end; }
+  .status-actions { flex-wrap: wrap; justify-content: flex-end; }
+  .action-feedback { width: 100%; min-width: 0; }
   .metrics { padding: 14px 18px; grid-template-columns: 1fr; }
   .metric { min-height: 0; padding: 15px; }
   .asset-summary-heading { align-items: stretch; }

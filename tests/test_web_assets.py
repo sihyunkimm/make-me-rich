@@ -24,6 +24,7 @@ class WebAssetTests(unittest.TestCase):
             "build-order-plan",
             "approve-portfolio-change",
             "overseas-currency-details",
+            "account-action-feedback",
         ):
             self.assertEqual(1, self.html.count(f'id="{element_id}"'))
 
@@ -41,6 +42,7 @@ class WebAssetTests(unittest.TestCase):
             "build-order-plan",
             "approve-portfolio-change",
             "overseas-currency-details",
+            "account-action-feedback",
         ):
             self.assertIn(f'querySelector("#{element_id}")', self.script)
 
@@ -85,6 +87,17 @@ class WebAssetTests(unittest.TestCase):
         self.assertIn('class="status-actions"', status)
         self.assertIn('id="sync-account"', status)
         self.assertIn('id="refresh"', status)
+        self.assertLess(
+            status.index('id="account-action-feedback"'),
+            status.index('id="refresh"'),
+        )
+
+    def test_account_actions_show_progress_and_completion_time(self):
+        self.assertIn('showAccountAction("화면 새로고침 중", "working")', self.script)
+        self.assertIn("화면 새로고침 완료", self.script)
+        self.assertIn('showAccountAction("계좌 동기화 진행 중", "working")', self.script)
+        self.assertIn("계좌 동기화 완료", self.script)
+        self.assertIn('toLocaleTimeString("ko-KR"', self.script)
 
 
 if __name__ == "__main__":

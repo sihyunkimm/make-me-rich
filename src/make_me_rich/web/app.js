@@ -24,6 +24,7 @@ const elements = {
   historyCount: document.querySelector("#history-count"),
   refresh: document.querySelector("#refresh"),
   syncAccount: document.querySelector("#sync-account"),
+  accountActionFeedback: document.querySelector("#account-action-feedback"),
   analysisMeta: document.querySelector("#analysis-meta"),
   analysisDecision: document.querySelector("#analysis-decision"),
   analysisSummary: document.querySelector("#analysis-summary"),
@@ -73,6 +74,15 @@ const money = (value, currency = "KRW") => {
   return currency === "KRW" ? `${amount}원` : `${currency} ${amount}`;
 };
 const quantity = (value) => `${number.format(Number(value || 0))}주`;
+const actionTime = () => new Date().toLocaleTimeString("ko-KR", {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+const showAccountAction = (message, state = "") => {
+  elements.accountActionFeedback.textContent = message;
+  elements.accountActionFeedback.dataset.state = state;
+};
 let chartSnapshot = null;
 let chartHistory = [];
 let operationPollTimer = null;
@@ -1035,16 +1045,25 @@ async function loadDashboard() {
     renderOrderPlan(orderPlan, executionApproval, latest);
     renderOrderHistory(orders);
     renderOrderControl(orderControl);
+    return true;
   } catch {
     elements.statusDot.className = "status-dot error";
     elements.statusLabel.textContent = "연결 오류";
     elements.capturedAt.textContent = "로컬 API 응답을 확인할 수 없습니다.";
+    return false;
   } finally {
     elements.refresh.disabled = false;
   }
 }
 
-elements.refresh.addEventListener("click", loadDashboard);
+elements.refresh.addEventListener("click", async () => {
+  showAccountAction("화면 새로고침 중", "working");
+  const loaded = await loadDashboard();
+  showAccountAction(
+    loaded ? `화면 새로고침 완료 · ${actionTime()}` : "화면 새로고침 실패",
+    loaded ? "success" : "error",
+  );
+});
 elements.runAnalysis.addEventListener("click", async () => {
   elements.runAnalysis.disabled = true;
   elements.runAnalysis.textContent = "AI 분석 시작 중";
@@ -1071,6 +1090,7 @@ window.addEventListener("resize", () => {
 });
 elements.syncAccount.addEventListener("click", async () => {
   elements.syncAccount.disabled = true;
+  showAccountAction("계좌 동기화 진행 중", "working");
   elements.statusDot.className = "status-dot warning";
   elements.statusLabel.textContent = "KIS 계좌 동기화 중";
   elements.capturedAt.textContent = "국내·해외 잔고를 읽고 있습니다.";
@@ -1082,11 +1102,13 @@ elements.syncAccount.addEventListener("click", async () => {
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "계좌 동기화에 실패했습니다.");
-    await loadDashboard();
+    if (!await loadDashboard()) throw new Error("동기화한 계좌 정보를 화면에 표시하지 못했습니다.");
+    showAccountAction(`계좌 동기화 완료 · ${actionTime()}`, "success");
   } catch (error) {
     elements.statusDot.className = "status-dot error";
     elements.statusLabel.textContent = "계좌 동기화 실패";
     elements.capturedAt.textContent = error.message;
+    showAccountAction("계좌 동기화 실패 · 다시 시도해 주세요", "error");
   } finally {
     elements.syncAccount.disabled = false;
   }
