@@ -528,7 +528,8 @@ class KisClient:
         request_headers = {"Content-Type": "application/json", "Accept": "application/json"}
         request_headers.update(headers or {})
         request = Request(url, data=data, headers=request_headers, method=method)
-        for attempt in range(3):
+        max_attempts = 5
+        for attempt in range(max_attempts):
             self._wait_for_rate_limit()
             try:
                 with urlopen(request, timeout=15) as raw_response:
@@ -538,6 +539,7 @@ class KisClient:
                     }
                     return KisResponse(response_body, response_headers)
             except HTTPError as exc:
+                detail: dict[str, Any] = {}
                 try:
                     detail = json.loads(exc.read().decode("utf-8"))
                     message = (
@@ -547,16 +549,19 @@ class KisClient:
                     )
                 except (UnicodeDecodeError, json.JSONDecodeError):
                     message = "HTTP 오류"
-                if "초당 거래건수" in message and attempt < 2:
+                rate_limited = "초당 거래건수" in message or str(
+                    detail.get("msg_cd") or ""
+                ) == "EGW00201"
+                if rate_limited and attempt < max_attempts - 1:
                     self._sleep(2.0 * (attempt + 1))
                     continue
-                if "초당 거래건수" in message:
+                if rate_limited:
                     raise KisApiError(
                         "KIS 요청이 몰려 조회를 잠시 멈췄어요. 잠시 후 다시 시도해 주세요."
                     ) from exc
                 raise KisApiError(f"KIS API HTTP {exc.code}: {message}") from exc
             except URLError as exc:
-                if attempt < 2:
+                if attempt < max_attempts - 1:
                     self._sleep(1.0 * (attempt + 1))
                     continue
                 raise KisApiError(

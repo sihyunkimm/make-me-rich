@@ -164,6 +164,7 @@ def _save_analysis(
     env_file: Path,
     max_context_age_minutes: int,
     risk_policy_path: Path | None = None,
+    risk_feedback: list[dict[str, str]] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     ollama_settings = OllamaSettings.from_env(env_file)
     stored_context = store.latest_research_context()
@@ -184,7 +185,10 @@ def _save_analysis(
             "require_source_attribution": policy.require_source_attribution,
         }
     analysis = OllamaClient(ollama_settings).analyze_snapshot(
-        snapshot, research_context, risk_constraints
+        snapshot,
+        research_context,
+        risk_constraints,
+        risk_feedback,
     )
     analysis_id = store.save_analysis(
         snapshot["id"],
@@ -267,15 +271,39 @@ def _run_shadow(args: argparse.Namespace) -> None:
             args.max_context_age_minutes,
             args.risk_policy,
         )
-        if analysis["result"].get("proposal", {}).get("status") == "proposed":
+        for attempt in range(2):
+            proposal = analysis["result"].get("proposal", {})
+            if proposal.get("status") != "proposed":
+                break
             store.update_operation(operation_id, "risk_checking")
             _add_market_context(client, snapshot["positions"])
             _save_proposal_risk_evaluation(
                 store,
                 snapshot,
-                analysis["result"]["proposal"],
+                proposal,
                 args.risk_policy,
                 analysis_id=analysis_id,
+            )
+            evaluation = store.latest_risk_evaluation()
+            if evaluation and evaluation["passed"]:
+                break
+            if attempt == 1:
+                break
+            violations = evaluation.get("violations", []) if evaluation else []
+            store.update_operation(operation_id, "revising_analysis")
+            analysis_id, analysis = _save_analysis(
+                store,
+                snapshot,
+                args.env_file,
+                args.max_context_age_minutes,
+                args.risk_policy,
+                risk_feedback=[
+                    {
+                        "code": str(item.get("code") or "risk_violation"),
+                        "message": str(item.get("message") or "리스크 기준 위반"),
+                    }
+                    for item in violations
+                ],
             )
         store.complete_operation(operation_id, analysis_id=analysis_id)
     except Exception as exc:

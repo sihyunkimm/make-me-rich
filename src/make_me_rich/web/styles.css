@@ -97,23 +97,6 @@ button:focus-visible { outline: 3px solid #d4a63d; outline-offset: 2px; }
 
 main { padding-bottom: 48px; }
 
-.status-line {
-  min-height: 44px;
-  padding: 11px clamp(20px, 4vw, 64px);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 9px;
-  color: #334139;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-  font-size: 0.82rem;
-}
-
-.status-copy, .status-actions { display: flex; align-items: center; }
-.status-copy { min-width: 0; gap: 9px; }
-.status-copy span:last-child { color: var(--muted); }
-.status-actions { gap: 8px; }
 .workflow-feedback { width: min(430px, 34vw); display: flex; flex-direction: column; align-items: stretch; gap: 5px; }
 .action-feedback { min-height: 1em; color: var(--muted); text-align: right; font-size: 0.75rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .action-feedback[data-state="working"] { color: var(--amber); }
@@ -125,10 +108,6 @@ main { padding-bottom: 48px; }
 .workflow-steps li.completed { color: var(--green); border-color: var(--green); }
 .workflow-steps li.active { color: var(--amber); font-weight: 700; border-color: #d4a63d; }
 .workflow-steps li.error { color: var(--red); font-weight: 700; border-color: var(--red); }
-.status-actions button { min-height: 30px; padding: 5px 10px; color: #334139; background: #f7f9f7; border-color: var(--border); font-size: 0.75rem; }
-.status-actions #sync-account { color: #fff; background: var(--green); border-color: var(--green); }
-.status-actions button:hover { filter: brightness(0.97); }
-
 .status-dot {
   width: 8px;
   height: 8px;
@@ -170,6 +149,17 @@ main { padding-bottom: 48px; }
 .asset-summary { gap: 14px; }
 .asset-summary-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
 .asset-summary-heading > div:first-child { display: flex; flex-direction: column; }
+.asset-data-status { align-items: center; gap: 6px !important; }
+.asset-data-status b { color: #334139; }
+.asset-data-status i { display: inline-block; }
+.asset-summary-tools { display: flex; align-items: flex-start; gap: 16px; }
+.sync-control { min-width: 138px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.sync-control span { min-height: 1em; color: var(--muted); text-align: right; font-size: 0.68rem; }
+.sync-control span[data-state="working"] { color: var(--amber); }
+.sync-control span[data-state="success"] { color: var(--green); }
+.sync-control span[data-state="error"] { color: var(--red); }
+.sync-control button { min-height: 30px; padding: 5px 11px; color: #fff; background: var(--green); border-color: var(--green); font-size: 0.74rem; }
+.sync-control button:hover { filter: brightness(0.96); }
 .cash-summary { min-width: 120px; padding-left: 16px; text-align: right; border-left: 1px solid var(--border); }
 .cash-summary strong { display: block; margin-top: 3px; font-size: 1.15rem; }
 .cash-summary small { justify-content: flex-end; }
@@ -333,6 +323,7 @@ main { padding-bottom: 48px; }
   border-top: 1px solid var(--border);
 }
 .proposal-approval p { max-width: 520px; margin: 0; text-align: right; line-height: 1.55; font-size: 0.76rem; }
+.proposal-approval .workflow-feedback { flex: 1 1 360px; max-width: 430px; }
 .proposal-approval button { min-width: 122px; background: var(--green); border-color: var(--green); transition: transform 140ms ease, box-shadow 140ms ease, background 140ms ease; }
 .proposal-approval button:not(:disabled):hover { transform: translateY(-1px); box-shadow: 0 7px 16px rgba(23, 107, 69, 0.16); }
 .proposal-approval button:focus-visible { outline: 3px solid rgba(23, 107, 69, 0.2); outline-offset: 2px; }
@@ -519,14 +510,11 @@ th:first-child, td:first-child { text-align: left; }
   .product-name { display: none; }
   h1 { font-size: 1.08rem; }
   .environment { min-width: 52px; }
-  .status-line { padding: 10px 18px; align-items: stretch; flex-direction: column; }
-  .status-copy { flex-wrap: wrap; }
-  .status-copy span:last-child { width: 100%; padding-left: 17px; }
-  .status-actions { flex-wrap: wrap; justify-content: flex-end; }
-  .workflow-feedback { width: 100%; }
   .metrics { padding: 14px 18px; grid-template-columns: 1fr; }
   .metric { min-height: 0; padding: 15px; }
   .asset-summary-heading { align-items: stretch; }
+  .asset-summary-tools { flex-direction: column-reverse; align-items: flex-end; }
+  .sync-control { min-width: 0; }
   .asset-split { grid-template-columns: 1fr; }
   .currency-details { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
   .home-grid { width: calc(100% - 36px); grid-template-columns: 1fr; }
@@ -556,6 +544,7 @@ th:first-child, td:first-child { text-align: left; }
   .proposal-sources { justify-content: flex-start; }
   .proposal-approval { align-items: stretch; flex-direction: column; }
   .proposal-approval p { text-align: left; }
+  .proposal-approval .workflow-feedback { width: 100%; max-width: none; flex-basis: auto; }
   .analysis-history li { grid-template-columns: 1fr auto auto; gap: 7px 12px; }
   .analysis-history li > span:last-child { grid-column: 1 / -1; }
   .risk-result { flex-direction: column; gap: 8px; }

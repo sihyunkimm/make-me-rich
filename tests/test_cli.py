@@ -305,7 +305,7 @@ poll_interval_seconds = 30
                 _save_analysis(store, store.latest(), Path(".env"), 120)
 
             ollama_client.return_value.analyze_snapshot.assert_called_once_with(
-                store.latest(), context, None
+                store.latest(), context, None, None
             )
             self.assertEqual(snapshot_id, store.latest_analysis()["snapshot_id"])
 
@@ -551,6 +551,123 @@ allow_ai_policy_changes = false
             self.assertEqual("failed", run["status"])
             self.assertEqual("collecting_snapshot", run["stage"])
             self.assertEqual("잔고 조회 실패", run["error"])
+
+    def test_shadow_run_reasks_ollama_after_risk_violation(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            database = root / "shadow.db"
+            base_result = {
+                "decision": "review",
+                "summary": "목표 비중을 제안했습니다.",
+                "confidence": 0.8,
+                "observations": [],
+                "risks": [],
+                "data_gaps": [],
+            }
+            first = {
+                "response_id": "first",
+                "model": "qwen3:8b",
+                "result": {
+                    **base_result,
+                    "proposal": {
+                        "status": "proposed",
+                        "cash_weight": 0.6,
+                        "allocations": [
+                            {
+                                "symbol": "005930",
+                                "market": "KRX",
+                                "currency": "KRW",
+                                "target_weight": 0.4,
+                                "rationale": "초기 제안",
+                                "source_urls": ["https://example.com"],
+                            }
+                        ],
+                    },
+                },
+            }
+            corrected = {
+                "response_id": "corrected",
+                "model": "qwen3:8b",
+                "result": {
+                    **base_result,
+                    "proposal": {
+                        "status": "proposed",
+                        "cash_weight": 0.9,
+                        "allocations": [
+                            {
+                                "symbol": "005930",
+                                "market": "KRX",
+                                "currency": "KRW",
+                                "target_weight": 0.1,
+                                "rationale": "한도 반영",
+                                "source_urls": ["https://example.com"],
+                            }
+                        ],
+                    },
+                },
+            }
+
+            def add_market_context(_client, positions):
+                for position in positions:
+                    position["market_data"] = {
+                        "price": "100000",
+                        "captured_at": datetime.now(timezone.utc).isoformat(),
+                    }
+
+            with (
+                patch(
+                    "make_me_rich.cli.KisSettings.from_env",
+                    return_value=KisSettings("paper", "key", "secret", "12345678"),
+                ),
+                patch("make_me_rich.cli.KisClient"),
+                patch("make_me_rich.cli.ensure_ollama_running"),
+                patch(
+                    "make_me_rich.cli._collect_snapshot",
+                    return_value={
+                        "positions": [
+                            {
+                                "pdno": "005930",
+                                "hldg_qty": "0",
+                                "market": "KRX",
+                                "currency": "KRW",
+                                "scope": "domestic",
+                                "eligible_for_proposal": True,
+                            }
+                        ],
+                        "summary": [{"tot_evlu_amt": "10000000"}],
+                    },
+                ),
+                patch(
+                    "make_me_rich.cli._add_market_context",
+                    side_effect=add_market_context,
+                ),
+                patch(
+                    "make_me_rich.cli.OllamaSettings.from_env",
+                    return_value=OllamaSettings(),
+                ),
+                patch("make_me_rich.cli.OllamaClient") as ollama_client,
+            ):
+                ollama_client.return_value.analyze_snapshot.side_effect = [
+                    first,
+                    corrected,
+                ]
+                exit_code = main(
+                    [
+                        "shadow-run",
+                        "--db",
+                        str(database),
+                        "--universe-config",
+                        str(root / "missing-universe.toml"),
+                        "--official-research-config",
+                        str(root / "missing-official.toml"),
+                    ]
+                )
+
+            self.assertEqual(0, exit_code)
+            self.assertEqual(2, ollama_client.return_value.analyze_snapshot.call_count)
+            feedback = ollama_client.return_value.analyze_snapshot.call_args_list[1].args[3]
+            self.assertTrue(any("한도를 초과" in item["message"] for item in feedback))
+            self.assertTrue(SnapshotStore(database).latest_risk_evaluation()["passed"])
 
     def test_shadow_run_records_ollama_start_failure(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

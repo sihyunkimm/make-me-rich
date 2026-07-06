@@ -159,6 +159,7 @@ class OllamaClient:
         snapshot: dict[str, Any],
         research_context: dict[str, Any] | None = None,
         risk_constraints: dict[str, Any] | None = None,
+        risk_feedback: list[dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         held_positions = [
             position
@@ -180,6 +181,7 @@ class OllamaClient:
             "account_snapshot": snapshot,
             "research_context": research_context,
             "risk_constraints": risk_constraints,
+            "risk_feedback": risk_feedback,
         }
         instructions = (
                     "당신은 읽기 전용 포트폴리오 리스크 분석가다. 제공된 계좌 스냅샷만 사용한다. "
@@ -196,6 +198,8 @@ class OllamaClient:
                     "후보 종목에 한정한 목표 비중을 proposal로 제안한다. 입력에 없는 종목을 추가하지 "
                     "않으며 각 제안은 입력에 있는 source URL을 근거로 포함한다. "
                     "제안이 없으면 proposal.status를 none, allocations를 빈 배열로 작성한다. "
+                    "risk_feedback이 있으면 이전 제안이 사전 검사에서 막힌 이유다. 같은 위반을 반복하지 말고 "
+                    "risk_constraints 안에서 목표 비중과 현금 비중을 수정한 새 제안을 작성한다. "
                     "proposal은 주문이 아니며 매수·매도 수량이나 주문 유형을 생성하지 않는다. "
                     "결과는 한국어로 작성한다."
         )

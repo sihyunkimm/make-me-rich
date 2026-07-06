@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Make Me Rich</title>
-  <link rel="stylesheet" href="/styles.css?v=18">
+  <link rel="stylesheet" href="/styles.css?v=19">
 </head>
 <body>
   <header class="topbar">
@@ -22,39 +22,28 @@
   </header>
 
   <main>
-    <section class="status-line" aria-live="polite">
-      <div class="status-copy">
-        <span id="status-dot" class="status-dot"></span>
-        <strong id="status-label">데이터 확인 중</strong>
-        <span id="captured-at">최근 수집 시각을 불러오고 있습니다.</span>
-      </div>
-      <div class="status-actions">
-        <div class="workflow-feedback">
-          <span id="account-action-feedback" class="action-feedback" role="status"></span>
-          <ol id="plan-workflow-steps" class="workflow-steps" hidden>
-            <li data-step="ollama">Ollama</li>
-            <li data-step="account">계좌</li>
-            <li data-step="research">자료</li>
-            <li data-step="analysis">분석</li>
-            <li data-step="plan">계획</li>
-          </ol>
-        </div>
-        <button id="refresh" type="button">화면 새로고침</button>
-        <button id="sync-account" type="button">계좌 동기화</button>
-      </div>
-    </section>
-
     <section class="metrics" aria-label="계좌 요약">
       <article class="metric asset-summary">
         <div class="asset-summary-heading">
           <div>
             <span>총 자산</span>
             <strong id="total-value">-</strong>
+            <small class="asset-data-status">
+              <i id="status-dot" class="status-dot"></i>
+              <b id="status-label">데이터 확인 중</b>
+              <span id="captured-at">최근 수집 시각을 불러오고 있습니다.</span>
+            </small>
           </div>
-          <div class="cash-summary">
-            <span>현금 비중</span>
-            <strong id="cash-weight">-</strong>
-            <small id="cash-position-note"></small>
+          <div class="asset-summary-tools">
+            <div class="sync-control">
+              <span id="sync-feedback" role="status"></span>
+              <button id="sync-account" type="button">계좌 동기화</button>
+            </div>
+            <div class="cash-summary">
+              <span>현금 비중</span>
+              <strong id="cash-weight">-</strong>
+              <small id="cash-position-note"></small>
+            </div>
           </div>
         </div>
         <div class="asset-split">
@@ -132,6 +121,16 @@
           </ol>
           <div class="proposal-approval">
             <p id="approval-status" class="muted">승인할 제안을 확인하고 있습니다.</p>
+            <div class="workflow-feedback">
+              <span id="account-action-feedback" class="action-feedback" role="status"></span>
+              <ol id="plan-workflow-steps" class="workflow-steps" hidden>
+                <li data-step="ollama">Ollama</li>
+                <li data-step="account">계좌</li>
+                <li data-step="research">자료</li>
+                <li data-step="analysis">분석</li>
+                <li data-step="plan">계획</li>
+              </ol>
+            </div>
             <button id="build-order-plan" type="button" disabled>주문 계획 세우기</button>
             <button id="approve-portfolio-change" type="button" disabled>승인</button>
           </div>
@@ -293,6 +292,6 @@
     </section>
   </main>
 
-  <script src="/app.js?v=28"></script>
+  <script src="/app.js?v=31"></script>
 </body>
 </html>

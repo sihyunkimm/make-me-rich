@@ -119,6 +119,41 @@ class OllamaClientTests(unittest.TestCase):
         self.assertEqual(constraints, analysis_input["risk_constraints"])
         self.assertIn("첫 목표 포트폴리오", payload["messages"][0]["content"])
 
+    def test_risk_feedback_is_sent_for_revised_proposal(self):
+        result = {
+            "decision": "hold",
+            "summary": "한도에 맞게 수정했습니다.",
+            "confidence": 0.5,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": self.empty_proposal(),
+        }
+        self.client._request_json = Mock(
+            return_value={
+                "model": "qwen3:8b",
+                "message": {"role": "assistant", "content": json.dumps(result)},
+            }
+        )
+        feedback = [
+            {
+                "code": "max_position_weight",
+                "message": "AAPL 목표 비중 40%가 한도를 초과합니다.",
+            }
+        ]
+
+        self.client.analyze_snapshot(
+            {"positions": []},
+            None,
+            {"max_position_weight": 0.1},
+            feedback,
+        )
+
+        payload = self.client._request_json.call_args.args[0]
+        analysis_input = json.loads(payload["messages"][1]["content"])
+        self.assertEqual(feedback, analysis_input["risk_feedback"])
+        self.assertIn("같은 위반을 반복하지 말고", payload["messages"][0]["content"])
+
     def test_missing_output_text_is_rejected(self):
         with self.assertRaisesRegex(OllamaApiError, "분석 텍스트"):
             self.client._extract_output_text({"message": {"content": ""}})

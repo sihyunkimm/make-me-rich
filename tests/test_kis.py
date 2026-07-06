@@ -320,7 +320,7 @@ class KisClientTests(unittest.TestCase):
             self.client._request_json("GET", "/test")
 
         self.assertEqual(
-            [1.0, 2.0],
+            [1.0, 2.0, 3.0, 4.0],
             [item.args[0] for item in self.client._sleep.call_args_list],
         )
 

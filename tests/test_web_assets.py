@@ -26,6 +26,7 @@ class WebAssetTests(unittest.TestCase):
             "overseas-currency-details",
             "account-action-feedback",
             "plan-workflow-steps",
+            "sync-feedback",
         ):
             self.assertEqual(1, self.html.count(f'id="{element_id}"'))
 
@@ -45,6 +46,7 @@ class WebAssetTests(unittest.TestCase):
             "overseas-currency-details",
             "account-action-feedback",
             "plan-workflow-steps",
+            "sync-feedback",
         ):
             self.assertIn(f'querySelector("#{element_id}")', self.script)
 
@@ -61,6 +63,7 @@ class WebAssetTests(unittest.TestCase):
         self.assertIn('fetch("/api/portfolio-changes/approve"', self.script)
         self.assertNotIn('fetch("/api/approvals"', self.script)
         self.assertNotIn('fetch("/api/execution-approvals"', self.script)
+        self.assertIn("executionApproval\n    && currentOrderPlan", self.script)
 
     def test_order_plan_button_uses_preview_endpoint(self):
         self.assertIn('fetch("/api/order-plans/preview"', self.script)
@@ -77,33 +80,37 @@ class WebAssetTests(unittest.TestCase):
             r'id="approve-portfolio-change"[^>]*>([^<]+)', self.html
         ).group(1))
 
-    def test_account_data_actions_are_grouped_with_collection_status(self):
+    def test_account_sync_is_in_asset_summary_without_refresh_row(self):
         header = self.html[self.html.index('<header class="topbar">'):self.html.index("</header>")]
-        status = self.html[
-            self.html.index('<section class="status-line"'):
-            self.html.index('<section class="metrics"')
+        asset_summary = self.html[
+            self.html.index('<article class="metric asset-summary"'):
+            self.html.index('<article class="metric performance-summary"')
         ]
 
         self.assertNotIn('id="sync-account"', header)
-        self.assertNotIn('id="refresh"', header)
-        self.assertIn('class="status-actions"', status)
-        self.assertIn('id="sync-account"', status)
-        self.assertIn('id="refresh"', status)
-        self.assertLess(
-            status.index('id="account-action-feedback"'),
-            status.index('id="refresh"'),
-        )
+        self.assertNotIn('class="status-line"', self.html)
+        self.assertNotIn('id="refresh"', self.html)
+        self.assertIn('id="sync-account"', asset_summary)
+        self.assertIn('id="sync-feedback"', asset_summary)
 
-    def test_account_actions_show_progress_and_completion_time(self):
-        self.assertIn('showAccountAction("화면 새로고침 중", "working")', self.script)
-        self.assertIn("화면 새로고침 완료", self.script)
-        self.assertIn('showAccountAction("계좌 동기화 진행 중", "working")', self.script)
-        self.assertIn("계좌 동기화 완료", self.script)
+    def test_account_sync_shows_progress_and_completion_time(self):
+        self.assertNotIn("elements.refresh", self.script)
+        self.assertIn('showSyncFeedback("동기화 중", "working")', self.script)
+        self.assertIn("showSyncFeedback(`완료 · ${actionTime()}`", self.script)
         self.assertIn('toLocaleTimeString("ko-KR"', self.script)
 
     def test_new_order_plan_shows_one_place_workflow_progress(self):
         for stage in ("ollama", "account", "research", "analysis", "plan"):
             self.assertIn(f'data-step="{stage}"', self.html)
+        proposal = self.html[
+            self.html.index('<div class="proposal-approval">'):
+            self.html.index('<div class="action-risk">')
+        ]
+        self.assertIn('id="plan-workflow-steps"', proposal)
+        self.assertLess(
+            proposal.index('id="plan-workflow-steps"'),
+            proposal.index('id="build-order-plan"'),
+        )
         handler = self.script[
             self.script.index('elements.buildOrderPlan.addEventListener("click"'):
             self.script.index('elements.approvePortfolioChange.addEventListener("click"')
@@ -112,9 +119,12 @@ class WebAssetTests(unittest.TestCase):
         self.assertIn('showAccountAction("새 주문 계획 · Ollama 확인 중"', handler)
         self.assertNotIn('fetch("/api/account/sync"', handler)
         self.assertIn("starting_ollama", self.script)
+        self.assertIn("revising_analysis", self.script)
         self.assertIn("latest.error", self.script)
         self.assertIn("진행 상태 연결이 잠시 끊겼어요", self.script)
         self.assertIn("주문 계획 중단", self.script)
+        self.assertIn("friendlyOperationError", self.script)
+        self.assertNotIn("config/schedule.toml 파일이 필요합니다", self.script)
 
 
 if __name__ == "__main__":

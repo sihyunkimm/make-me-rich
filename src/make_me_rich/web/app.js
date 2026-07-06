@@ -22,8 +22,8 @@ const elements = {
   emptyState: document.querySelector("#empty-state"),
   history: document.querySelector("#history"),
   historyCount: document.querySelector("#history-count"),
-  refresh: document.querySelector("#refresh"),
   syncAccount: document.querySelector("#sync-account"),
+  syncFeedback: document.querySelector("#sync-feedback"),
   accountActionFeedback: document.querySelector("#account-action-feedback"),
   planWorkflowSteps: document.querySelector("#plan-workflow-steps"),
   analysisMeta: document.querySelector("#analysis-meta"),
@@ -88,6 +88,7 @@ const operationWorkflowStage = {
   collecting_research: "research",
   enriching_market_data: "research",
   analyzing: "analysis",
+  revising_analysis: "analysis",
   risk_checking: "plan",
   completed: "plan",
 };
@@ -104,6 +105,20 @@ const showAccountAction = (message, state = "", workflowStage = "") => {
         ? state === "error" ? "error" : "active"
         : "";
   }
+};
+const showSyncFeedback = (message, state = "") => {
+  elements.syncFeedback.textContent = message;
+  elements.syncFeedback.dataset.state = state;
+};
+const friendlyOperationError = (error) => {
+  const message = String(error || "");
+  if (message.includes("초당 거래건수") || message.includes("KIS 요청이 몰려")) {
+    return "KIS 조회가 지연됐어요. 잠시 뒤 다시 시도해 주세요.";
+  }
+  if (message.includes("WinError") || message.includes("Failed to fetch")) {
+    return "서비스 연결이 잠시 지연됐어요. 자동으로 다시 확인하고 있습니다.";
+  }
+  return message || "작업을 완료하지 못했어요. 잠시 뒤 다시 시도해 주세요.";
 };
 let chartSnapshot = null;
 let chartHistory = [];
@@ -475,6 +490,7 @@ function renderOperations(latest, history, risk) {
     reconciling_orders: "체결 대조",
     enriching_market_data: "시세 보강",
     analyzing: "AI 분석",
+    revising_analysis: "AI 제안 수정",
     risk_checking: "제안 리스크 검사",
     completed: "완료",
   };
@@ -487,10 +503,12 @@ function renderOperations(latest, history, risk) {
     elements.operationSummary.textContent = "저장된 자동 운용 실행이 없습니다.";
     elements.runAnalysis.disabled = false;
     elements.runAnalysis.textContent = "AI 분석 실행";
+    elements.syncAccount.disabled = false;
     return;
   }
 
   const running = latest.status === "running";
+  elements.syncAccount.disabled = running;
   elements.runAnalysis.disabled = running;
   elements.runAnalysis.textContent = running ? "AI 분석 실행 중" : "AI 분석 실행";
   if (running && !operationPollTimer) {
@@ -507,10 +525,11 @@ function renderOperations(latest, history, risk) {
   elements.operationStatus.textContent = statusLabels[latest.status] || latest.status.toUpperCase();
   elements.operationStatus.className = `decision ${statusClasses[latest.status] || ""}`;
   if (latest.status === "failed") {
-    elements.operationSummary.textContent = `${stageLabels[latest.stage] || latest.stage} 실패 · ${latest.error || "원인 미상"}`;
+    const friendlyError = friendlyOperationError(latest.error);
+    elements.operationSummary.textContent = `${stageLabels[latest.stage] || latest.stage} 중단 · ${friendlyError}`;
     if (latest.command === "shadow-run") {
       showAccountAction(
-        `${stageLabels[latest.stage] || latest.stage} 실패 · ${latest.error || "원인을 확인할 수 없어요."}`,
+        `${stageLabels[latest.stage] || latest.stage} 중단 · ${friendlyError}`,
         "error",
         operationWorkflowStage[latest.stage] || "ollama",
       );
@@ -562,7 +581,8 @@ function renderOperations(latest, history, risk) {
       ? `${Math.max(0, Math.round((completed - started) / 1000))}초`
       : "진행 중";
     const detail = operation.error
-      || [operation.snapshot_id ? `스냅샷 #${operation.snapshot_id}` : null, operation.analysis_id ? `분석 #${operation.analysis_id}` : null]
+      ? friendlyOperationError(operation.error)
+      : [operation.snapshot_id ? `스냅샷 #${operation.snapshot_id}` : null, operation.analysis_id ? `분석 #${operation.analysis_id}` : null]
         .filter(Boolean)
         .join(" · ")
       || stageLabels[operation.stage]
@@ -586,8 +606,8 @@ function renderOperations(latest, history, risk) {
 function renderSchedule(schedule) {
   if (!schedule?.configured) {
     elements.scheduleSummary.textContent = schedule?.error
-      ? `스케줄 오류 · ${schedule.error}`
-      : "스케줄 미설정 · config/schedule.toml 파일이 필요합니다.";
+      ? "자동 실행 설정을 확인해 주세요."
+      : "자동 실행 꺼짐";
     return;
   }
   const weekdays = schedule.weekdays.length === 5
@@ -696,7 +716,11 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
         : "변경 검토 완료 · 실행할 목표 비중 제안 없음";
     return;
   }
-  if (executionApproval?.order_plan_id === currentOrderPlan?.id) {
+  if (
+    executionApproval
+    && currentOrderPlan
+    && executionApproval.order_plan_id === currentOrderPlan.id
+  ) {
     elements.approvalStatus.textContent = `통합 승인 완료 · ${new Date(executionApproval.approved_at).toLocaleString("ko-KR")} · KIS 주문 미전송`;
     elements.approvePortfolioChange.textContent = "승인 완료";
     return;
@@ -1018,7 +1042,6 @@ function renderAuditHistory(events) {
 }
 
 async function loadDashboard() {
-  elements.refresh.disabled = true;
   try {
     const [
       latestResponse,
@@ -1163,7 +1186,7 @@ async function loadDashboard() {
   } catch (error) {
     elements.statusDot.className = "status-dot error";
     elements.statusLabel.textContent = "연결 오류";
-    elements.capturedAt.textContent = error.message || "로컬 API 응답을 확인할 수 없습니다.";
+    elements.capturedAt.textContent = friendlyOperationError(error.message);
     if (planWorkflowRequested) {
       if (planWorkflowRetryCount < 5) {
         planWorkflowRetryCount += 1;
@@ -1186,19 +1209,8 @@ async function loadDashboard() {
       }
     }
     return false;
-  } finally {
-    elements.refresh.disabled = false;
   }
 }
-
-elements.refresh.addEventListener("click", async () => {
-  showAccountAction("화면 새로고침 중", "working");
-  const loaded = await loadDashboard();
-  showAccountAction(
-    loaded ? `화면 새로고침 완료 · ${actionTime()}` : "화면 새로고침 실패",
-    loaded ? "success" : "error",
-  );
-});
 elements.runAnalysis.addEventListener("click", async () => {
   elements.runAnalysis.disabled = true;
   elements.runAnalysis.textContent = "AI 분석 시작 중";
@@ -1213,7 +1225,7 @@ elements.runAnalysis.addEventListener("click", async () => {
     if (!response.ok) throw new Error(result.error || "AI 분석을 시작하지 못했습니다.");
     window.setTimeout(loadDashboard, 300);
   } catch (error) {
-    elements.operationSummary.textContent = error.message;
+    elements.operationSummary.textContent = friendlyOperationError(error.message);
     elements.runAnalysis.disabled = false;
     elements.runAnalysis.textContent = "AI 분석 실행";
   }
@@ -1225,7 +1237,7 @@ window.addEventListener("resize", () => {
 });
 elements.syncAccount.addEventListener("click", async () => {
   elements.syncAccount.disabled = true;
-  showAccountAction("계좌 동기화 진행 중", "working");
+  showSyncFeedback("동기화 중", "working");
   elements.statusDot.className = "status-dot warning";
   elements.statusLabel.textContent = "KIS 계좌 동기화 중";
   elements.capturedAt.textContent = "국내·해외 잔고를 읽고 있습니다.";
@@ -1238,12 +1250,12 @@ elements.syncAccount.addEventListener("click", async () => {
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "계좌 동기화에 실패했습니다.");
     if (!await loadDashboard()) throw new Error("동기화한 계좌 정보를 화면에 표시하지 못했습니다.");
-    showAccountAction(`계좌 동기화 완료 · ${actionTime()}`, "success");
+    showSyncFeedback(`완료 · ${actionTime()}`, "success");
   } catch (error) {
     elements.statusDot.className = "status-dot error";
-    elements.statusLabel.textContent = "계좌 동기화 실패";
-    elements.capturedAt.textContent = error.message;
-    showAccountAction("계좌 동기화 실패 · 다시 시도해 주세요", "error");
+    elements.statusLabel.textContent = "동기화 지연";
+    elements.capturedAt.textContent = "마지막으로 확인된 계좌 정보를 표시하고 있습니다.";
+    showSyncFeedback("잠시 후 다시 시도", "error");
   } finally {
     elements.syncAccount.disabled = false;
   }
