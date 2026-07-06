@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from make_me_rich.kis import KisClient
@@ -66,7 +67,18 @@ def normalize_overseas_cash(cash: list[dict[str, Any]]) -> list[dict[str, Any]]:
         }
         for item in cash
         if item.get("crcy_cd")
+        and (
+            _nonzero(item.get("frcr_dncl_amt_2"))
+            or _nonzero(item.get("frcr_evlu_amt2"))
+        )
     ]
+
+
+def _nonzero(value: object) -> bool:
+    try:
+        return Decimal(str(value or "0")) != 0
+    except (InvalidOperation, ValueError):
+        return False
 
 
 def add_overseas_krw_values(

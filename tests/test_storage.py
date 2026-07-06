@@ -106,9 +106,16 @@ class SnapshotStoreTests(unittest.TestCase):
                 "positions": [],
                 "summary": [{"tot_evlu_amt": "10000000"}],
                 "overseas_summary": [
-                    {"frcr_evlu_tota": "0", "tot_asst_amt": "390764500"}
+                    {"frcr_evlu_tota": "390764500", "tot_asst_amt": "390764500"}
                 ],
-                "overseas_cash": [],
+                "overseas_cash": [
+                    {
+                        "currency": "USD",
+                        "amount": "0",
+                        "krw_amount": "0",
+                        "exchange_rate": "1500",
+                    }
+                ],
             },
             "paper",
         )
@@ -121,6 +128,34 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual("390764500", snapshot["overseas_reported_total_amount"])
         self.assertEqual("10000000", snapshot["cash_evaluation_amount"])
         self.assertEqual(1.0, snapshot["cash_weight"])
+
+    def test_overseas_total_uses_detailed_cash_and_positions_only(self):
+        self.store.save_balance(
+            {
+                "positions": [
+                    {
+                        "pdno": "AAPL",
+                        "scope": "overseas",
+                        "currency": "USD",
+                        "hldg_qty": "2",
+                        "krw_evaluation_amount": "400000",
+                    }
+                ],
+                "summary": [{"tot_evlu_amt": "1000000"}],
+                "overseas_summary": [
+                    {"frcr_evlu_tota": "999999999", "tot_asst_amt": "999999999"}
+                ],
+                "overseas_cash": [
+                    {"currency": "USD", "amount": "100", "krw_amount": "150000"}
+                ],
+            },
+            "paper",
+        )
+
+        snapshot = self.store.latest()
+
+        self.assertEqual("550000", snapshot["overseas_evaluation_amount"])
+        self.assertEqual("1550000", snapshot["total_evaluation_amount"])
 
     def test_snapshot_combines_domestic_and_overseas_krw_totals(self):
         self.store.save_balance(

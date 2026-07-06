@@ -255,6 +255,10 @@ class SnapshotStore:
         overseas_summary = balance.get("overseas_summary") or [{}]
         overseas_totals = overseas_summary[0]
         overseas_cash = balance.get("overseas_cash") or []
+        positions = balance.get("positions") or []
+        overseas_evaluation = self._verified_overseas_amount(
+            {"cash": overseas_cash}, positions
+        )
         timestamp = captured_at or datetime.now(timezone.utc)
         with self._connect() as connection:
             cursor = connection.execute(
@@ -276,11 +280,15 @@ class SnapshotStore:
                     environment,
                     str(totals.get("tot_evlu_amt") or "0"),
                     str(totals.get("evlu_pfls_smtl_amt") or "0"),
-                    str(overseas_totals.get("frcr_evlu_tota") or "0"),
-                    str(overseas_totals.get("tot_evlu_pfls_amt") or "0"),
+                    overseas_evaluation,
+                    (
+                        str(overseas_totals.get("tot_evlu_pfls_amt") or "0")
+                        if Decimal(overseas_evaluation) != 0
+                        else "0"
+                    ),
                     json.dumps({"cash": overseas_cash}, ensure_ascii=False),
                     str(overseas_totals.get("tot_asst_amt") or "0"),
-                    json.dumps(balance.get("positions") or [], ensure_ascii=False),
+                    json.dumps(positions, ensure_ascii=False),
                 ),
             )
             snapshot_id = int(cursor.lastrowid)
@@ -894,9 +902,7 @@ class SnapshotStore:
             rows = connection.execute(
                 """
                 SELECT captured_at, total_evaluation_amount,
-                       CASE WHEN overseas_details_json IS NULL THEN '0'
-                            ELSE overseas_evaluation_amount END
-                       AS overseas_evaluation_amount
+                       overseas_details_json, positions_json
                 FROM account_snapshots
                 ORDER BY captured_at ASC, id ASC
                 """
@@ -922,7 +928,14 @@ class SnapshotStore:
             (
                 datetime.fromisoformat(row["captured_at"]).astimezone(timezone.utc),
                 Decimal(str(row["total_evaluation_amount"]))
-                + Decimal(str(row["overseas_evaluation_amount"])),
+                + Decimal(
+                    SnapshotStore._verified_overseas_amount(
+                        json.loads(row["overseas_details_json"]),
+                        json.loads(row["positions_json"]),
+                    )
+                    if row["overseas_details_json"]
+                    else "0"
+                ),
             )
             for row in rows
         ]
@@ -1306,14 +1319,15 @@ class SnapshotStore:
         domestic_evaluation = str(row["total_evaluation_amount"])
         details_json = row["overseas_details_json"]
         legacy_unverified = details_json is None
-        overseas_evaluation = (
-            "0" if legacy_unverified else str(row["overseas_evaluation_amount"])
+        details = json.loads(details_json) if details_json else {"cash": []}
+        positions = json.loads(row["positions_json"])
+        overseas_evaluation = SnapshotStore._verified_overseas_amount(
+            details, positions
         )
         domestic_profit_loss = str(row["evaluation_profit_loss"])
         overseas_profit_loss = (
             "0" if legacy_unverified else str(row["overseas_profit_loss"])
         )
-        details = json.loads(details_json) if details_json else {"cash": []}
         snapshot = {
             "id": row["id"],
             "captured_at": row["captured_at"],
@@ -1328,7 +1342,12 @@ class SnapshotStore:
             ),
             "domestic_profit_loss": domestic_profit_loss,
             "overseas_profit_loss": overseas_profit_loss,
-            "overseas_currencies": details.get("cash") or [],
+            "overseas_currencies": [
+                item
+                for item in details.get("cash") or []
+                if SnapshotStore._is_nonzero(item.get("amount"))
+                or SnapshotStore._is_nonzero(item.get("krw_amount"))
+            ],
             "overseas_reported_total_amount": str(
                 row["overseas_reported_total_amount"]
             ),
@@ -1336,7 +1355,6 @@ class SnapshotStore:
                 "legacy_unverified" if legacy_unverified else "verified_details"
             ),
         }
-        positions = json.loads(row["positions_json"])
         snapshot["position_count"] = sum(
             1 for item in positions if float(item.get("hldg_qty") or 0) != 0
         )
@@ -1356,3 +1374,32 @@ class SnapshotStore:
             return format(Decimal(left) + Decimal(right), "f")
         except (InvalidOperation, ValueError):
             return left
+
+    @staticmethod
+    def _verified_overseas_amount(
+        details: dict[str, Any], positions: list[dict[str, Any]]
+    ) -> str:
+        try:
+            total = sum(
+                (
+                    Decimal(str(item.get("krw_amount") or "0"))
+                    for item in details.get("cash") or []
+                ),
+                Decimal("0"),
+            )
+            for item in positions:
+                if item.get("scope") != "overseas":
+                    continue
+                if Decimal(str(item.get("hldg_qty") or "0")) == 0:
+                    continue
+                total += Decimal(str(item.get("krw_evaluation_amount") or "0"))
+            return format(total, "f")
+        except (InvalidOperation, ValueError):
+            return "0"
+
+    @staticmethod
+    def _is_nonzero(value: object) -> bool:
+        try:
+            return Decimal(str(value or "0")) != 0
+        except (InvalidOperation, ValueError):
+            return False

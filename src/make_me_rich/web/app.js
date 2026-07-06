@@ -350,6 +350,20 @@ function renderSnapshot(snapshot) {
     item.append(label, value);
     elements.overseasCurrencyDetails.append(item);
   }
+  for (const position of snapshot.positions.filter((item) => (
+    item.scope === "overseas" && Number(item.hldg_qty || 0) !== 0
+  ))) {
+    const item = document.createElement("li");
+    const label = document.createElement("span");
+    label.textContent = position.prdt_name || position.pdno || "해외 종목";
+    const value = document.createElement("strong");
+    const krwValue = position.krw_evaluation_amount
+      ? ` · ${money(position.krw_evaluation_amount)}`
+      : "";
+    value.textContent = `${quantity(position.hldg_qty)} · ${money(position.evlu_amt, position.currency)}${krwValue}`;
+    item.append(label, value);
+    elements.overseasCurrencyDetails.append(item);
+  }
   const overseasPositionCount = snapshot.positions.filter((item) => (
     item.scope === "overseas" && Number(item.hldg_qty || 0) !== 0
   )).length;
@@ -359,6 +373,12 @@ function renderSnapshot(snapshot) {
     elements.overseasValueNote.textContent = "보유종목 0 · 외화 현금 원화 환산 포함";
   } else {
     elements.overseasValueNote.textContent = "";
+  }
+  if (!elements.overseasCurrencyDetails.children.length) {
+    const empty = document.createElement("li");
+    empty.className = "asset-empty";
+    empty.textContent = "보유 해외자산 없음";
+    elements.overseasCurrencyDetails.append(empty);
   }
   elements.profitLoss.textContent = money(snapshot.domestic_profit_loss);
   setProfitStyle(elements.profitLoss, snapshot.domestic_profit_loss);
@@ -581,6 +601,7 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval) 
   elements.buildOrderPlan.textContent = orderPlan ? "주문 계획 생성됨" : "주문 계획 세우기";
   elements.approvePortfolioChange.disabled = true;
   elements.approvePortfolioChange.dataset.analysisId = "";
+  elements.approvePortfolioChange.textContent = "승인";
   const proposal = analysis?.result?.proposal;
   if (!analysis || proposal?.status !== "proposed") {
     elements.approvalStatus.textContent = !analysis
@@ -592,22 +613,22 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval) 
   }
   if (executionApproval?.order_plan_id === orderPlan?.id && approval?.analysis_id === analysis.id) {
     elements.approvalStatus.textContent = `통합 승인 완료 · ${new Date(executionApproval.approved_at).toLocaleString("ko-KR")} · KIS 주문 미전송`;
-    elements.approvePortfolioChange.textContent = "변경 및 실행 승인 완료";
+    elements.approvePortfolioChange.textContent = "승인 완료";
     return;
   }
   if (approval?.analysis_id === analysis.id && orderPlan?.status === "BLOCKED") {
     elements.approvalStatus.textContent = "주문 계획이 리스크 검사에서 차단되어 실행 승인되지 않았습니다.";
-    elements.approvePortfolioChange.textContent = "주문 계획 차단됨";
+    elements.approvePortfolioChange.textContent = "승인 불가";
     return;
   }
   if (approval?.analysis_id === analysis.id && orderPlan) {
     elements.approvalStatus.textContent = "이전 통합 승인이 중간 단계에서 멈췄습니다. 안전 검사를 다시 확인하고 완료할 수 있습니다.";
-    elements.approvePortfolioChange.textContent = "변경 및 실행 승인 계속";
+    elements.approvePortfolioChange.textContent = "승인";
     elements.approvePortfolioChange.dataset.analysisId = String(analysis.id);
     elements.approvePortfolioChange.disabled = false;
     return;
   }
-  elements.approvePortfolioChange.textContent = "포트폴리오 변경 및 주문 실행 승인";
+  elements.approvePortfolioChange.textContent = "승인";
   const plan = risk?.plan;
   const matches = risk?.passed
     && plan?.evaluation_scope === "proposal"

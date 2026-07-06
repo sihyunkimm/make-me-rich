@@ -62,6 +62,14 @@ class WebAssetTests(unittest.TestCase):
         self.assertIn('fetch("/api/order-plans/preview"', self.script)
         self.assertNotIn("이전 KIS 계좌총액", self.script)
 
+    def test_asset_summary_uses_stable_nested_cards(self):
+        self.assertIn('class="metric asset-summary"', self.html)
+        self.assertIn('class="asset-split"', self.html)
+        self.assertIn('class="metric performance-summary"', self.html)
+        self.assertEqual("승인", re.search(
+            r'id="approve-portfolio-change"[^>]*>([^<]+)', self.html
+        ).group(1))
+
 
 if __name__ == "__main__":
     unittest.main()

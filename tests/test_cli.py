@@ -141,6 +141,31 @@ class CliTests(unittest.TestCase):
         )
         client.get_overseas_present_balance.assert_called_once_with()
 
+    def test_snapshot_collection_omits_zero_overseas_currencies(self):
+        client = Mock()
+        client.get_domestic_balance.return_value = {"positions": [], "summary": []}
+        client.get_overseas_balance.return_value = {
+            "exchange": "NASD",
+            "currency": "USD",
+            "positions": [],
+            "summary": [],
+        }
+        client.get_overseas_present_balance.return_value = {
+            "positions": [],
+            "cash": [
+                {
+                    "crcy_cd": "USD",
+                    "frcr_dncl_amt_2": "0.000000",
+                    "frcr_evlu_amt2": "0.000000",
+                }
+            ],
+            "summary": [{"frcr_evlu_tota": "387369500"}],
+        }
+
+        balance = _collect_snapshot(client, "paper")
+
+        self.assertEqual([], balance["overseas_cash"])
+
     @patch("make_me_rich.cli.collect_official_context")
     def test_official_collect_saves_context(self, collect):
         context = {
