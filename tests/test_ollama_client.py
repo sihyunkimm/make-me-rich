@@ -1,14 +1,40 @@
 import json
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from make_me_rich.config import OllamaSettings
-from make_me_rich.ollama_client import OllamaApiError, OllamaClient
+from make_me_rich.ollama_client import (
+    OllamaApiError,
+    OllamaClient,
+    ensure_ollama_running,
+)
 
 
 class OllamaClientTests(unittest.TestCase):
     def setUp(self):
         self.client = OllamaClient(OllamaSettings(model="qwen3:8b"))
+
+    def test_running_ollama_is_reused(self):
+        with patch("make_me_rich.ollama_client._ollama_is_ready", return_value=True):
+            started = ensure_ollama_running(self.client.settings)
+
+        self.assertFalse(started)
+
+    def test_stopped_ollama_is_started_and_waited_for(self):
+        process = Mock()
+        process.poll.return_value = None
+        with (
+            patch(
+                "make_me_rich.ollama_client._ollama_is_ready",
+                side_effect=[False, True],
+            ),
+            patch("make_me_rich.ollama_client.shutil.which", return_value="ollama"),
+            patch("make_me_rich.ollama_client.subprocess.Popen", return_value=process) as popen,
+        ):
+            started = ensure_ollama_running(self.client.settings)
+
+        self.assertTrue(started)
+        self.assertEqual(["ollama", "serve"], popen.call_args.args[0])
 
     @staticmethod
     def empty_proposal():

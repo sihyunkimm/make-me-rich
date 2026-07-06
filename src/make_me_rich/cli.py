@@ -18,7 +18,11 @@ from make_me_rich.config import ConfigError, KisSettings, OllamaSettings
 from make_me_rich.dashboard import serve_dashboard
 from make_me_rich.kis import KisApiError, KisClient
 from make_me_rich.monitor import run_monitor_cycle
-from make_me_rich.ollama_client import OllamaApiError, OllamaClient
+from make_me_rich.ollama_client import (
+    OllamaApiError,
+    OllamaClient,
+    ensure_ollama_running,
+)
 from make_me_rich.official_sources import OfficialDataError, collect_official_context
 from make_me_rich.risk import (
     RiskEngine,
@@ -226,16 +230,18 @@ def _run_shadow(args: argparse.Namespace) -> None:
     store = SnapshotStore(args.db)
     operation_id = store.start_operation("shadow-run")
     try:
+        store.update_operation(operation_id, "starting_ollama")
+        ensure_ollama_running(OllamaSettings.from_env(args.env_file))
+        settings = KisSettings.from_env(args.env_file)
+        client = KisClient(settings)
+        store.update_operation(operation_id, "collecting_snapshot")
+        balance = _collect_snapshot(client, settings.environment)
         if args.official_research_config.exists():
             store.update_operation(operation_id, "collecting_research")
             context = collect_official_context(
                 args.official_research_config, args.env_file
             )
             store.save_research_context(context)
-        settings = KisSettings.from_env(args.env_file)
-        client = KisClient(settings)
-        store.update_operation(operation_id, "collecting_snapshot")
-        balance = _collect_snapshot(client, settings.environment)
         if args.universe_config.exists():
             add_universe_candidates(
                 balance["positions"], load_universe(args.universe_config)
@@ -263,6 +269,7 @@ def _run_shadow(args: argparse.Namespace) -> None:
         )
         if analysis["result"].get("proposal", {}).get("status") == "proposed":
             store.update_operation(operation_id, "risk_checking")
+            _add_market_context(client, snapshot["positions"])
             _save_proposal_risk_evaluation(
                 store,
                 snapshot,

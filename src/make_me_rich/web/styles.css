@@ -114,10 +114,17 @@ main { padding-bottom: 48px; }
 .status-copy { min-width: 0; gap: 9px; }
 .status-copy span:last-child { color: var(--muted); }
 .status-actions { gap: 8px; }
-.action-feedback { min-width: 220px; color: var(--muted); text-align: right; font-size: 0.75rem; font-variant-numeric: tabular-nums; }
+.workflow-feedback { width: min(430px, 34vw); display: flex; flex-direction: column; align-items: stretch; gap: 5px; }
+.action-feedback { min-height: 1em; color: var(--muted); text-align: right; font-size: 0.75rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .action-feedback[data-state="working"] { color: var(--amber); }
 .action-feedback[data-state="success"] { color: var(--green); }
 .action-feedback[data-state="error"] { color: var(--red); }
+.workflow-steps { margin: 0; padding: 0; display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; list-style: none; }
+.workflow-steps[hidden] { display: none; }
+.workflow-steps li { position: relative; padding-top: 7px; color: #8a948d; text-align: center; font-size: 0.62rem; border-top: 3px solid #d9dfda; }
+.workflow-steps li.completed { color: var(--green); border-color: var(--green); }
+.workflow-steps li.active { color: var(--amber); font-weight: 700; border-color: #d4a63d; }
+.workflow-steps li.error { color: var(--red); font-weight: 700; border-color: var(--red); }
 .status-actions button { min-height: 30px; padding: 5px 10px; color: #334139; background: #f7f9f7; border-color: var(--border); font-size: 0.75rem; }
 .status-actions #sync-account { color: #fff; background: var(--green); border-color: var(--green); }
 .status-actions button:hover { filter: brightness(0.97); }
@@ -516,7 +523,7 @@ th:first-child, td:first-child { text-align: left; }
   .status-copy { flex-wrap: wrap; }
   .status-copy span:last-child { width: 100%; padding-left: 17px; }
   .status-actions { flex-wrap: wrap; justify-content: flex-end; }
-  .action-feedback { width: 100%; min-width: 0; }
+  .workflow-feedback { width: 100%; }
   .metrics { padding: 14px 18px; grid-template-columns: 1fr; }
   .metric { min-height: 0; padding: 15px; }
   .asset-summary-heading { align-items: stretch; }

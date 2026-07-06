@@ -25,6 +25,7 @@ class WebAssetTests(unittest.TestCase):
             "approve-portfolio-change",
             "overseas-currency-details",
             "account-action-feedback",
+            "plan-workflow-steps",
         ):
             self.assertEqual(1, self.html.count(f'id="{element_id}"'))
 
@@ -43,6 +44,7 @@ class WebAssetTests(unittest.TestCase):
             "approve-portfolio-change",
             "overseas-currency-details",
             "account-action-feedback",
+            "plan-workflow-steps",
         ):
             self.assertIn(f'querySelector("#{element_id}")', self.script)
 
@@ -98,6 +100,21 @@ class WebAssetTests(unittest.TestCase):
         self.assertIn('showAccountAction("계좌 동기화 진행 중", "working")', self.script)
         self.assertIn("계좌 동기화 완료", self.script)
         self.assertIn('toLocaleTimeString("ko-KR"', self.script)
+
+    def test_new_order_plan_shows_one_place_workflow_progress(self):
+        for stage in ("ollama", "account", "research", "analysis", "plan"):
+            self.assertIn(f'data-step="{stage}"', self.html)
+        handler = self.script[
+            self.script.index('elements.buildOrderPlan.addEventListener("click"'):
+            self.script.index('elements.approvePortfolioChange.addEventListener("click"')
+        ]
+        self.assertIn('fetch("/api/operations/shadow-run"', handler)
+        self.assertIn('showAccountAction("새 주문 계획 · Ollama 확인 중"', handler)
+        self.assertNotIn('fetch("/api/account/sync"', handler)
+        self.assertIn("starting_ollama", self.script)
+        self.assertIn("latest.error", self.script)
+        self.assertIn("진행 상태 연결이 잠시 끊겼어요", self.script)
+        self.assertIn("주문 계획 중단", self.script)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@ const elements = {
   refresh: document.querySelector("#refresh"),
   syncAccount: document.querySelector("#sync-account"),
   accountActionFeedback: document.querySelector("#account-action-feedback"),
+  planWorkflowSteps: document.querySelector("#plan-workflow-steps"),
   analysisMeta: document.querySelector("#analysis-meta"),
   analysisDecision: document.querySelector("#analysis-decision"),
   analysisSummary: document.querySelector("#analysis-summary"),
@@ -79,13 +80,36 @@ const actionTime = () => new Date().toLocaleTimeString("ko-KR", {
   minute: "2-digit",
   second: "2-digit",
 });
-const showAccountAction = (message, state = "") => {
+const workflowStepOrder = ["ollama", "account", "research", "analysis", "plan"];
+const operationWorkflowStage = {
+  starting: "ollama",
+  starting_ollama: "ollama",
+  collecting_snapshot: "account",
+  collecting_research: "research",
+  enriching_market_data: "research",
+  analyzing: "analysis",
+  risk_checking: "plan",
+  completed: "plan",
+};
+const showAccountAction = (message, state = "", workflowStage = "") => {
   elements.accountActionFeedback.textContent = message;
   elements.accountActionFeedback.dataset.state = state;
+  elements.planWorkflowSteps.hidden = !workflowStage;
+  const activeIndex = workflowStepOrder.indexOf(workflowStage);
+  for (const item of elements.planWorkflowSteps.children) {
+    const index = workflowStepOrder.indexOf(item.dataset.step);
+    item.className = index < activeIndex || (state === "success" && index === activeIndex)
+      ? "completed"
+      : index === activeIndex
+        ? state === "error" ? "error" : "active"
+        : "";
+  }
 };
 let chartSnapshot = null;
 let chartHistory = [];
 let operationPollTimer = null;
+let planWorkflowRequested = false;
+let planWorkflowRetryCount = 0;
 
 function prepareCanvas(canvas) {
   const bounds = canvas.getBoundingClientRect();
@@ -432,7 +456,7 @@ function renderHealth(health) {
   elements.statusLabel.textContent = label;
 }
 
-function renderOperations(latest, history) {
+function renderOperations(latest, history, risk) {
   const statusLabels = {
     running: "RUNNING",
     completed: "COMPLETED",
@@ -445,6 +469,7 @@ function renderOperations(latest, history) {
   };
   const stageLabels = {
     starting: "시작 준비",
+    starting_ollama: "Ollama 준비",
     collecting_research: "공식 데이터 수집",
     collecting_snapshot: "계좌 수집",
     reconciling_orders: "체결 대조",
@@ -483,14 +508,50 @@ function renderOperations(latest, history) {
   elements.operationStatus.className = `decision ${statusClasses[latest.status] || ""}`;
   if (latest.status === "failed") {
     elements.operationSummary.textContent = `${stageLabels[latest.stage] || latest.stage} 실패 · ${latest.error || "원인 미상"}`;
+    if (latest.command === "shadow-run") {
+      showAccountAction(
+        `${stageLabels[latest.stage] || latest.stage} 실패 · ${latest.error || "원인을 확인할 수 없어요."}`,
+        "error",
+        operationWorkflowStage[latest.stage] || "ollama",
+      );
+    }
   } else if (latest.status === "running") {
     elements.operationSummary.textContent = `${stageLabels[latest.stage] || latest.stage} 단계가 진행 중입니다.`;
+    if (latest.command === "shadow-run") {
+      showAccountAction(
+        `새 주문 계획 · ${stageLabels[latest.stage] || latest.stage} 중`,
+        "working",
+        operationWorkflowStage[latest.stage] || "ollama",
+      );
+    }
   } else {
     const references = [
       latest.snapshot_id ? `스냅샷 #${latest.snapshot_id}` : null,
       latest.analysis_id ? `분석 #${latest.analysis_id}` : null,
     ].filter(Boolean);
     elements.operationSummary.textContent = references.join(" · ") || "자동 운용이 완료됐습니다.";
+    if (latest.command === "shadow-run") {
+      const matchingBlockedRisk = risk?.plan?.evaluation_scope === "proposal"
+        && risk.plan.analysis_id === latest.analysis_id
+        && !risk.passed;
+      if (matchingBlockedRisk) {
+        const reason = (risk.violations || [])
+          .map((item) => item.message)
+          .filter(Boolean)
+          .join(" · ");
+        showAccountAction(
+          `주문 계획 중단 · ${reason || "리스크 기준을 통과하지 못했어요."}`,
+          "error",
+          "plan",
+        );
+      } else {
+        showAccountAction(
+          `새 주문 계획 준비 완료 · ${new Date(latest.completed_at).toLocaleTimeString("ko-KR")}`,
+          "success",
+          "plan",
+        );
+      }
+    }
   }
 
   for (const operation of history) {
@@ -613,10 +674,11 @@ function isPlanContextStale(analysis, snapshot) {
   return !Number.isFinite(capturedAt) || Date.now() - capturedAt > 30 * 60 * 1000;
 }
 
-function renderApproval(analysis, risk, approval, orderPlan, executionApproval, snapshot) {
-  elements.buildOrderPlan.disabled = true;
+function renderApproval(analysis, risk, approval, orderPlan, executionApproval, snapshot, operation) {
+  const workflowRunning = operation?.command === "shadow-run" && operation.status === "running";
+  elements.buildOrderPlan.disabled = workflowRunning;
   elements.buildOrderPlan.dataset.analysisId = "";
-  elements.buildOrderPlan.dataset.action = "preview";
+  elements.buildOrderPlan.dataset.action = "refresh";
   elements.approvePortfolioChange.disabled = true;
   elements.approvePortfolioChange.dataset.analysisId = "";
   elements.approvePortfolioChange.textContent = "승인";
@@ -625,7 +687,7 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
   const currentOrderPlan = currentApproval && orderPlan?.approval_id === currentApproval.id
     ? orderPlan
     : null;
-  elements.buildOrderPlan.textContent = currentOrderPlan ? "주문 계획 생성됨" : "주문 계획 세우기";
+  elements.buildOrderPlan.textContent = workflowRunning ? "준비 중" : "새 주문 계획";
   if (!analysis || proposal?.status !== "proposed") {
     elements.approvalStatus.textContent = !analysis
       ? "승인할 목표 포트폴리오 제안이 없습니다."
@@ -641,9 +703,6 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
   }
   if (isPlanContextStale(analysis, snapshot)) {
     elements.approvalStatus.textContent = "계좌 정보가 오래되어 지금은 승인할 수 없어요. 최신 잔고를 확인해 새 주문 계획을 준비해 주세요.";
-    elements.buildOrderPlan.textContent = "새 주문 계획";
-    elements.buildOrderPlan.dataset.action = "refresh";
-    elements.buildOrderPlan.disabled = false;
     return;
   }
   if (currentOrderPlan?.status === "BLOCKED") {
@@ -668,8 +727,6 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
     elements.approvalStatus.textContent = "이 제안과 일치하는 리스크 검사 통과가 필요합니다.";
     return;
   }
-  elements.buildOrderPlan.dataset.analysisId = String(analysis.id);
-  elements.buildOrderPlan.disabled = false;
   elements.approvalStatus.textContent = "한 번의 승인으로 제안을 고정하고 리스크 검사 후 내부 주문을 생성합니다. KIS에는 전송하지 않습니다.";
   elements.approvePortfolioChange.dataset.analysisId = String(analysis.id);
   elements.approvePortfolioChange.disabled = false;
@@ -1027,6 +1084,7 @@ async function loadDashboard() {
     const executionApproval = await executionApprovalResponse.json();
     const orders = await ordersResponse.json();
     const orderControl = await orderControlResponse.json();
+    const latestOperation = await latestOperationResponse.json();
     renderSnapshot(latest);
     renderHistory(history);
     renderCharts(latest, history);
@@ -1037,19 +1095,96 @@ async function loadDashboard() {
     renderRiskEvaluation(risk);
     renderResearchContext(await researchResponse.json());
     renderOperations(
-      await latestOperationResponse.json(),
+      latestOperation,
       await operationHistoryResponse.json(),
+      risk,
     );
     renderSchedule(await scheduleResponse.json());
-    renderApproval(analysis, risk, approval, orderPlan, executionApproval, latest);
+    renderApproval(
+      analysis,
+      risk,
+      approval,
+      orderPlan,
+      executionApproval,
+      latest,
+      latestOperation,
+    );
     renderOrderPlan(orderPlan, executionApproval, latest);
     renderOrderHistory(orders);
     renderOrderControl(orderControl);
+    if (planWorkflowRequested && latestOperation?.status === "failed") {
+      planWorkflowRequested = false;
+      planWorkflowRetryCount = 0;
+    } else if (
+      planWorkflowRequested
+      && latestOperation?.status === "completed"
+      && latestOperation.analysis_id === analysis?.id
+    ) {
+      const matchingRisk = risk?.plan?.evaluation_scope === "proposal"
+        && risk.plan.analysis_id === analysis.id;
+      if (analysis.result?.proposal?.status === "proposed" && matchingRisk && !risk.passed) {
+        const reason = (risk.violations || [])
+          .map((item) => item.message)
+          .filter(Boolean)
+          .join(" · ");
+        showAccountAction(
+          `주문 계획 중단 · ${reason || "리스크 기준을 통과하지 못했어요."}`,
+          "error",
+          "plan",
+        );
+        elements.approvalStatus.textContent = "리스크 검사에서 주문 계획이 중단됐습니다. 위 진행 상태에서 사유를 확인해 주세요.";
+      } else if (analysis.result?.proposal?.status === "proposed") {
+        const response = await fetch("/api/order-plans/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ analysis_id: analysis.id }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || "주문 계획을 계산하지 못했어요.");
+        renderOrderPlan(result, null, latest);
+        showAccountAction(
+          `새 주문 계획 준비 완료 · ${actionTime()}`,
+          "success",
+          "plan",
+        );
+        elements.approvalStatus.textContent = "새 주문 계획 미리보기가 준비됐습니다. 내용을 확인한 뒤 승인할 수 있습니다.";
+      } else {
+        showAccountAction(
+          "분석 완료 · 지금은 필요한 주문이 없어요",
+          "success",
+          "plan",
+        );
+        elements.approvalStatus.textContent = "분석 결과 지금은 필요한 주문이 없습니다.";
+      }
+      planWorkflowRequested = false;
+      planWorkflowRetryCount = 0;
+    }
     return true;
-  } catch {
+  } catch (error) {
     elements.statusDot.className = "status-dot error";
     elements.statusLabel.textContent = "연결 오류";
-    elements.capturedAt.textContent = "로컬 API 응답을 확인할 수 없습니다.";
+    elements.capturedAt.textContent = error.message || "로컬 API 응답을 확인할 수 없습니다.";
+    if (planWorkflowRequested) {
+      if (planWorkflowRetryCount < 5) {
+        planWorkflowRetryCount += 1;
+        showAccountAction(
+          "진행 상태 연결이 잠시 끊겼어요. 다시 확인하고 있어요.",
+          "working",
+          "plan",
+        );
+        window.setTimeout(loadDashboard, 1500);
+      } else {
+        showAccountAction(
+          "진행 상태를 불러오지 못했어요. 새 주문 계획을 다시 눌러 주세요.",
+          "error",
+          "plan",
+        );
+        planWorkflowRequested = false;
+        planWorkflowRetryCount = 0;
+        elements.buildOrderPlan.textContent = "새 주문 계획";
+        elements.buildOrderPlan.disabled = false;
+      }
+    }
     return false;
   } finally {
     elements.refresh.disabled = false;
@@ -1151,38 +1286,28 @@ elements.ordersEnabled.addEventListener("change", async () => {
   }
 });
 elements.buildOrderPlan.addEventListener("click", async () => {
-  const analysisId = Number(elements.buildOrderPlan.dataset.analysisId);
-  const action = elements.buildOrderPlan.dataset.action;
-  if (action !== "refresh" && !analysisId) return;
   elements.buildOrderPlan.disabled = true;
-  elements.buildOrderPlan.textContent = action === "refresh" ? "새 계획 준비 중" : "주문 계획 계산 중";
+  elements.buildOrderPlan.textContent = "준비 중";
+  showAccountAction("새 주문 계획 · Ollama 확인 중", "working", "ollama");
   try {
-    if (action === "refresh") {
-      const response = await fetch("/api/operations/shadow-run", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: "{}",
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "새 주문 계획 준비를 시작하지 못했어요.");
-      elements.approvalStatus.textContent = "최신 잔고를 확인하고 새 주문 계획을 준비하고 있어요. 잠시만 기다려 주세요.";
-      window.setTimeout(loadDashboard, 300);
-      return;
-    }
-    const response = await fetch("/api/order-plans/preview", {
+    const response = await fetch("/api/operations/shadow-run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ analysis_id: analysisId }),
+      body: "{}",
     });
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "주문 계획을 만들지 못했습니다.");
-    renderOrderPlan(result, null, chartSnapshot);
-    elements.buildOrderPlan.textContent = "주문 계획 다시 세우기";
+    if (!response.ok) throw new Error(result.error || "새 주문 계획 준비를 시작하지 못했어요.");
+    planWorkflowRequested = true;
+    planWorkflowRetryCount = 0;
+    elements.approvalStatus.textContent = "Ollama와 최신 계좌를 확인한 뒤 새 주문 계획을 준비하고 있어요.";
+    window.setTimeout(loadDashboard, 300);
   } catch (error) {
     elements.executionApprovalStatus.textContent = error.message;
-    elements.buildOrderPlan.textContent = "주문 계획 세우기";
-  } finally {
-    if (action !== "refresh") elements.buildOrderPlan.disabled = false;
+    showAccountAction(error.message, "error", "ollama");
+    planWorkflowRequested = false;
+    planWorkflowRetryCount = 0;
+    elements.buildOrderPlan.textContent = "새 주문 계획";
+    elements.buildOrderPlan.disabled = false;
   }
 });
 elements.approvePortfolioChange.addEventListener("click", async () => {

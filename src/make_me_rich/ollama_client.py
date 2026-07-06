@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
+import time
+from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -10,6 +15,66 @@ from make_me_rich.config import OllamaSettings
 
 class OllamaApiError(RuntimeError):
     pass
+
+
+def ensure_ollama_running(
+    settings: OllamaSettings, *, timeout_seconds: float = 20.0
+) -> bool:
+    if _ollama_is_ready(settings):
+        return False
+
+    executable = shutil.which("ollama")
+    if not executable and os.name == "nt":
+        local_app_data = os.getenv("LOCALAPPDATA")
+        candidate = (
+            Path(local_app_data) / "Programs" / "Ollama" / "ollama.exe"
+            if local_app_data
+            else None
+        )
+        if candidate and candidate.exists():
+            executable = str(candidate)
+    if not executable:
+        raise OllamaApiError(
+            "Ollama가 설치되어 있지 않아요. Ollama를 설치한 뒤 다시 시도해 주세요."
+        )
+
+    environment = os.environ.copy()
+    environment["OLLAMA_HOST"] = settings.base_url.removeprefix("http://")
+    try:
+        process = subprocess.Popen(
+            [executable, "serve"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=environment,
+            creationflags=(
+                getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+            ),
+        )
+    except OSError as exc:
+        raise OllamaApiError(
+            "Ollama 실행 파일을 시작하지 못했어요. 설치 상태를 확인해 주세요."
+        ) from exc
+    deadline = time.monotonic() + timeout_seconds
+    while time.monotonic() < deadline:
+        if _ollama_is_ready(settings):
+            return True
+        if process.poll() is not None:
+            raise OllamaApiError(
+                "Ollama를 시작하지 못했어요. Ollama 설치 상태를 확인해 주세요."
+            )
+        time.sleep(0.5)
+    raise OllamaApiError(
+        "Ollama를 시작했지만 응답이 없어요. 잠시 후 다시 시도해 주세요."
+    )
+
+
+def _ollama_is_ready(settings: OllamaSettings) -> bool:
+    request = Request(f"{settings.base_url}/api/tags", method="GET")
+    try:
+        with urlopen(request, timeout=1) as response:
+            return 200 <= int(response.status) < 300
+    except (HTTPError, URLError, OSError):
+        return False
 
 
 ANALYSIS_SCHEMA = {

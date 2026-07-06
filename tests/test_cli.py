@@ -474,6 +474,11 @@ allow_ai_policy_changes = false
                     "observations": [],
                     "risks": [],
                     "data_gaps": ["시장 데이터"],
+                    "proposal": {
+                        "status": "proposed",
+                        "cash_weight": 1.0,
+                        "allocations": [],
+                    },
                 },
             }
 
@@ -483,11 +488,12 @@ allow_ai_policy_changes = false
                     return_value=KisSettings("paper", "key", "secret", "12345678"),
                 ),
                 patch("make_me_rich.cli.KisClient"),
+                patch("make_me_rich.cli.ensure_ollama_running"),
                 patch(
                     "make_me_rich.cli._collect_snapshot",
                     return_value={"positions": [], "summary": []},
                 ),
-                patch("make_me_rich.cli._add_market_context"),
+                patch("make_me_rich.cli._add_market_context") as add_market_context,
                 patch(
                     "make_me_rich.cli.OllamaSettings.from_env",
                     return_value=OllamaSettings(),
@@ -513,6 +519,7 @@ allow_ai_policy_changes = false
             self.assertEqual("completed", store.latest_operation()["status"])
             self.assertEqual(1, store.latest_operation()["snapshot_id"])
             self.assertEqual(1, store.latest_operation()["analysis_id"])
+            self.assertEqual(2, add_market_context.call_count)
 
     def test_shadow_run_records_failure_stage(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -523,6 +530,7 @@ allow_ai_policy_changes = false
                     return_value=KisSettings("paper", "key", "secret", "12345678"),
                 ),
                 patch("make_me_rich.cli.KisClient"),
+                patch("make_me_rich.cli.ensure_ollama_running"),
                 patch(
                     "make_me_rich.cli._collect_snapshot",
                     side_effect=OllamaApiError("잔고 조회 실패"),
@@ -543,6 +551,35 @@ allow_ai_policy_changes = false
             self.assertEqual("failed", run["status"])
             self.assertEqual("collecting_snapshot", run["stage"])
             self.assertEqual("잔고 조회 실패", run["error"])
+
+    def test_shadow_run_records_ollama_start_failure(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            database = Path(temporary_directory) / "shadow.db"
+            with (
+                patch(
+                    "make_me_rich.cli.OllamaSettings.from_env",
+                    return_value=OllamaSettings(),
+                ),
+                patch(
+                    "make_me_rich.cli.ensure_ollama_running",
+                    side_effect=OllamaApiError("Ollama 시작 실패"),
+                ),
+            ):
+                exit_code = main(
+                    [
+                        "shadow-run",
+                        "--db",
+                        str(database),
+                        "--official-research-config",
+                        str(Path(temporary_directory) / "missing-official.toml"),
+                    ]
+                )
+
+            run = SnapshotStore(database).latest_operation()
+            self.assertEqual(1, exit_code)
+            self.assertEqual("failed", run["status"])
+            self.assertEqual("starting_ollama", run["stage"])
+            self.assertEqual("Ollama 시작 실패", run["error"])
 
 
 if __name__ == "__main__":
