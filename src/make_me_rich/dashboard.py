@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import tomllib
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -29,8 +30,36 @@ EDITABLE_RISK_POLICY_FIELDS = {
     "max_currency_weight": ("portfolio", "max_currency_weight"),
     "min_cash_weight": ("portfolio", "min_cash_weight"),
     "max_daily_turnover": ("trading", "max_daily_turnover"),
-    "max_daily_loss": ("loss_limits", "max_daily_loss"),
-    "max_drawdown": ("loss_limits", "max_drawdown"),
+}
+
+INVESTMENT_APPETITE_PRESETS = {
+    "stable": {
+        "max_position_weight": 0.10,
+        "max_country_weight": 0.60,
+        "max_currency_weight": 0.70,
+        "min_cash_weight": 0.15,
+        "max_daily_turnover": 0.10,
+        "max_daily_loss": 0.02,
+        "max_drawdown": 0.08,
+    },
+    "default": {
+        "max_position_weight": 0.15,
+        "max_country_weight": 0.75,
+        "max_currency_weight": 0.80,
+        "min_cash_weight": 0.05,
+        "max_daily_turnover": 0.20,
+        "max_daily_loss": 0.03,
+        "max_drawdown": 0.12,
+    },
+    "aggressive": {
+        "max_position_weight": 0.30,
+        "max_country_weight": 1.00,
+        "max_currency_weight": 1.00,
+        "min_cash_weight": 0.00,
+        "max_daily_turnover": 0.50,
+        "max_daily_loss": 0.05,
+        "max_drawdown": 0.20,
+    },
 }
 
 
@@ -280,6 +309,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         policy = RiskPolicy.from_toml(self.server.risk_policy)
         return {
             "path": str(self.server.risk_policy),
+            "investment_appetite": self._investment_appetite(),
+            "investment_appetite_options": [
+                {"value": "stable", "label": "안정적"},
+                {"value": "default", "label": "기본"},
+                {"value": "aggressive", "label": "공격적"},
+            ],
             "values": {
                 key: getattr(policy, key)
                 for key in EDITABLE_RISK_POLICY_FIELDS
@@ -287,15 +322,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
         }
 
     def _update_risk_policy(self, payload: dict[str, object]) -> dict[str, object]:
-        values = payload.get("values")
+        values = payload.get("values", {})
         if not isinstance(values, dict):
-            raise ValueError("저장할 리스크 설정값이 필요합니다.")
+            raise ValueError("저장할 리스크 설정값이 올바르지 않습니다.")
+        investment_appetite = str(payload.get("investment_appetite") or self._investment_appetite())
+        if investment_appetite not in INVESTMENT_APPETITE_PRESETS:
+            raise ValueError("투자 성향 값이 올바르지 않습니다.")
 
         policy = RiskPolicy.from_toml(self.server.risk_policy)
         current = {
-            key: getattr(policy, key)
-            for key in EDITABLE_RISK_POLICY_FIELDS
+            "max_position_weight": policy.max_position_weight,
+            "max_country_weight": policy.max_country_weight,
+            "max_currency_weight": policy.max_currency_weight,
+            "min_cash_weight": policy.min_cash_weight,
+            "max_daily_turnover": policy.max_daily_turnover,
+            "max_daily_loss": policy.max_daily_loss,
+            "max_drawdown": policy.max_drawdown,
         }
+        if payload.get("investment_appetite"):
+            current.update(INVESTMENT_APPETITE_PRESETS[investment_appetite])
         for key, value in values.items():
             if key not in EDITABLE_RISK_POLICY_FIELDS:
                 raise ValueError(f"변경할 수 없는 리스크 설정입니다: {key}")
@@ -319,10 +364,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
             allow_ai_policy_changes=policy.allow_ai_policy_changes,
         )
         updated.validate()
-        self._write_risk_policy(updated)
+        self._write_risk_policy(updated, investment_appetite)
         return self._risk_policy_payload()
 
-    def _write_risk_policy(self, policy: RiskPolicy) -> None:
+    def _investment_appetite(self) -> str:
+        try:
+            data = tomllib.loads(self.server.risk_policy.read_text(encoding="utf-8"))
+            value = str((data.get("automation") or {}).get("investment_appetite") or "default")
+        except (FileNotFoundError, TypeError, tomllib.TOMLDecodeError):
+            value = "default"
+        return value if value in INVESTMENT_APPETITE_PRESETS else "default"
+
+    def _write_risk_policy(self, policy: RiskPolicy, investment_appetite: str) -> None:
         path = self.server.risk_policy
         path.parent.mkdir(parents=True, exist_ok=True)
         data = "\n".join(
@@ -348,6 +401,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 "",
                 "[automation]",
                 'default_mode = "shadow"',
+                f'investment_appetite = "{investment_appetite}"',
                 f"require_source_attribution = {str(policy.require_source_attribution).lower()}",
                 "require_risk_approval = true",
                 f"allow_ai_policy_changes = {str(policy.allow_ai_policy_changes).lower()}",

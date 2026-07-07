@@ -10,24 +10,52 @@ from make_me_rich.config import KisSettings
 from make_me_rich.risk import RiskPolicy
 
 
+RISK_POLICY_TEXT = """version = 1
+
+[portfolio]
+max_position_weight = 0.10
+max_country_weight = 0.70
+max_currency_weight = 0.80
+min_cash_weight = 0.05
+
+[trading]
+max_orders_per_trading_day = 10
+max_daily_turnover = 0.20
+allow_market_orders = false
+require_fresh_quote = true
+max_quote_age_seconds = 30
+
+[loss_limits]
+max_daily_loss = 0.02
+max_drawdown = 0.10
+
+[automation]
+default_mode = "shadow"
+require_source_attribution = true
+require_risk_approval = true
+allow_ai_policy_changes = false
+"""
+
+
 class DashboardHandlerTests(unittest.TestCase):
     def test_risk_policy_payload_returns_editable_ratios(self):
-        handler = DashboardHandler.__new__(DashboardHandler)
-        handler.server = Mock()
-        handler.server.risk_policy = Path("config/risk-policy.example.toml")
+        with TemporaryDirectory() as temporary_directory:
+            policy_path = Path(temporary_directory) / "risk.toml"
+            policy_path.write_text(RISK_POLICY_TEXT, encoding="utf-8")
+            handler = DashboardHandler.__new__(DashboardHandler)
+            handler.server = Mock()
+            handler.server.risk_policy = policy_path
 
-        payload = handler._risk_policy_payload()
+            payload = handler._risk_policy_payload()
 
         self.assertEqual(0.10, payload["values"]["max_position_weight"])
-        self.assertEqual(0.02, payload["values"]["max_daily_loss"])
+        self.assertNotIn("max_daily_loss", payload["values"])
+        self.assertEqual("default", payload["investment_appetite"])
 
     def test_update_risk_policy_persists_ratio_changes(self):
         with TemporaryDirectory() as temporary_directory:
             policy_path = Path(temporary_directory) / "risk.toml"
-            policy_path.write_text(
-                Path("config/risk-policy.example.toml").read_text(encoding="utf-8"),
-                encoding="utf-8",
-            )
+            policy_path.write_text(RISK_POLICY_TEXT, encoding="utf-8")
             handler = DashboardHandler.__new__(DashboardHandler)
             handler.server = Mock()
             handler.server.risk_policy = policy_path
@@ -36,15 +64,32 @@ class DashboardHandlerTests(unittest.TestCase):
                 {
                     "values": {
                         "max_position_weight": 0.12,
-                        "max_daily_loss": 0.03,
                     }
                 }
             )
 
             policy = RiskPolicy.from_toml(policy_path)
             self.assertEqual(0.12, policy.max_position_weight)
-            self.assertEqual(0.03, policy.max_daily_loss)
+            self.assertEqual(0.02, policy.max_daily_loss)
             self.assertEqual(0.12, payload["values"]["max_position_weight"])
+
+    def test_update_risk_policy_applies_investment_appetite_preset(self):
+        with TemporaryDirectory() as temporary_directory:
+            policy_path = Path(temporary_directory) / "risk.toml"
+            policy_path.write_text(RISK_POLICY_TEXT, encoding="utf-8")
+            handler = DashboardHandler.__new__(DashboardHandler)
+            handler.server = Mock()
+            handler.server.risk_policy = policy_path
+
+            payload = handler._update_risk_policy(
+                {"investment_appetite": "aggressive", "values": {}}
+            )
+
+            policy = RiskPolicy.from_toml(policy_path)
+            self.assertEqual(0.30, policy.max_position_weight)
+            self.assertEqual(0.00, policy.min_cash_weight)
+            self.assertEqual(0.20, policy.max_drawdown)
+            self.assertEqual("aggressive", payload["investment_appetite"])
 
     def test_stale_account_state_uses_actionable_message(self):
         captured_at = (datetime.now(timezone.utc) - timedelta(minutes=31)).isoformat()

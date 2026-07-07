@@ -21,6 +21,14 @@ class MonitorTests(unittest.TestCase):
                 "make_me_rich.monitor.reconcile_paper_orders",
                 return_value=reconciliation,
             ) as reconcile,
+            patch(
+                "make_me_rich.monitor.submit_ready_paper_orders",
+                return_value={
+                    "submitted_orders": [],
+                    "waiting_orders": [],
+                    "skipped_reason": None,
+                },
+            ) as submit,
         ):
             result = run_monitor_cycle(store, client, "paper")
 
@@ -28,6 +36,8 @@ class MonitorTests(unittest.TestCase):
         collect.assert_called_once_with(client, "paper")
         store.save_balance.assert_called_once_with(balance, "paper")
         reconcile.assert_called_once_with(store, client)
+        submit.assert_called_once_with(store, client, "paper")
+        self.assertEqual([], result["submission"]["submitted_orders"])
         store.complete_operation.assert_called_once_with(4, snapshot_id=8)
 
     def test_failed_cycle_records_operation_failure(self):

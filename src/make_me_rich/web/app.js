@@ -26,6 +26,7 @@ const elements = {
   syncFeedback: document.querySelector("#sync-feedback"),
   accountActionFeedback: document.querySelector("#account-action-feedback"),
   planWorkflowSteps: document.querySelector("#plan-workflow-steps"),
+  riskAppetite: document.querySelector("#risk-appetite"),
   riskPolicyStatus: document.querySelector("#risk-policy-status"),
   riskPolicyControls: document.querySelector("#risk-policy-controls"),
   analysisMeta: document.querySelector("#analysis-meta"),
@@ -92,6 +93,7 @@ const operationWorkflowStage = {
   analyzing: "analysis",
   revising_analysis: "analysis",
   risk_checking: "plan",
+  submitting_orders: "plan",
   completed: "plan",
 };
 const showAccountAction = (message, state = "", workflowStage = "") => {
@@ -128,15 +130,14 @@ let operationPollTimer = null;
 let planWorkflowRequested = false;
 let planWorkflowRetryCount = 0;
 let riskPolicyValues = {};
+let riskPolicyAppetite = "default";
 let riskPolicySaveTimer = null;
 const riskPolicyFields = [
-  { key: "max_position_weight", label: "한 종목 최대", min: 0, max: 50, step: 0.5 },
+  { key: "max_position_weight", label: "한 종목 최대", min: 0, max: 100, step: 0.5 },
   { key: "max_country_weight", label: "한 국가 최대", min: 0, max: 100, step: 1 },
   { key: "max_currency_weight", label: "한 통화 최대", min: 0, max: 100, step: 1 },
-  { key: "min_cash_weight", label: "최소 현금", min: 0, max: 50, step: 0.5 },
+  { key: "min_cash_weight", label: "최소 현금", min: 0, max: 100, step: 0.5 },
   { key: "max_daily_turnover", label: "하루 매매 한도", min: 0, max: 100, step: 1 },
-  { key: "max_daily_loss", label: "하루 손실 제한", min: 0, max: 20, step: 0.5 },
-  { key: "max_drawdown", label: "최대 낙폭 제한", min: 0, max: 50, step: 1 },
 ];
 
 function prepareCanvas(canvas) {
@@ -291,19 +292,22 @@ function ratioFromPercent(value) {
   return Math.round(Number(value || 0) * 10) / 1000;
 }
 
-function scheduleRiskPolicySave() {
+function scheduleRiskPolicySave(values = riskPolicyValues) {
   window.clearTimeout(riskPolicySaveTimer);
   setRiskPolicyStatus("저장 준비 중", "saving");
-  riskPolicySaveTimer = window.setTimeout(saveRiskPolicy, 350);
+  riskPolicySaveTimer = window.setTimeout(() => saveRiskPolicy(values), 350);
 }
 
-async function saveRiskPolicy() {
+async function saveRiskPolicy(values = riskPolicyValues) {
   setRiskPolicyStatus("저장 중", "saving");
   try {
     const response = await fetch("/api/risk-policy", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ values: riskPolicyValues }),
+      body: JSON.stringify({
+        investment_appetite: riskPolicyAppetite,
+        values,
+      }),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "계획 변수를 저장하지 못했습니다.");
@@ -317,7 +321,16 @@ async function saveRiskPolicy() {
 
 function renderRiskPolicy(policy) {
   const values = policy?.values || {};
+  riskPolicyAppetite = policy?.investment_appetite || "default";
   riskPolicyValues = { ...riskPolicyValues, ...values };
+  elements.riskAppetite.replaceChildren();
+  for (const option of policy?.investment_appetite_options || []) {
+    const item = document.createElement("option");
+    item.value = option.value;
+    item.textContent = option.label;
+    item.selected = option.value === riskPolicyAppetite;
+    elements.riskAppetite.append(item);
+  }
   elements.riskPolicyControls.replaceChildren();
   for (const field of riskPolicyFields) {
     const value = percentFromRatio(riskPolicyValues[field.key]);
@@ -593,6 +606,7 @@ function renderOperations(latest, history, risk) {
     analyzing: "AI 분석",
     revising_analysis: "AI 제안 수정",
     risk_checking: "제안 리스크 검사",
+    submitting_orders: "승인 주문 제출",
     completed: "완료",
   };
 
@@ -1422,6 +1436,11 @@ elements.ordersEnabled.addEventListener("change", async () => {
   } finally {
     elements.ordersEnabled.disabled = false;
   }
+});
+elements.riskAppetite.addEventListener("change", async () => {
+  riskPolicyAppetite = elements.riskAppetite.value;
+  window.clearTimeout(riskPolicySaveTimer);
+  await saveRiskPolicy({});
 });
 elements.buildOrderPlan.addEventListener("click", async () => {
   elements.buildOrderPlan.disabled = true;

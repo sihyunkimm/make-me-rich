@@ -77,6 +77,10 @@ class CliTests(unittest.TestCase):
         store.orders_in_state.return_value = [ready_order, waiting_order]
         client = Mock()
         client.submit_paper_order.return_value = {"broker_order_number": "12345"}
+        store.transition_order.side_effect = [
+            {**ready_order, "state": "SUBMITTING"},
+            {**ready_order, "state": "SUBMITTED", "broker_order_number": "12345"},
+        ]
         with (
             patch(
                 "make_me_rich.cli.KisSettings.from_env",
@@ -85,7 +89,7 @@ class CliTests(unittest.TestCase):
             patch("make_me_rich.cli.SnapshotStore", return_value=store),
             patch("make_me_rich.cli.KisClient", return_value=client),
             patch(
-                "make_me_rich.cli.split_orders_by_submission_session",
+                "make_me_rich.order_submission.split_orders_by_submission_session",
                 return_value=([ready_order], [waiting_order]),
             ),
         ):
@@ -602,6 +606,36 @@ allow_ai_policy_changes = false
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
             database = root / "shadow.db"
+            risk_policy = root / "risk.toml"
+            risk_policy.write_text(
+                """
+version = 1
+
+[portfolio]
+max_position_weight = 0.10
+max_country_weight = 0.70
+max_currency_weight = 0.80
+min_cash_weight = 0.05
+
+[trading]
+max_orders_per_trading_day = 10
+max_daily_turnover = 0.20
+allow_market_orders = false
+require_fresh_quote = true
+max_quote_age_seconds = 30
+
+[loss_limits]
+max_daily_loss = 0.02
+max_drawdown = 0.10
+
+[automation]
+default_mode = "shadow"
+require_source_attribution = true
+require_risk_approval = true
+allow_ai_policy_changes = false
+""".strip(),
+                encoding="utf-8",
+            )
             base_result = {
                 "decision": "review",
                 "summary": "목표 비중을 제안했습니다.",
@@ -706,6 +740,8 @@ allow_ai_policy_changes = false
                         str(root / "missing-universe.toml"),
                         "--official-research-config",
                         str(root / "missing-official.toml"),
+                        "--risk-policy",
+                        str(risk_policy),
                     ]
                 )
 
