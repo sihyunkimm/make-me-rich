@@ -855,6 +855,19 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
   elements.approvePortfolioChange.disabled = false;
 }
 
+function submissionSessionLabel(order) {
+  if (order.submission_session) {
+    const session = order.submission_session;
+    return `${session.label} · ${session.regular_hours} ${session.timezone}`;
+  }
+  const market = String(order.market || "");
+  if (market === "KRX") return "국내 정규장 · 09:00~15:30 Asia/Seoul";
+  if (["NASD", "NYSE", "AMEX"].includes(market)) {
+    return "미국 정규장 · 09:30~16:00 America/New_York";
+  }
+  return `${market || "시장"} 정규장 확인 후 제출`;
+}
+
 function renderOrderPlan(orderPlan, executionApproval, snapshot) {
   elements.orderPlanBlockers.replaceChildren();
   elements.orderPlanOrders.replaceChildren();
@@ -901,7 +914,10 @@ function renderOrderPlan(orderPlan, executionApproval, snapshot) {
     price.textContent = `${money(order.limit_price, order.currency)} 지정가${basePrice}`;
     const transition = document.createElement("span");
     transition.textContent = `${quantity(order.current_quantity)} → ${quantity(order.target_quantity)}`;
-    item.append(side, name, quantityValue, price, transition);
+    const session = document.createElement("span");
+    session.className = "submission-session";
+    session.textContent = submissionSessionLabel(order);
+    item.append(side, name, quantityValue, price, transition, session);
     elements.orderPlanOrders.append(item);
   }
 
@@ -995,6 +1011,7 @@ function renderOrderHistory(orders) {
       order.side === "BUY" ? "매수" : "매도",
       `${quantity(fill)} / ${quantity(order.quantity)}주`,
       `${money(order.limit_price, order.currency)} 지정가${fillPrice}`,
+      submissionSessionLabel(order),
     ];
     for (const value of values) {
       const span = document.createElement("span");

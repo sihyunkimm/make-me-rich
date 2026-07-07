@@ -15,6 +15,7 @@ from make_me_rich.account_sync import (
     normalize_overseas_positions as _normalize_overseas_positions,
 )
 from make_me_rich.config import ConfigError, KisSettings, OllamaSettings
+from make_me_rich.execution import split_orders_by_submission_session
 from make_me_rich.dashboard import serve_dashboard
 from make_me_rich.kis import KisApiError, KisClient
 from make_me_rich.monitor import run_monitor_cycle
@@ -411,8 +412,17 @@ def _run_paper_submit(args: argparse.Namespace) -> None:
     if not orders:
         print("제출할 승인 주문이 없습니다.")
         return
+    ready_orders, waiting_orders = split_orders_by_submission_session(orders)
+    for order in waiting_orders:
+        print(
+            "시장 시간이 아니어서 제출 대기: "
+            f"내부 #{order['id']} / {order['market']} {order['symbol']}"
+        )
+    if not ready_orders:
+        print("지금 제출 가능한 승인 주문이 없습니다.")
+        return
     client = KisClient(settings)
-    for order in orders:
+    for order in ready_orders:
         store.transition_order(order["id"], "RISK_APPROVED", "SUBMITTING")
         try:
             result = client.submit_paper_order(order)

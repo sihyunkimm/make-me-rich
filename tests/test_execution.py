@@ -1,9 +1,11 @@
 import unittest
+from datetime import datetime, timedelta, timezone
 
 from make_me_rich.execution import (
     OrderPlanError,
     build_order_draft,
     build_order_risk_plan,
+    is_order_submission_open,
 )
 
 
@@ -125,6 +127,43 @@ class OrderDraftTests(unittest.TestCase):
         self.assertEqual("USD", order["currency"])
         self.assertEqual("300000", order["base_price"])
         self.assertEqual("KRW", order["base_currency"])
+        self.assertEqual("us", order["submission_session"]["group"])
+        self.assertEqual("미국 정규장", order["submission_session"]["label"])
+
+    def test_domestic_order_carries_submission_session(self):
+        snapshot = {
+            "id": 4,
+            "total_evaluation_amount": "1000000",
+            "positions": [
+                {
+                    "pdno": "005930",
+                    "hldg_qty": "0",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {"price": "100000"},
+                }
+            ],
+        }
+        approval = {
+            "id": 3,
+            "analysis_id": 2,
+            "proposal": {
+                "allocations": [{"symbol": "005930", "target_weight": 0.1}]
+            },
+        }
+
+        order = build_order_draft(snapshot, approval)["orders"][0]
+
+        self.assertEqual("domestic", order["submission_session"]["group"])
+        self.assertEqual("09:00~15:30", order["submission_session"]["regular_hours"])
+
+    def test_submission_open_uses_market_timezone(self):
+        order = {"market": "KRX"}
+        open_time = datetime(2026, 7, 7, 10, 0, tzinfo=timezone(timedelta(hours=9)))
+        closed_time = datetime(2026, 7, 7, 17, 0, tzinfo=timezone(timedelta(hours=9)))
+
+        self.assertTrue(is_order_submission_open(order, open_time))
+        self.assertFalse(is_order_submission_open(order, closed_time))
 
     def test_missing_quote_is_rejected(self):
         snapshot = {

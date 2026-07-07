@@ -54,6 +54,52 @@ class CliTests(unittest.TestCase):
         self.assertEqual(1, exit_code)
         client.assert_not_called()
 
+    def test_paper_submit_only_submits_orders_in_open_session(self):
+        ready_order = {
+            "id": 1,
+            "market": "KRX",
+            "symbol": "005930",
+            "side": "BUY",
+            "quantity": 1,
+            "limit_price": "70000",
+        }
+        waiting_order = {
+            "id": 2,
+            "market": "NASD",
+            "symbol": "AAPL",
+            "side": "BUY",
+            "quantity": 1,
+            "limit_price": "200",
+        }
+        store = Mock()
+        store.order_submission_control.return_value = {"orders_enabled": True}
+        store.unresolved_order_count.return_value = 0
+        store.orders_in_state.return_value = [ready_order, waiting_order]
+        client = Mock()
+        client.submit_paper_order.return_value = {"broker_order_number": "12345"}
+        with (
+            patch(
+                "make_me_rich.cli.KisSettings.from_env",
+                return_value=KisSettings("paper", "key", "secret", "12345678"),
+            ),
+            patch("make_me_rich.cli.SnapshotStore", return_value=store),
+            patch("make_me_rich.cli.KisClient", return_value=client),
+            patch(
+                "make_me_rich.cli.split_orders_by_submission_session",
+                return_value=([ready_order], [waiting_order]),
+            ),
+        ):
+            exit_code = main(["paper-submit"])
+
+        self.assertEqual(0, exit_code)
+        client.submit_paper_order.assert_called_once_with(ready_order)
+        store.transition_order.assert_any_call(1, "RISK_APPROVED", "SUBMITTING")
+        self.assertEqual(2, store.transition_order.call_count)
+        transitioned_order_ids = [
+            call.args[0] for call in store.transition_order.call_args_list
+        ]
+        self.assertNotIn(2, transitioned_order_ids)
+
     def test_execution_state_distinguishes_partial_and_terminal_results(self):
         self.assertEqual(
             "PARTIALLY_FILLED",

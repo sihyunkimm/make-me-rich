@@ -3,11 +3,88 @@ from __future__ import annotations
 import hashlib
 import math
 from decimal import Decimal, InvalidOperation
+from datetime import datetime, time, timedelta, timezone
+from calendar import monthcalendar, SUNDAY
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 class OrderPlanError(ValueError):
     pass
+
+
+MARKET_SUBMISSION_SESSIONS = {
+    "KRX": {
+        "group": "domestic",
+        "label": "국내 정규장",
+        "timezone": "Asia/Seoul",
+        "open": time(9, 0),
+        "close": time(15, 30),
+    },
+    "NASD": {
+        "group": "us",
+        "label": "미국 정규장",
+        "timezone": "America/New_York",
+        "open": time(9, 30),
+        "close": time(16, 0),
+    },
+    "NYSE": {
+        "group": "us",
+        "label": "미국 정규장",
+        "timezone": "America/New_York",
+        "open": time(9, 30),
+        "close": time(16, 0),
+    },
+    "AMEX": {
+        "group": "us",
+        "label": "미국 정규장",
+        "timezone": "America/New_York",
+        "open": time(9, 30),
+        "close": time(16, 0),
+    },
+    "SEHK": {
+        "group": "hong_kong",
+        "label": "홍콩 정규장",
+        "timezone": "Asia/Hong_Kong",
+        "open": time(9, 30),
+        "close": time(16, 0),
+    },
+    "SHAA": {
+        "group": "china",
+        "label": "중국 정규장",
+        "timezone": "Asia/Shanghai",
+        "open": time(9, 30),
+        "close": time(15, 0),
+    },
+    "SZAA": {
+        "group": "china",
+        "label": "중국 정규장",
+        "timezone": "Asia/Shanghai",
+        "open": time(9, 30),
+        "close": time(15, 0),
+    },
+    "TKSE": {
+        "group": "japan",
+        "label": "일본 정규장",
+        "timezone": "Asia/Tokyo",
+        "open": time(9, 0),
+        "close": time(15, 30),
+    },
+    "HASE": {
+        "group": "vietnam",
+        "label": "베트남 정규장",
+        "timezone": "Asia/Ho_Chi_Minh",
+        "open": time(9, 0),
+        "close": time(14, 45),
+    },
+    "VNSE": {
+        "group": "vietnam",
+        "label": "베트남 정규장",
+        "timezone": "Asia/Ho_Chi_Minh",
+        "open": time(9, 0),
+        "close": time(14, 45),
+    },
+}
 
 
 def build_order_draft(
@@ -90,6 +167,9 @@ def build_order_draft(
                     "target_quantity": target_quantity,
                     "target_weight": float(target_weight),
                     "order_type": "LIMIT",
+                    "submission_session": order_submission_session(
+                        position.get("market") or "KRX"
+                    ),
                 }
             )
 
@@ -105,6 +185,92 @@ def build_order_draft(
         "orders": orders,
         "blockers": blockers,
     }
+
+
+def order_submission_session(market: str) -> dict[str, str]:
+    session = MARKET_SUBMISSION_SESSIONS.get(str(market or "").upper())
+    if not session:
+        return {
+            "group": "unknown",
+            "label": "지원 시장 확인 필요",
+            "timezone": "UTC",
+            "regular_hours": "시간 확인 필요",
+            "calendar_note": "거래소 정규장과 휴장일을 확인한 뒤 제출합니다.",
+        }
+    return {
+        "group": str(session["group"]),
+        "label": str(session["label"]),
+        "timezone": str(session["timezone"]),
+        "regular_hours": (
+            f"{session['open'].strftime('%H:%M')}~"
+            f"{session['close'].strftime('%H:%M')}"
+        ),
+        "calendar_note": "정규장 평일 기준이며 공휴일·조기폐장은 KIS 제출 응답으로 한 번 더 확인합니다.",
+    }
+
+
+def is_order_submission_open(
+    order: dict[str, Any],
+    now: datetime | None = None,
+) -> bool:
+    market = str(order.get("market") or "").upper()
+    session = MARKET_SUBMISSION_SESSIONS.get(market)
+    if not session:
+        return False
+    current_time = _market_local_time(str(session["timezone"]), now)
+    if current_time.weekday() >= 5:
+        return False
+    return session["open"] <= current_time.time() < session["close"]
+
+
+def split_orders_by_submission_session(
+    orders: list[dict[str, Any]],
+    now: datetime | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    ready = []
+    waiting = []
+    for order in orders:
+        if is_order_submission_open(order, now):
+            ready.append(order)
+        else:
+            waiting.append(order)
+    return ready, waiting
+
+
+def _market_local_time(timezone_name: str, now: datetime | None = None) -> datetime:
+    current_time = now or datetime.now(timezone.utc)
+    if current_time.tzinfo is None:
+        current_time = current_time.replace(tzinfo=timezone.utc)
+    try:
+        return current_time.astimezone(ZoneInfo(timezone_name))
+    except ZoneInfoNotFoundError:
+        utc_time = current_time.astimezone(timezone.utc)
+        return utc_time.astimezone(_fallback_timezone(timezone_name, utc_time))
+
+
+def _fallback_timezone(timezone_name: str, utc_time: datetime) -> timezone:
+    offsets = {
+        "Asia/Seoul": 9,
+        "Asia/Hong_Kong": 8,
+        "Asia/Shanghai": 8,
+        "Asia/Tokyo": 9,
+        "Asia/Ho_Chi_Minh": 7,
+        "UTC": 0,
+    }
+    if timezone_name == "America/New_York":
+        return timezone(timedelta(hours=-4 if _is_us_dst(utc_time) else -5))
+    return timezone(timedelta(hours=offsets.get(timezone_name, 0)))
+
+
+def _is_us_dst(utc_time: datetime) -> bool:
+    year = utc_time.year
+    march = monthcalendar(year, 3)
+    november = monthcalendar(year, 11)
+    second_sunday_march = [week[SUNDAY] for week in march if week[SUNDAY]][1]
+    first_sunday_november = [week[SUNDAY] for week in november if week[SUNDAY]][0]
+    dst_start = datetime(year, 3, second_sunday_march, 7, tzinfo=timezone.utc)
+    dst_end = datetime(year, 11, first_sunday_november, 6, tzinfo=timezone.utc)
+    return dst_start <= utc_time < dst_end
 
 
 def build_order_risk_plan(
