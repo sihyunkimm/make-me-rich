@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -21,6 +22,16 @@ from make_me_rich.scheduler import schedule_status
 
 
 WEB_ROOT = Path(__file__).parent / "web"
+
+EDITABLE_RISK_POLICY_FIELDS = {
+    "max_position_weight": ("portfolio", "max_position_weight"),
+    "max_country_weight": ("portfolio", "max_country_weight"),
+    "max_currency_weight": ("portfolio", "max_currency_weight"),
+    "min_cash_weight": ("portfolio", "min_cash_weight"),
+    "max_daily_turnover": ("trading", "max_daily_turnover"),
+    "max_daily_loss": ("loss_limits", "max_daily_loss"),
+    "max_drawdown": ("loss_limits", "max_drawdown"),
+}
 
 
 class DashboardServer(ThreadingHTTPServer):
@@ -76,6 +87,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/risk/latest":
             self._send_json(self.server.store.latest_risk_evaluation())
+            return
+        if parsed.path == "/api/risk-policy":
+            self._send_json(self._risk_policy_payload())
             return
         if parsed.path == "/api/approvals/latest":
             self._send_json(self.server.store.latest_approval())
@@ -162,6 +176,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "/api/account/sync",
             "/api/operations/shadow-run",
             "/api/portfolio-changes/approve",
+            "/api/risk-policy",
         }:
             self.send_error(404)
             return
@@ -201,6 +216,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 result = self._approve_portfolio_change(analysis_id)
             elif parsed.path == "/api/account/sync":
                 result = self._sync_account()
+            elif parsed.path == "/api/risk-policy":
+                result = self._update_risk_policy(payload)
             elif parsed.path == "/api/orders/reconcile":
                 result = self._reconcile_orders()
             elif parsed.path == "/api/order-control":
@@ -258,6 +275,88 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not snapshot or snapshot["id"] != snapshot_id:
             raise KisApiError("저장한 계좌 스냅샷을 읽을 수 없습니다.")
         return snapshot
+
+    def _risk_policy_payload(self) -> dict[str, object]:
+        policy = RiskPolicy.from_toml(self.server.risk_policy)
+        return {
+            "path": str(self.server.risk_policy),
+            "values": {
+                key: getattr(policy, key)
+                for key in EDITABLE_RISK_POLICY_FIELDS
+            },
+        }
+
+    def _update_risk_policy(self, payload: dict[str, object]) -> dict[str, object]:
+        values = payload.get("values")
+        if not isinstance(values, dict):
+            raise ValueError("저장할 리스크 설정값이 필요합니다.")
+
+        policy = RiskPolicy.from_toml(self.server.risk_policy)
+        current = {
+            key: getattr(policy, key)
+            for key in EDITABLE_RISK_POLICY_FIELDS
+        }
+        for key, value in values.items():
+            if key not in EDITABLE_RISK_POLICY_FIELDS:
+                raise ValueError(f"변경할 수 없는 리스크 설정입니다: {key}")
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ValueError(f"{key} 값은 숫자여야 합니다.")
+            current[key] = float(value)
+
+        updated = RiskPolicy(
+            max_position_weight=current["max_position_weight"],
+            max_country_weight=current["max_country_weight"],
+            max_currency_weight=current["max_currency_weight"],
+            min_cash_weight=current["min_cash_weight"],
+            max_orders_per_trading_day=policy.max_orders_per_trading_day,
+            max_daily_turnover=current["max_daily_turnover"],
+            allow_market_orders=policy.allow_market_orders,
+            require_fresh_quote=policy.require_fresh_quote,
+            max_quote_age_seconds=policy.max_quote_age_seconds,
+            max_daily_loss=current["max_daily_loss"],
+            max_drawdown=current["max_drawdown"],
+            require_source_attribution=policy.require_source_attribution,
+            allow_ai_policy_changes=policy.allow_ai_policy_changes,
+        )
+        updated.validate()
+        self._write_risk_policy(updated)
+        return self._risk_policy_payload()
+
+    def _write_risk_policy(self, policy: RiskPolicy) -> None:
+        path = self.server.risk_policy
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = "\n".join(
+            [
+                "version = 1",
+                "",
+                "[portfolio]",
+                f"max_position_weight = {policy.max_position_weight:.4f}",
+                f"max_country_weight = {policy.max_country_weight:.4f}",
+                f"max_currency_weight = {policy.max_currency_weight:.4f}",
+                f"min_cash_weight = {policy.min_cash_weight:.4f}",
+                "",
+                "[trading]",
+                f"max_orders_per_trading_day = {policy.max_orders_per_trading_day}",
+                f"max_daily_turnover = {policy.max_daily_turnover:.4f}",
+                f"allow_market_orders = {str(policy.allow_market_orders).lower()}",
+                f"require_fresh_quote = {str(policy.require_fresh_quote).lower()}",
+                f"max_quote_age_seconds = {policy.max_quote_age_seconds}",
+                "",
+                "[loss_limits]",
+                f"max_daily_loss = {policy.max_daily_loss:.4f}",
+                f"max_drawdown = {policy.max_drawdown:.4f}",
+                "",
+                "[automation]",
+                'default_mode = "shadow"',
+                f"require_source_attribution = {str(policy.require_source_attribution).lower()}",
+                "require_risk_approval = true",
+                f"allow_ai_policy_changes = {str(policy.allow_ai_policy_changes).lower()}",
+                "",
+            ]
+        )
+        temporary_path = path.with_suffix(f"{path.suffix}.tmp")
+        temporary_path.write_text(data, encoding="utf-8")
+        os.replace(temporary_path, path)
 
     def _build_order_draft_for_analysis(
         self, analysis_id: int

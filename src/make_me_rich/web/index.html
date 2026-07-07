@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Make Me Rich</title>
-  <link rel="stylesheet" href="/styles.css?v=19">
+  <link rel="stylesheet" href="/styles.css?v=20">
 </head>
 <body>
   <header class="topbar">
@@ -119,20 +119,31 @@
           <ol id="proposal-allocations" class="proposal-allocations">
             <li class="proposal-empty">저장된 목표 포트폴리오 제안이 없습니다.</li>
           </ol>
-          <div class="proposal-approval">
-            <p id="approval-status" class="muted">승인할 제안을 확인하고 있습니다.</p>
-            <div class="workflow-feedback">
-              <span id="account-action-feedback" class="action-feedback" role="status"></span>
-              <ol id="plan-workflow-steps" class="workflow-steps" hidden>
-                <li data-step="ollama">Ollama</li>
-                <li data-step="account">계좌</li>
-                <li data-step="research">자료</li>
-                <li data-step="analysis">분석</li>
-                <li data-step="plan">계획</li>
-              </ol>
+          <div class="planning-console">
+            <section class="risk-policy-card" aria-labelledby="risk-policy-title">
+              <div>
+                <h3 id="risk-policy-title">계획 변수</h3>
+                <span id="risk-policy-status" role="status">이전 설정을 불러오는 중</span>
+              </div>
+              <div id="risk-policy-controls" class="risk-policy-controls"></div>
+            </section>
+            <div class="proposal-approval">
+              <p id="approval-status" class="muted">승인할 제안을 확인하고 있습니다.</p>
+              <div class="workflow-feedback">
+                <span id="account-action-feedback" class="action-feedback" role="status"></span>
+                <ol id="plan-workflow-steps" class="workflow-steps" hidden>
+                  <li data-step="ollama">Ollama</li>
+                  <li data-step="account">계좌</li>
+                  <li data-step="research">자료</li>
+                  <li data-step="analysis">분석</li>
+                  <li data-step="plan">계획</li>
+                </ol>
+              </div>
+              <div class="approval-buttons">
+                <button id="build-order-plan" type="button" disabled>새 주문 계획</button>
+                <button id="approve-portfolio-change" type="button" disabled>승인</button>
+              </div>
             </div>
-            <button id="build-order-plan" type="button" disabled>주문 계획 세우기</button>
-            <button id="approve-portfolio-change" type="button" disabled>승인</button>
           </div>
         </div>
         <div class="action-risk">
@@ -292,6 +303,6 @@
     </section>
   </main>
 
-  <script src="/app.js?v=31"></script>
+  <script src="/app.js?v=32"></script>
 </body>
 </html>

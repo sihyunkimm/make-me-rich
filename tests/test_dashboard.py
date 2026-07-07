@@ -1,14 +1,51 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event, Lock
 from unittest.mock import Mock, patch
 
 from make_me_rich.dashboard import DashboardHandler, DashboardServer
 from make_me_rich.config import KisSettings
+from make_me_rich.risk import RiskPolicy
 
 
 class DashboardHandlerTests(unittest.TestCase):
+    def test_risk_policy_payload_returns_editable_ratios(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.risk_policy = Path("config/risk-policy.example.toml")
+
+        payload = handler._risk_policy_payload()
+
+        self.assertEqual(0.10, payload["values"]["max_position_weight"])
+        self.assertEqual(0.02, payload["values"]["max_daily_loss"])
+
+    def test_update_risk_policy_persists_ratio_changes(self):
+        with TemporaryDirectory() as temporary_directory:
+            policy_path = Path(temporary_directory) / "risk.toml"
+            policy_path.write_text(
+                Path("config/risk-policy.example.toml").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            handler = DashboardHandler.__new__(DashboardHandler)
+            handler.server = Mock()
+            handler.server.risk_policy = policy_path
+
+            payload = handler._update_risk_policy(
+                {
+                    "values": {
+                        "max_position_weight": 0.12,
+                        "max_daily_loss": 0.03,
+                    }
+                }
+            )
+
+            policy = RiskPolicy.from_toml(policy_path)
+            self.assertEqual(0.12, policy.max_position_weight)
+            self.assertEqual(0.03, policy.max_daily_loss)
+            self.assertEqual(0.12, payload["values"]["max_position_weight"])
+
     def test_stale_account_state_uses_actionable_message(self):
         captured_at = (datetime.now(timezone.utc) - timedelta(minutes=31)).isoformat()
         snapshot = {"captured_at": captured_at}

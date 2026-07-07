@@ -26,6 +26,8 @@ const elements = {
   syncFeedback: document.querySelector("#sync-feedback"),
   accountActionFeedback: document.querySelector("#account-action-feedback"),
   planWorkflowSteps: document.querySelector("#plan-workflow-steps"),
+  riskPolicyStatus: document.querySelector("#risk-policy-status"),
+  riskPolicyControls: document.querySelector("#risk-policy-controls"),
   analysisMeta: document.querySelector("#analysis-meta"),
   analysisDecision: document.querySelector("#analysis-decision"),
   analysisSummary: document.querySelector("#analysis-summary"),
@@ -125,6 +127,17 @@ let chartHistory = [];
 let operationPollTimer = null;
 let planWorkflowRequested = false;
 let planWorkflowRetryCount = 0;
+let riskPolicyValues = {};
+let riskPolicySaveTimer = null;
+const riskPolicyFields = [
+  { key: "max_position_weight", label: "한 종목 최대", min: 0, max: 50, step: 0.5 },
+  { key: "max_country_weight", label: "한 국가 최대", min: 0, max: 100, step: 1 },
+  { key: "max_currency_weight", label: "한 통화 최대", min: 0, max: 100, step: 1 },
+  { key: "min_cash_weight", label: "최소 현금", min: 0, max: 50, step: 0.5 },
+  { key: "max_daily_turnover", label: "하루 매매 한도", min: 0, max: 100, step: 1 },
+  { key: "max_daily_loss", label: "하루 손실 제한", min: 0, max: 20, step: 0.5 },
+  { key: "max_drawdown", label: "최대 낙폭 제한", min: 0, max: 50, step: 1 },
+];
 
 function prepareCanvas(canvas) {
   const bounds = canvas.getBoundingClientRect();
@@ -263,6 +276,94 @@ function renderCharts(snapshot, history) {
   chartHistory = history;
   renderAllocationChart(snapshot);
   renderTrendChart(history);
+}
+
+function setRiskPolicyStatus(message, state = "") {
+  elements.riskPolicyStatus.textContent = message;
+  elements.riskPolicyStatus.dataset.state = state;
+}
+
+function percentFromRatio(value) {
+  return Math.round(Number(value || 0) * 1000) / 10;
+}
+
+function ratioFromPercent(value) {
+  return Math.round(Number(value || 0) * 10) / 1000;
+}
+
+function scheduleRiskPolicySave() {
+  window.clearTimeout(riskPolicySaveTimer);
+  setRiskPolicyStatus("저장 준비 중", "saving");
+  riskPolicySaveTimer = window.setTimeout(saveRiskPolicy, 350);
+}
+
+async function saveRiskPolicy() {
+  setRiskPolicyStatus("저장 중", "saving");
+  try {
+    const response = await fetch("/api/risk-policy", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ values: riskPolicyValues }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "계획 변수를 저장하지 못했습니다.");
+    riskPolicyValues = result.values || {};
+    renderRiskPolicy(result);
+    setRiskPolicyStatus(`저장됨 · ${actionTime()}`, "saved");
+  } catch (error) {
+    setRiskPolicyStatus(friendlyOperationError(error.message), "error");
+  }
+}
+
+function renderRiskPolicy(policy) {
+  const values = policy?.values || {};
+  riskPolicyValues = { ...riskPolicyValues, ...values };
+  elements.riskPolicyControls.replaceChildren();
+  for (const field of riskPolicyFields) {
+    const value = percentFromRatio(riskPolicyValues[field.key]);
+    const row = document.createElement("div");
+    row.className = "risk-policy-control";
+
+    const label = document.createElement("label");
+    label.htmlFor = `risk-policy-${field.key}`;
+    label.textContent = field.label;
+
+    const range = document.createElement("input");
+    range.id = `risk-policy-${field.key}`;
+    range.type = "range";
+    range.min = String(field.min);
+    range.max = String(field.max);
+    range.step = String(field.step);
+    range.value = String(value);
+
+    const numberWrap = document.createElement("div");
+    numberWrap.className = "percent-input";
+    const input = document.createElement("input");
+    input.type = "number";
+    input.min = String(field.min);
+    input.max = String(field.max);
+    input.step = String(field.step);
+    input.value = String(value);
+    const suffix = document.createElement("span");
+    suffix.textContent = "%";
+    numberWrap.append(input, suffix);
+
+    const update = (rawValue) => {
+      const numeric = Math.min(field.max, Math.max(field.min, Number(rawValue || 0)));
+      range.value = String(numeric);
+      input.value = String(numeric);
+      riskPolicyValues[field.key] = ratioFromPercent(numeric);
+      scheduleRiskPolicySave();
+    };
+    range.addEventListener("input", () => update(range.value));
+    input.addEventListener("change", () => update(input.value));
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") input.blur();
+    });
+
+    row.append(label, range, numberWrap);
+    elements.riskPolicyControls.append(row);
+  }
 }
 
 function setProfitStyle(element, value) {
@@ -722,7 +823,6 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
     && executionApproval.order_plan_id === currentOrderPlan.id
   ) {
     elements.approvalStatus.textContent = `통합 승인 완료 · ${new Date(executionApproval.approved_at).toLocaleString("ko-KR")} · KIS 주문 미전송`;
-    elements.approvePortfolioChange.textContent = "승인 완료";
     return;
   }
   if (isPlanContextStale(analysis, snapshot)) {
@@ -731,7 +831,6 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
   }
   if (currentOrderPlan?.status === "BLOCKED") {
     elements.approvalStatus.textContent = "주문 계획이 리스크 검사에서 차단되어 실행 승인되지 않았습니다.";
-    elements.approvePortfolioChange.textContent = "승인 불가";
     return;
   }
   if (currentOrderPlan) {
@@ -1060,6 +1159,7 @@ async function loadDashboard() {
       executionApprovalResponse,
       ordersResponse,
       orderControlResponse,
+      riskPolicyResponse,
     ] = await Promise.all([
       fetch("/api/snapshots/latest", { cache: "no-store" }),
       fetch("/api/snapshots?limit=20", { cache: "no-store" }),
@@ -1077,6 +1177,7 @@ async function loadDashboard() {
       fetch("/api/execution-approvals/latest", { cache: "no-store" }),
       fetch("/api/orders?limit=50", { cache: "no-store" }),
       fetch("/api/order-control", { cache: "no-store" }),
+      fetch("/api/risk-policy", { cache: "no-store" }),
     ]);
     if (
       !latestResponse.ok
@@ -1095,6 +1196,7 @@ async function loadDashboard() {
       || !executionApprovalResponse.ok
       || !ordersResponse.ok
       || !orderControlResponse.ok
+      || !riskPolicyResponse.ok
     ) {
       throw new Error("API request failed");
     }
@@ -1108,6 +1210,13 @@ async function loadDashboard() {
     const orders = await ordersResponse.json();
     const orderControl = await orderControlResponse.json();
     const latestOperation = await latestOperationResponse.json();
+    const riskPolicy = await riskPolicyResponse.json();
+    if (elements.riskPolicyStatus.dataset.state !== "saving") {
+      renderRiskPolicy(riskPolicy);
+    }
+    if (!elements.riskPolicyStatus.dataset.state) {
+      setRiskPolicyStatus("이전 설정 사용 중", "");
+    }
     renderSnapshot(latest);
     renderHistory(history);
     renderCharts(latest, history);
