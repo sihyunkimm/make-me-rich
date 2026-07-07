@@ -10,7 +10,7 @@ call "scripts\windows\ensure_venv.bat"
 if errorlevel 1 goto failed
 
 set "PYTHONPATH=src"
-start "Make Me Rich browser opener" powershell -NoProfile -ExecutionPolicy Bypass -Command "$uri = 'http://%MMR_HOST%:%MMR_PORT%/'; for ($i = 0; $i -lt 30; $i++) { try { $client = [Net.Sockets.TcpClient]::new(); $async = $client.BeginConnect('%MMR_HOST%', %MMR_PORT%, $null, $null); if ($async.AsyncWaitHandle.WaitOne(500)) { $client.EndConnect($async); $client.Close(); Start-Process $uri; exit 0 }; $client.Close() } catch { Start-Sleep -Milliseconds 500 } }; Start-Process $uri"
+start "Make Me Rich browser opener" ".venv\Scripts\python.exe" scripts\windows\open_dashboard.py "%MMR_HOST%" "%MMR_PORT%"
 
 echo.
 echo Starting Make Me Rich dashboard.

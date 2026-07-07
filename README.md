@@ -51,6 +51,8 @@ Windows에서는 루트 폴더의 배치 파일을 더블클릭해 바로 실행
 - `launch_dashboard.bat`: `.venv`가 없으면 자동으로 만들고, 로컬 대시보드 서버를 `http://127.0.0.1:8765/`에서 실행한 뒤 브라우저를 엽니다. 열린 명령 프롬프트 창을 닫으면 서버도 종료됩니다.
 - `run_tests.bat`: `.venv`가 없으면 자동으로 만들고 전체 단위 테스트를 실행합니다.
 
+백신 오탐을 줄이기 위해 런처는 PowerShell 우회 실행이나 숨김 실행을 사용하지 않습니다. 브라우저 자동 열기는 로컬 포트가 준비될 때까지 기다리는 작은 Python 헬퍼(`scripts/windows/open_dashboard.py`)가 담당합니다.
+
 다른 포트로 실행하려면 명령 프롬프트에서 예를 들어 `set MMR_PORT=8770`을 지정한 뒤 `launch_dashboard.bat`를 실행하세요.
 
 ```powershell
