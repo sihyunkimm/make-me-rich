@@ -22,16 +22,46 @@ SUPPORTED_MARKETS = {
     "VNSE": "VND",
 }
 
+_DEFAULT_KRX = (
+    ("005930", "Samsung Electronics"), ("000660", "SK hynix"),
+    ("005380", "Hyundai Motor"), ("035420", "NAVER"),
+    ("035720", "Kakao"), ("051910", "LG Chem"),
+    ("006400", "Samsung SDI"), ("068270", "Celltrion"),
+    ("207940", "Samsung Biologics"), ("005490", "POSCO Holdings"),
+    ("012330", "Hyundai Mobis"), ("105560", "KB Financial"),
+    ("055550", "Shinhan Financial"), ("086790", "Hana Financial"),
+    ("032830", "Samsung Life"), ("034730", "SK Inc."),
+    ("003550", "LG Corp."), ("015760", "Korea Electric Power"),
+    ("000270", "Kia"), ("028260", "Samsung C&T"),
+    ("096770", "SK Innovation"), ("009150", "Samsung Electro-Mechanics"),
+    ("018260", "Samsung SDS"), ("017670", "SK Telecom"),
+    ("066570", "LG Electronics"), ("030200", "KT"),
+    ("010130", "Korea Zinc"), ("097950", "CJ CheilJedang"),
+    ("090430", "Amorepacific"), ("010950", "S-Oil"),
+)
+_DEFAULT_US = (
+    ("SPY", "SPDR S&P 500 ETF", "AMEX"), ("QQQ", "Invesco QQQ ETF", "NASD"),
+    ("AAPL", "Apple", "NASD"), ("MSFT", "Microsoft", "NASD"),
+    ("NVDA", "NVIDIA", "NASD"), ("AMZN", "Amazon", "NASD"),
+    ("GOOGL", "Alphabet", "NASD"), ("META", "Meta Platforms", "NASD"),
+    ("TSLA", "Tesla", "NASD"), ("AVGO", "Broadcom", "NASD"),
+    ("NFLX", "Netflix", "NASD"), ("AMD", "Advanced Micro Devices", "NASD"),
+    ("COST", "Costco", "NASD"), ("LLY", "Eli Lilly", "NYSE"),
+    ("CRM", "Salesforce", "NYSE"), ("ORCL", "Oracle", "NYSE"),
+    ("INTC", "Intel", "NASD"), ("PEP", "PepsiCo", "NASD"),
+    ("JPM", "JPMorgan Chase", "NYSE"), ("V", "Visa", "NYSE"),
+    ("MA", "Mastercard", "NYSE"), ("JNJ", "Johnson & Johnson", "NYSE"),
+    ("PG", "Procter & Gamble", "NYSE"), ("KO", "Coca-Cola", "NYSE"),
+    ("WMT", "Walmart", "NYSE"), ("XOM", "Exxon Mobil", "NYSE"),
+    ("UNH", "UnitedHealth", "NYSE"), ("HD", "Home Depot", "NYSE"),
+    ("DIS", "Walt Disney", "NYSE"), ("BAC", "Bank of America", "NYSE"),
+)
 DEFAULT_INSTRUMENTS = [
-    {"symbol": "005930", "name": "삼성전자", "market": "KRX", "currency": "KRW"},
-    {"symbol": "000660", "name": "SK하이닉스", "market": "KRX", "currency": "KRW"},
-    {"symbol": "035420", "name": "NAVER", "market": "KRX", "currency": "KRW"},
-    {"symbol": "005380", "name": "현대차", "market": "KRX", "currency": "KRW"},
-    {"symbol": "AAPL", "name": "Apple", "market": "NASD", "currency": "USD"},
-    {"symbol": "MSFT", "name": "Microsoft", "market": "NASD", "currency": "USD"},
-    {"symbol": "NVDA", "name": "NVIDIA", "market": "NASD", "currency": "USD"},
-    {"symbol": "AMZN", "name": "Amazon", "market": "NASD", "currency": "USD"},
-    {"symbol": "GOOGL", "name": "Alphabet", "market": "NASD", "currency": "USD"},
+    {"symbol": symbol, "name": name, "market": "KRX", "currency": "KRW"}
+    for symbol, name in _DEFAULT_KRX
+] + [
+    {"symbol": symbol, "name": name, "market": market, "currency": "USD"}
+    for symbol, name, market in _DEFAULT_US
 ]
 
 
@@ -67,7 +97,15 @@ def load_universe(path: Path) -> list[dict[str, str]]:
         instruments.append(
             {"symbol": symbol, "name": name, "market": market, "currency": currency}
         )
-    return instruments
+    return _merge_default_instruments(instruments)
+
+
+def _merge_default_instruments(
+    instruments: list[dict[str, str]],
+) -> list[dict[str, str]]:
+    merged = {item["symbol"]: dict(item) for item in DEFAULT_INSTRUMENTS}
+    merged.update({item["symbol"]: item for item in instruments})
+    return list(merged.values())
 
 
 def add_universe_candidates(

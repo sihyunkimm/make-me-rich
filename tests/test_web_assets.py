@@ -86,12 +86,19 @@ class WebAssetTests(unittest.TestCase):
         self.assertIn('label: "현금·예수금"', self.script)
         self.assertIn("const total = Number(snapshot.total_evaluation_amount || 0) || itemTotal", self.script)
         self.assertIn("const calculatedCash = reportedTotal - positionTotal", self.script)
+        self.assertIn("context.fillText(money(total), centerX, centerY + 18)", self.script)
         self.assertIn("position.krw_evaluation_amount", self.script)
         self.assertNotIn('label: "국내", value: Number(snapshot.domestic_evaluation_amount', self.script)
 
     def test_order_plan_uses_plain_language_status(self):
         self.assertIn('blocked ? "주문 보류" : "주문 준비안"', self.script)
         self.assertIn('payload.status === "DRAFT"', self.script)
+        self.assertIn('placeholder="시간/일"', self.html)
+        self.assertIn('"UNKNOWN", "REJECTED"', self.script)
+        self.assertIn(
+            "if (orderPlan && executionApproval?.order_plan_id === orderPlan.id && !needsAttention)",
+            self.script,
+        )
 
     def test_account_sync_is_in_asset_summary_without_refresh_row(self):
         header = self.html[self.html.index('<header class="topbar">'):self.html.index("</header>")]

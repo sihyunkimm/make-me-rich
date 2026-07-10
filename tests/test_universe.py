@@ -26,9 +26,9 @@ currency = "USD"
             positions = []
             add_universe_candidates(positions, instruments)
 
-        self.assertEqual("AAPL", positions[0]["pdno"])
-        self.assertEqual("0", positions[0]["hldg_qty"])
-        self.assertTrue(positions[0]["eligible_for_proposal"])
+        candidate = next(item for item in positions if item["pdno"] == "AAPL")
+        self.assertEqual("0", candidate["hldg_qty"])
+        self.assertTrue(candidate["eligible_for_proposal"])
 
     def test_existing_position_is_marked_without_duplication(self):
         positions = [{"pdno": "005930", "hldg_qty": "2"}]
@@ -51,7 +51,8 @@ currency = "USD"
         with patch.object(Path, "exists", return_value=False):
             instruments = load_universe(Path("config/universe.toml"))
 
-        self.assertEqual(9, len(instruments))
+        self.assertEqual(60, len(instruments))
+        self.assertIn("SPY", {item["symbol"] for item in instruments})
 
     def test_market_currency_mismatch_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

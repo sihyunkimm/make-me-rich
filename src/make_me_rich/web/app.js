@@ -74,10 +74,6 @@ const elements = {
 };
 
 const number = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
-const compactNumber = new Intl.NumberFormat("ko-KR", {
-  notation: "compact",
-  maximumFractionDigits: 1,
-});
 const money = (value, currency = "KRW") => {
   const amount = number.format(Number(value || 0));
   return currency === "KRW" ? `${amount}원` : `${currency} ${amount}`;
@@ -256,8 +252,8 @@ function renderAllocationChart(snapshot) {
   context.font = '12px Inter, "Segoe UI", sans-serif';
   context.fillText("총 자산", centerX, centerY - 5);
   context.fillStyle = "#17211b";
-  context.font = '700 17px Inter, "Segoe UI", sans-serif';
-  context.fillText(`${compactNumber.format(total)}원`, centerX, centerY + 18);
+  context.font = `700 ${width < 300 ? 14 : 17}px Inter, "Segoe UI", sans-serif`;
+  context.fillText(money(total), centerX, centerY + 18);
   elements.allocationChart.setAttribute(
     "aria-label",
     values.length
@@ -881,7 +877,7 @@ function isPlanContextStale(analysis, snapshot) {
   return !Number.isFinite(capturedAt) || Date.now() - capturedAt > 30 * 60 * 1000;
 }
 
-function renderApproval(analysis, risk, approval, orderPlan, executionApproval, snapshot, operation) {
+function renderApproval(analysis, risk, approval, orderPlan, executionApproval, snapshot, operation, orders = []) {
   const workflowRunning = ["shadow-run", "automated-run"].includes(operation?.command)
     && operation.status === "running";
   elements.buildOrderPlan.disabled = workflowRunning;
@@ -909,7 +905,11 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
     && currentOrderPlan
     && executionApproval.order_plan_id === currentOrderPlan.id
   ) {
-    elements.approvalStatus.textContent = `통합 승인 완료 · ${new Date(executionApproval.approved_at).toLocaleString("ko-KR")} · KIS 주문 미전송`;
+    const failedOrders = orders.filter((order) => order.order_plan_id === currentOrderPlan.id
+      && ["UNKNOWN", "REJECTED"].includes(order.state));
+    elements.approvalStatus.textContent = failedOrders.length
+      ? `주문 확인 필요 ${failedOrders.length}건 · 주문 상태에서 원인을 확인해 주세요.`
+      : "승인된 주문은 주문 상태에서 확인할 수 있어요.";
     return;
   }
   if (isPlanContextStale(analysis, snapshot)) {
@@ -955,9 +955,18 @@ function submissionSessionLabel(order) {
   return `${market || "시장"} 정규장 확인 후 제출`;
 }
 
-function renderOrderPlan(orderPlan, executionApproval, snapshot) {
+function renderOrderPlan(orderPlan, executionApproval, snapshot, orders = []) {
   elements.orderPlanBlockers.replaceChildren();
   elements.orderPlanOrders.replaceChildren();
+  const planOrders = orderPlan
+    ? orders.filter((order) => order.order_plan_id === orderPlan.id)
+    : [];
+  const needsAttention = planOrders.some((order) =>
+    ["RISK_APPROVED", "SUBMITTING", "UNKNOWN", "REJECTED"].includes(order.state)
+  );
+  if (orderPlan && executionApproval?.order_plan_id === orderPlan.id && !needsAttention) {
+    orderPlan = null;
+  }
   if (!orderPlan) {
     elements.orderPlanMeta.textContent = "";
     elements.orderPlanStatus.textContent = "초안 없음";
@@ -1347,8 +1356,9 @@ async function loadDashboard() {
       executionApproval,
       latest,
       latestOperation,
+      orders,
     );
-    renderOrderPlan(orderPlan, executionApproval, latest);
+    renderOrderPlan(orderPlan, executionApproval, latest, orders);
     renderOrderHistory(orders);
     renderOrderControl(orderControl);
     if (planWorkflowRequested && latestOperation?.status === "failed") {
