@@ -218,7 +218,7 @@ main { padding-bottom: 48px; }
 .trend-panel { grid-area: trend; }
 .risk-policy-panel { grid-area: risk; }
 .action-panel { grid-area: action; }
-.chart-legend { margin: 0; padding: 0 14px 14px; list-style: none; }
+.chart-legend { max-height: 190px; margin: 0; padding: 0 14px 14px; overflow-y: auto; list-style: none; }
 .chart-legend li {
   min-height: 32px;
   display: grid;

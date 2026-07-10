@@ -163,15 +163,45 @@ function prepareCanvas(canvas) {
   return { context, width: bounds.width, height: bounds.height };
 }
 
+function allocationItems(snapshot) {
+  if (!snapshot) return [];
+  const items = [];
+  const cash = Number(snapshot.cash_evaluation_amount || 0);
+  if (Number.isFinite(cash) && cash > 0) {
+    items.push({ label: "현금·예수금", value: cash });
+  }
+  for (const position of snapshot.positions || []) {
+    if (Number(position.hldg_qty || 0) === 0) continue;
+    const overseas = position.scope === "overseas"
+      || (position.market && position.market !== "KRX" && position.currency !== "KRW");
+    const value = Number(
+      overseas ? position.krw_evaluation_amount : position.evlu_amt
+    );
+    if (!Number.isFinite(value) || value <= 0) continue;
+    const name = position.prdt_name || position.pdno || "보유 종목";
+    const code = position.pdno && position.prdt_name && position.pdno !== position.prdt_name
+      ? ` (${position.pdno})`
+      : "";
+    items.push({ label: `${name}${code}`, value });
+  }
+  const reportedTotal = Number(snapshot.total_evaluation_amount || 0);
+  const knownTotal = items.reduce((sum, item) => sum + item.value, 0);
+  if (Number.isFinite(reportedTotal) && reportedTotal > knownTotal + 1) {
+    items.push({ label: "기타 자산", value: reportedTotal - knownTotal });
+  }
+  return items;
+}
+
 function renderAllocationChart(snapshot) {
   const prepared = prepareCanvas(elements.allocationChart);
   elements.allocationLegend.replaceChildren();
   if (!prepared || !snapshot) return;
   const { context, width, height } = prepared;
-  const values = [
-    { label: "국내", value: Number(snapshot.domestic_evaluation_amount || 0), color: "#176b45" },
-    { label: "해외", value: Number(snapshot.overseas_evaluation_amount || 0), color: "#d4a63d" },
-  ];
+  const palette = ["#176b45", "#d4a63d", "#267e95", "#8b5a2b", "#6d5a9b", "#bf5a64", "#557d42", "#697785"];
+  const values = allocationItems(snapshot).map((item, index) => ({
+    ...item,
+    color: palette[index % palette.length],
+  }));
   const total = values.reduce((sum, item) => sum + item.value, 0);
   const centerX = width / 2;
   const centerY = height / 2;
@@ -215,7 +245,9 @@ function renderAllocationChart(snapshot) {
   context.fillText(`${compactNumber.format(total)}원`, centerX, centerY + 18);
   elements.allocationChart.setAttribute(
     "aria-label",
-    `국내 ${money(values[0].value)}, 해외 ${money(values[1].value)}`,
+    values.length
+      ? values.map((item) => `${item.label} ${money(item.value)}`).join(", ")
+      : "자산 구성 데이터가 없습니다.",
   );
 }
 

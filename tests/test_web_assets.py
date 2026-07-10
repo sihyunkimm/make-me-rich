@@ -80,6 +80,12 @@ class WebAssetTests(unittest.TestCase):
             r'id="approve-portfolio-change"[^>]*>([^<]+)', self.html
         ).group(1))
 
+    def test_allocation_chart_uses_cash_and_individual_positions(self):
+        self.assertIn("function allocationItems(snapshot)", self.script)
+        self.assertIn('label: "현금·예수금"', self.script)
+        self.assertIn("position.krw_evaluation_amount", self.script)
+        self.assertNotIn('label: "국내", value: Number(snapshot.domestic_evaluation_amount', self.script)
+
     def test_account_sync_is_in_asset_summary_without_refresh_row(self):
         header = self.html[self.html.index('<header class="topbar">'):self.html.index("</header>")]
         asset_summary = self.html[
