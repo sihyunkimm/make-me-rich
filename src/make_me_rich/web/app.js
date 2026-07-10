@@ -166,11 +166,10 @@ function prepareCanvas(canvas) {
 
 function allocationItems(snapshot) {
   if (!snapshot) return [];
+  const reportedTotal = Number(snapshot.total_evaluation_amount || 0);
   const items = [];
-  const cash = Number(snapshot.cash_evaluation_amount || 0);
-  if (Number.isFinite(cash) && cash > 0) {
-    items.push({ label: "현금·예수금", value: cash });
-  }
+  let positionTotal = 0;
+  let hasUnpricedPosition = false;
   for (const position of snapshot.positions || []) {
     if (Number(position.hldg_qty || 0) === 0) continue;
     const overseas = position.scope === "overseas"
@@ -178,17 +177,31 @@ function allocationItems(snapshot) {
     const value = Number(
       overseas ? position.krw_evaluation_amount : position.evlu_amt
     );
-    if (!Number.isFinite(value) || value <= 0) continue;
+    if (!Number.isFinite(value) || value <= 0) {
+      hasUnpricedPosition = true;
+      continue;
+    }
     const name = position.prdt_name || position.pdno || "보유 종목";
     const code = position.pdno && position.prdt_name && position.pdno !== position.prdt_name
       ? ` (${position.pdno})`
       : "";
     items.push({ label: `${name}${code}`, value });
+    positionTotal += value;
   }
-  const reportedTotal = Number(snapshot.total_evaluation_amount || 0);
+  const storedCash = Number(snapshot.cash_evaluation_amount || 0);
+  const calculatedCash = reportedTotal - positionTotal;
+  const cash = !hasUnpricedPosition && Number.isFinite(calculatedCash) && calculatedCash >= 0
+    ? calculatedCash
+    : Math.min(Math.max(0, storedCash), Math.max(0, calculatedCash));
+  if (Number.isFinite(cash) && cash > 0) {
+    items.unshift({ label: "현금·예수금", value: cash });
+  }
   const knownTotal = items.reduce((sum, item) => sum + item.value, 0);
   if (Number.isFinite(reportedTotal) && reportedTotal > knownTotal + 1) {
-    items.push({ label: "기타 자산", value: reportedTotal - knownTotal });
+    items.push({
+      label: hasUnpricedPosition ? "평가 미확인 자산" : "기타 자산",
+      value: reportedTotal - knownTotal,
+    });
   }
   return items;
 }
@@ -203,7 +216,8 @@ function renderAllocationChart(snapshot) {
     ...item,
     color: palette[index % palette.length],
   }));
-  const total = values.reduce((sum, item) => sum + item.value, 0);
+  const itemTotal = values.reduce((sum, item) => sum + item.value, 0);
+  const total = Number(snapshot.total_evaluation_amount || 0) || itemTotal;
   const centerX = width / 2;
   const centerY = height / 2;
   const radius = Math.min(width, height) * 0.34;
@@ -963,7 +977,7 @@ function renderOrderPlan(orderPlan, executionApproval, snapshot) {
   elements.orderPlanMeta.textContent = orderPlan.preview
     ? "승인 전 미리보기 · 저장되지 않음"
     : `승인 #${orderPlan.approval_id} · ${new Date(orderPlan.created_at).toLocaleString("ko-KR")}`;
-  elements.orderPlanStatus.textContent = stale ? "갱신 필요" : blocked ? "BLOCKED" : "DRAFT";
+  elements.orderPlanStatus.textContent = stale ? "갱신 필요" : blocked ? "주문 보류" : "주문 준비안";
   elements.orderPlanStatus.className = `decision ${blocked || stale ? "blocked" : "review"}`;
 
   for (const message of plan.blockers || []) {
@@ -1199,7 +1213,10 @@ function renderAuditHistory(events) {
     } else if (event.event_type === "proposal.approved") {
       detail = `분석 #${payload.analysis_id} · 리스크 검사 #${payload.risk_evaluation_id}`;
     } else if (event.event_type === "order_plan.created") {
-      detail = `승인 #${payload.approval_id} · ${payload.status} · ${payload.order_count}건`;
+      const status = payload.status === "DRAFT"
+        ? "주문 준비안"
+        : payload.status === "BLOCKED" ? "주문 보류" : payload.status;
+      detail = `승인 #${payload.approval_id} · ${status} · ${payload.order_count}건`;
     } else if (event.event_type === "order_execution.approved") {
       detail = `주문 초안 #${payload.order_plan_id} · 리스크 검사 #${payload.risk_evaluation_id}`;
     } else if (event.event_type === "order.created") {

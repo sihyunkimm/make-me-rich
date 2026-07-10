@@ -22,8 +22,22 @@ SUPPORTED_MARKETS = {
     "VNSE": "VND",
 }
 
+DEFAULT_INSTRUMENTS = [
+    {"symbol": "005930", "name": "삼성전자", "market": "KRX", "currency": "KRW"},
+    {"symbol": "000660", "name": "SK하이닉스", "market": "KRX", "currency": "KRW"},
+    {"symbol": "035420", "name": "NAVER", "market": "KRX", "currency": "KRW"},
+    {"symbol": "005380", "name": "현대차", "market": "KRX", "currency": "KRW"},
+    {"symbol": "AAPL", "name": "Apple", "market": "NASD", "currency": "USD"},
+    {"symbol": "MSFT", "name": "Microsoft", "market": "NASD", "currency": "USD"},
+    {"symbol": "NVDA", "name": "NVIDIA", "market": "NASD", "currency": "USD"},
+    {"symbol": "AMZN", "name": "Amazon", "market": "NASD", "currency": "USD"},
+    {"symbol": "GOOGL", "name": "Alphabet", "market": "NASD", "currency": "USD"},
+]
+
 
 def load_universe(path: Path) -> list[dict[str, str]]:
+    if not path.exists() and path == Path("config/universe.toml"):
+        return [dict(instrument) for instrument in DEFAULT_INSTRUMENTS]
     try:
         config = tomllib.loads(path.read_text(encoding="utf-8"))
     except (FileNotFoundError, tomllib.TOMLDecodeError) as exc:

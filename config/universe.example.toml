@@ -7,7 +7,49 @@ market = "KRX"
 currency = "KRW"
 
 [[instruments]]
+symbol = "000660"
+name = "SK하이닉스"
+market = "KRX"
+currency = "KRW"
+
+[[instruments]]
+symbol = "035420"
+name = "NAVER"
+market = "KRX"
+currency = "KRW"
+
+[[instruments]]
+symbol = "005380"
+name = "현대차"
+market = "KRX"
+currency = "KRW"
+
+[[instruments]]
 symbol = "AAPL"
 name = "Apple"
+market = "NASD"
+currency = "USD"
+
+[[instruments]]
+symbol = "MSFT"
+name = "Microsoft"
+market = "NASD"
+currency = "USD"
+
+[[instruments]]
+symbol = "NVDA"
+name = "NVIDIA"
+market = "NASD"
+currency = "USD"
+
+[[instruments]]
+symbol = "AMZN"
+name = "Amazon"
+market = "NASD"
+currency = "USD"
+
+[[instruments]]
+symbol = "GOOGL"
+name = "Alphabet"
 market = "NASD"
 currency = "USD"

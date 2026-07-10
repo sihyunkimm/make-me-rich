@@ -318,6 +318,12 @@ class OllamaClient:
             str(item.get("source", {}).get("url"))
             for item in (research_context or {}).get("items") or []
         }
+        allowed_sources.update(
+            str(position.get("market_data", {}).get("source_url"))
+            for position in eligible_positions.values()
+            if isinstance(position.get("market_data"), dict)
+            and position["market_data"].get("source_url")
+        )
         symbols: set[str] = set()
         total_weight = float(cash_weight)
         for allocation in allocations:

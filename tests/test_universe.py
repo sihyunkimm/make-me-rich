@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from make_me_rich.universe import UniverseError, add_universe_candidates, load_universe
 
@@ -39,6 +40,18 @@ currency = "USD"
 
         self.assertEqual(1, len(positions))
         self.assertTrue(positions[0]["eligible_for_proposal"])
+
+    def test_project_default_universe_has_domestic_and_us_basics(self):
+        instruments = load_universe(Path("config/universe.toml"))
+        symbols = {item["symbol"] for item in instruments}
+
+        self.assertTrue({"005930", "000660", "AAPL", "MSFT", "NVDA"}.issubset(symbols))
+
+    def test_missing_default_config_uses_basic_universe(self):
+        with patch.object(Path, "exists", return_value=False):
+            instruments = load_universe(Path("config/universe.toml"))
+
+        self.assertEqual(9, len(instruments))
 
     def test_market_currency_mismatch_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

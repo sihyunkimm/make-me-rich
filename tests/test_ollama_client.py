@@ -336,6 +336,49 @@ class OllamaClientTests(unittest.TestCase):
             {"items": [{"source": {"url": "https://example.com/filing"}}]},
         )
 
+    def test_allows_kis_quote_source_without_news_or_filing(self):
+        result = {
+            "decision": "review",
+            "summary": "기본 시세 기준 검토",
+            "confidence": 0.7,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": {
+                "status": "proposed",
+                "cash_weight": 0.9,
+                "allocations": [
+                    {
+                        "symbol": "005930",
+                        "market": "KRX",
+                        "currency": "KRW",
+                        "target_weight": 0.1,
+                        "rationale": "KIS 시세 확인",
+                        "source_urls": ["https://apiportal.koreainvestment.com/"],
+                    }
+                ],
+            },
+        }
+
+        self.client._validate_analysis_result(
+            result,
+            {
+                "positions": [
+                    {
+                        "pdno": "005930",
+                        "hldg_qty": "0",
+                        "market": "KRX",
+                        "currency": "KRW",
+                        "eligible_for_proposal": True,
+                        "market_data": {
+                            "source_url": "https://apiportal.koreainvestment.com/"
+                        },
+                    }
+                ]
+            },
+            None,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -115,6 +115,7 @@ def _add_market_context(client: KisClient, positions: list[dict[str, Any]]) -> N
             }
         position["market_data"] = {
             "source": "KIS Open API",
+            "source_url": "https://apiportal.koreainvestment.com/",
             "captured_at": datetime.now(timezone.utc).isoformat(),
             **market_data,
         }
