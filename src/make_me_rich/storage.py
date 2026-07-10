@@ -6,14 +6,26 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from threading import Lock
 from typing import Any, Iterator
 
 
 class SnapshotStore:
     def __init__(self, path: Path = Path("data/make-me-rich.db")) -> None:
         self.path = path
+        self._initialize_lock = Lock()
+        self._initialized = False
 
     def initialize(self) -> None:
+        if self._initialized:
+            return
+        with self._initialize_lock:
+            if self._initialized:
+                return
+            self._initialize_database()
+            self._initialized = True
+
+    def _initialize_database(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as connection:
             connection.execute(
@@ -1316,7 +1328,8 @@ class SnapshotStore:
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
-        connection = sqlite3.connect(self.path)
+        connection = sqlite3.connect(self.path, timeout=30)
+        connection.execute("PRAGMA busy_timeout = 30000")
         connection.row_factory = sqlite3.Row
         try:
             yield connection

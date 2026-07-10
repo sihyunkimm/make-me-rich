@@ -567,6 +567,13 @@ class KisClient:
                 raise KisApiError(
                     "KIS 서버에 잠시 연결되지 않았어요. 잠시 후 다시 시도해 주세요."
                 ) from exc
+            except TimeoutError as exc:
+                if attempt < max_attempts - 1:
+                    self._sleep(1.0 * (attempt + 1))
+                    continue
+                raise KisApiError(
+                    "KIS \uc751\ub2f5\uc774 \uc9c0\uc5f0\ub418\uace0 \uc788\uc5b4\uc694. \uc7a0\uc2dc \ub4a4 \uc790\ub3d9\uc73c\ub85c \ub2e4\uc2dc \uc2dc\ub3c4\ud569\ub2c8\ub2e4."
+                ) from exc
             except json.JSONDecodeError as exc:
                 raise KisApiError("KIS API가 유효한 JSON을 반환하지 않았습니다.") from exc
         raise KisApiError("KIS API 요청을 완료하지 못했습니다.")

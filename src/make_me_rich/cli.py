@@ -489,6 +489,11 @@ def _run_monitor(args: argparse.Namespace) -> None:
                 run_once()
             except KisApiError as exc:
                 print(f"모니터 오류: {exc}", file=sys.stderr)
+            except Exception:
+                print(
+                    "\ubaa8\ub2c8\ud130 \uc791\uc5c5\uc774 \uc7a0\uc2dc \uc9c0\uc5f0\ub410\uc5b4\uc694. \ub2e4\uc74c \uc8fc\uae30\uc5d0 \uc790\ub3d9\uc73c\ub85c \ub2e4\uc2dc \uc2dc\ub3c4\ud569\ub2c8\ub2e4.",
+                    file=sys.stderr,
+                )
             time.sleep(args.monitor_interval_seconds)
     except KeyboardInterrupt:
         print("계좌·주문 모니터 종료")

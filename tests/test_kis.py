@@ -324,6 +324,21 @@ class KisClientTests(unittest.TestCase):
             [item.args[0] for item in self.client._sleep.call_args_list],
         )
 
+    def test_timeout_is_retried_with_friendly_error(self):
+        self.client._wait_for_rate_limit = Mock()
+        self.client._sleep = Mock()
+
+        with (
+            patch("make_me_rich.kis.urlopen", side_effect=TimeoutError("timed out")),
+            self.assertRaisesRegex(KisApiError, "KIS \uc751\ub2f5\uc774 \uc9c0\uc5f0"),
+        ):
+            self.client._request_json("GET", "/test")
+
+        self.assertEqual(
+            [1.0, 2.0, 3.0, 4.0],
+            [item.args[0] for item in self.client._sleep.call_args_list],
+        )
+
     def test_live_requests_use_conservative_spacing(self):
         settings = KisSettings("live", "key", "secret", "12345678")
         clock = Mock(side_effect=[0.0, 0.0, 0.12])

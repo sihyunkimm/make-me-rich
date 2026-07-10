@@ -122,6 +122,9 @@ const friendlyOperationError = (error) => {
   if (message.includes("WinError") || message.includes("Failed to fetch")) {
     return "서비스 연결이 잠시 지연됐어요. 자동으로 다시 확인하고 있습니다.";
   }
+  if (message.includes("TimeoutError") || message.includes("timed out")) {
+    return "KIS 응답이 지연되고 있어요. 잠시 뒤 자동으로 다시 시도합니다.";
+  }
   return message || "작업을 완료하지 못했어요. 잠시 뒤 다시 시도해 주세요.";
 };
 let chartSnapshot = null;
@@ -1416,7 +1419,7 @@ elements.reconcileOrders.addEventListener("click", async () => {
       ? `${result.matched_order_count}/${result.active_order_count}건 대조`
       : "대조할 주문 없음";
   } catch (error) {
-    elements.orderSyncStatus.textContent = error.message;
+    elements.orderSyncStatus.textContent = friendlyOperationError(error.message);
   } finally {
     elements.reconcileOrders.disabled = false;
   }
@@ -1459,8 +1462,9 @@ elements.buildOrderPlan.addEventListener("click", async () => {
     elements.approvalStatus.textContent = "Ollama와 최신 계좌를 확인한 뒤 새 주문 계획을 준비하고 있어요.";
     window.setTimeout(loadDashboard, 300);
   } catch (error) {
-    elements.executionApprovalStatus.textContent = error.message;
-    showAccountAction(error.message, "error", "ollama");
+    const message = friendlyOperationError(error.message);
+    elements.executionApprovalStatus.textContent = message;
+    showAccountAction(message, "error", "ollama");
     planWorkflowRequested = false;
     planWorkflowRetryCount = 0;
     elements.buildOrderPlan.textContent = "새 주문 계획";
@@ -1484,7 +1488,7 @@ elements.approvePortfolioChange.addEventListener("click", async () => {
     }
     await loadDashboard();
   } catch (error) {
-    elements.approvalStatus.textContent = error.message;
+    elements.approvalStatus.textContent = friendlyOperationError(error.message);
     elements.approvePortfolioChange.disabled = false;
   }
 });
