@@ -125,6 +125,9 @@ const friendlyOperationError = (error) => {
   if (message.includes("TimeoutError") || message.includes("timed out")) {
     return "KIS 응답이 지연되고 있어요. 잠시 뒤 자동으로 다시 시도합니다.";
   }
+  if (message.includes("KIS API HTTP 5") || message.includes("Gateway")) {
+    return "KIS 서버가 잠시 혼잡해요. 잠시 뒤 자동으로 다시 시도합니다.";
+  }
   return message || "작업을 완료하지 못했어요. 잠시 뒤 다시 시도해 주세요.";
 };
 let chartSnapshot = null;
@@ -1380,6 +1383,8 @@ window.addEventListener("resize", () => {
 });
 elements.syncAccount.addEventListener("click", async () => {
   elements.syncAccount.disabled = true;
+  elements.syncAccount.classList.add("is-loading");
+  elements.syncAccount.setAttribute("aria-busy", "true");
   showSyncFeedback("동기화 중", "working");
   elements.statusDot.className = "status-dot warning";
   elements.statusLabel.textContent = "KIS 계좌 동기화 중";
@@ -1401,6 +1406,8 @@ elements.syncAccount.addEventListener("click", async () => {
     showSyncFeedback("잠시 후 다시 시도", "error");
   } finally {
     elements.syncAccount.disabled = false;
+    elements.syncAccount.classList.remove("is-loading");
+    elements.syncAccount.removeAttribute("aria-busy");
   }
 });
 elements.reconcileOrders.addEventListener("click", async () => {

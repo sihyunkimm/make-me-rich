@@ -552,10 +552,15 @@ class KisClient:
                 rate_limited = "초당 거래건수" in message or str(
                     detail.get("msg_cd") or ""
                 ) == "EGW00201"
-                if rate_limited and attempt < max_attempts - 1:
+                retryable = rate_limited or 500 <= exc.code < 600
+                if retryable and attempt < max_attempts - 1:
                     self._sleep(2.0 * (attempt + 1))
                     continue
-                if rate_limited:
+                if retryable:
+                    if not rate_limited:
+                        raise KisApiError(
+                            "KIS \uc11c\ubc84\uac00 \uc7a0\uc2dc \ud63c\uc7a1\ud574\uc694. \uc7a0\uc2dc \ub4a4 \uc790\ub3d9\uc73c\ub85c \ub2e4\uc2dc \uc2dc\ub3c4\ud569\ub2c8\ub2e4."
+                        ) from exc
                     raise KisApiError(
                         "KIS 요청이 몰려 조회를 잠시 멈췄어요. 잠시 후 다시 시도해 주세요."
                     ) from exc

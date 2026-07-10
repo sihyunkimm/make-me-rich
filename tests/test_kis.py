@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 from urllib.error import HTTPError, URLError
 
-from make_me_rich.account_sync import add_overseas_krw_values
+from make_me_rich.account_sync import add_overseas_krw_values, collect_account_snapshot
 from make_me_rich.config import KisSettings
 from make_me_rich.cli import _normalize_overseas_positions
 from make_me_rich.kis import KisApiError, KisClient, KisResponse
@@ -24,6 +24,20 @@ class KisClientTests(unittest.TestCase):
         )
 
         self.assertEqual("438432", positions[0]["krw_evaluation_amount"])
+
+    def test_snapshot_skips_market_queries_without_overseas_holdings(self):
+        client = Mock()
+        client.get_domestic_balance.return_value = {"positions": [], "summary": []}
+        client.get_overseas_present_balance.return_value = {
+            "positions": [],
+            "cash": [],
+            "summary": [],
+        }
+
+        result = collect_account_snapshot(client, "paper")
+
+        self.assertEqual([], result["positions"])
+        client.get_overseas_balance.assert_not_called()
 
     def setUp(self):
         self.temporary_directory = tempfile.TemporaryDirectory()
@@ -291,6 +305,28 @@ class KisClientTests(unittest.TestCase):
             "Internal Server Error",
             {},
             io.BytesIO('{"msg1":"초당 거래건수를 초과하였습니다."}'.encode()),
+        )
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = b'{"rt_cd":"0"}'
+        response.headers.items.return_value = []
+        self.client._wait_for_rate_limit = Mock()
+        self.client._sleep = Mock()
+
+        with patch("make_me_rich.kis.urlopen", side_effect=[error, response]) as open_url:
+            result = self.client._request_json("GET", "/test")
+
+        self.assertEqual("0", result.body["rt_cd"])
+        self.assertEqual(2, open_url.call_count)
+        self.client._sleep.assert_called_once_with(2.0)
+
+    def test_gateway_error_is_retried(self):
+        error = HTTPError(
+            "https://example.test",
+            500,
+            "Internal Server Error",
+            {},
+            io.BytesIO(b'{"msg1":"Gateway unavailable"}'),
         )
         response = MagicMock()
         response.__enter__.return_value = response

@@ -103,16 +103,32 @@ def add_overseas_krw_values(
             position["krw_evaluation_amount"] = matches[0]["frcr_evlu_amt2"]
 
 
+def overseas_markets_for_positions(
+    positions: list[dict[str, Any]],
+    fallback: tuple[tuple[str, str], ...],
+) -> tuple[tuple[str, str], ...]:
+    markets = {
+        (
+            str(position.get("ovrs_excg_cd") or "").upper(),
+            str(position.get("tr_crcy_cd") or position.get("crcy_cd") or "").upper(),
+        )
+        for position in positions
+    }
+    markets.discard(("", ""))
+    return tuple(sorted(markets)) if markets else (fallback if positions else ())
+
+
 def collect_account_snapshot(client: KisClient, environment: str) -> dict[str, Any]:
     domestic = client.get_domestic_balance()
     positions = normalize_domestic_positions(domestic["positions"])
-    markets = PAPER_OVERSEAS_MARKETS if environment == "paper" else LIVE_OVERSEAS_MARKETS
+    overseas_present = client.get_overseas_present_balance()
+    fallback = PAPER_OVERSEAS_MARKETS if environment == "paper" else LIVE_OVERSEAS_MARKETS
+    markets = overseas_markets_for_positions(overseas_present["positions"], fallback)
 
     for exchange, currency in markets:
         overseas = client.get_overseas_balance(exchange, currency)
         positions.extend(normalize_overseas_positions(overseas))
 
-    overseas_present = client.get_overseas_present_balance()
     add_overseas_krw_values(positions, overseas_present["positions"])
     return {
         "positions": positions,

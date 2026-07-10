@@ -160,6 +160,9 @@ main { padding-bottom: 48px; }
 .sync-control span[data-state="error"] { color: var(--red); }
 .sync-control button { min-height: 30px; padding: 5px 11px; color: #fff; background: var(--green); border-color: var(--green); font-size: 0.74rem; }
 .sync-control button:hover { filter: brightness(0.96); }
+.sync-control button.is-loading { display: inline-flex; align-items: center; gap: 7px; cursor: wait; }
+.sync-control button.is-loading::after { width: 11px; height: 11px; border: 2px solid rgba(255,255,255,0.45); border-top-color: #fff; border-radius: 50%; content: ""; animation: sync-spin 0.7s linear infinite; }
+@keyframes sync-spin { to { transform: rotate(360deg); } }
 .cash-summary { min-width: 120px; padding-left: 16px; text-align: right; border-left: 1px solid var(--border); }
 .cash-summary strong { display: block; margin-top: 3px; font-size: 1.15rem; }
 .cash-summary small { justify-content: flex-end; }
