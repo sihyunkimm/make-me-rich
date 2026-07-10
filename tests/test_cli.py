@@ -617,7 +617,64 @@ allow_ai_policy_changes = false
             self.assertEqual("completed", store.latest_operation()["status"])
             self.assertEqual(1, store.latest_operation()["snapshot_id"])
             self.assertEqual(1, store.latest_operation()["analysis_id"])
-            self.assertEqual(2, add_market_context.call_count)
+            self.assertEqual(1, add_market_context.call_count)
+
+    def test_shadow_run_reuses_recent_snapshot_after_ai_failure(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            database = Path(temporary_directory) / "shadow.db"
+            store = SnapshotStore(database)
+            snapshot_id = store.save_balance({"positions": [], "summary": []}, "paper")
+            failed_operation_id = store.start_operation("shadow-run")
+            store.update_operation(
+                failed_operation_id, "analyzing", snapshot_id=snapshot_id
+            )
+            store.fail_operation(failed_operation_id, "invalid AI response")
+            analysis = {
+                "response_id": "retry-response",
+                "model": "local-model",
+                "result": {
+                    "decision": "hold",
+                    "summary": "기존 계좌 정보로 다시 분석했습니다.",
+                    "confidence": 0.8,
+                    "observations": [],
+                    "risks": [],
+                    "data_gaps": [],
+                    "proposal": {
+                        "status": "hold",
+                        "cash_weight": 1.0,
+                        "allocations": [],
+                    },
+                },
+            }
+            with (
+                patch("make_me_rich.cli.ensure_ollama_running"),
+                patch(
+                    "make_me_rich.cli.OllamaSettings.from_env",
+                    return_value=OllamaSettings(),
+                ),
+                patch("make_me_rich.cli.OllamaClient") as ollama_client,
+                patch("make_me_rich.cli._collect_snapshot") as collect_snapshot,
+                patch("make_me_rich.cli.KisSettings.from_env") as kis_settings,
+                patch("make_me_rich.cli.KisClient") as kis_client,
+            ):
+                ollama_client.return_value.analyze_snapshot.return_value = analysis
+                exit_code = main(
+                    [
+                        "shadow-run",
+                        "--db",
+                        str(database),
+                        "--official-research-config",
+                        str(Path(temporary_directory) / "missing-official.toml"),
+                    ]
+                )
+
+            self.assertEqual(0, exit_code)
+            collect_snapshot.assert_not_called()
+            kis_settings.assert_not_called()
+            kis_client.assert_not_called()
+            self.assertEqual(1, len(store.history()))
+            self.assertEqual(snapshot_id, store.latest_analysis()["snapshot_id"])
+            self.assertEqual(snapshot_id, store.latest_operation()["snapshot_id"])
 
     def test_shadow_run_records_failure_stage(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

@@ -16,20 +16,29 @@ def run_monitor_cycle(
 ) -> dict[str, Any]:
     operation_id = store.start_operation("monitor")
     try:
-        store.update_operation(operation_id, "collecting_snapshot")
-        balance = collect_account_snapshot(client, environment)
-        snapshot_id = store.save_balance(balance, environment)
+        snapshot_id = None
         reconciliation = None
         if environment == "paper":
             store.update_operation(
-                operation_id, "reconciling_orders", snapshot_id=snapshot_id
+                operation_id, "reconciling_orders"
             )
             reconciliation = reconcile_paper_orders(store, client)
         store.update_operation(
-            operation_id, "submitting_orders", snapshot_id=snapshot_id
+            operation_id, "submitting_orders"
         )
         submission = submit_ready_orders(store, client, environment)
-        store.complete_operation(operation_id, snapshot_id=snapshot_id)
+        terminal_updates = (reconciliation or {}).get("updates") or []
+        if any(
+            order.get("state") in {"FILLED", "CANCELED", "REJECTED"}
+            for order in terminal_updates
+        ):
+            store.update_operation(operation_id, "collecting_snapshot")
+            balance = collect_account_snapshot(client, environment)
+            snapshot_id = store.save_balance(balance, environment)
+        if snapshot_id is None:
+            store.complete_operation(operation_id)
+        else:
+            store.complete_operation(operation_id, snapshot_id=snapshot_id)
     except Exception as exc:
         store.fail_operation(operation_id, str(exc))
         raise

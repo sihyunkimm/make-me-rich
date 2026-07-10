@@ -48,13 +48,11 @@ AI는 시장 데이터, 뉴스, 공시, 환율, 컨센서스와 계좌 상태를
 
 Windows에서는 루트 폴더의 배치 파일을 더블클릭해 바로 실행할 수 있습니다.
 
-- `launch_dashboard.bat`: 평소에 실행할 파일입니다. `.venv`가 없으면 자동으로 만들고, 로컬 대시보드와 백그라운드 워커를 함께 시작한 뒤 브라우저를 엽니다. 대시보드는 `http://127.0.0.1:8765/`에서 열립니다.
-- `launch_backend.bat`: 화면 없이 백엔드 워커만 따로 켭니다. 계좌 동기화·체결 대조·승인된 모의주문 제출을 반복하며, 시장 정규장에 맞춰 제출 가능한 주문만 처리합니다.
-- `run_tests.bat`: `.venv`가 없으면 자동으로 만들고 전체 단위 테스트를 실행합니다.
+- `start_make_me_rich.bat`: 평소에 실행할 유일한 파일입니다. `.venv`가 없으면 자동으로 만들고, 로컬 대시보드·주문 감시·자동 운용을 함께 시작한 뒤 브라우저를 엽니다. 대시보드는 `http://127.0.0.1:8765/`에서 열립니다.
 
 백신 오탐을 줄이기 위해 런처는 PowerShell 우회 실행이나 숨김 실행을 사용하지 않습니다. 브라우저 자동 열기는 로컬 포트가 준비될 때까지 기다리는 작은 Python 헬퍼(`scripts/windows/open_dashboard.py`)가 담당합니다.
 
-다른 포트로 실행하려면 명령 프롬프트에서 예를 들어 `set MMR_PORT=8770`을 지정한 뒤 `launch_dashboard.bat`를 실행하세요.
+다른 포트로 실행하려면 명령 프롬프트에서 예를 들어 `set MMR_PORT=8770`을 지정한 뒤 `start_make_me_rich.bat`를 실행하세요.
 
 ```powershell
 Copy-Item .env.example .env
@@ -68,7 +66,7 @@ python scripts/kis_check.py overseas-balance --exchange NASD --currency USD
 
 해외 잔고는 KIS 거래소 코드와 거래 통화를 지정합니다. 미국 모의투자는 `NASD`, `NYSE`, `AMEX`를 각각 조회해야 합니다.
 
-평소에는 `launch_dashboard.bat` 하나만 실행하면 됩니다. 화면과 백그라운드 워커가 함께 시작됩니다. 화면 없이 24시간 워커만 실행할 때만 `launch_backend.bat`를 사용하세요. 대시보드만 열고 싶다면 명령 프롬프트에서 `set MMR_START_BACKEND=0`을 지정한 뒤 `launch_dashboard.bat`를 실행할 수 있습니다.
+평소에는 `start_make_me_rich.bat` 하나만 실행하면 됩니다. 화면과 백그라운드 워커가 함께 시작되며, 창을 닫을 때까지 주문 감시와 자동 운용을 계속합니다.
 
 ## 계좌 스냅샷과 관리 페이지
 
@@ -115,7 +113,7 @@ python scripts/kis_check.py analyze
 python scripts/kis_check.py paper-submit
 ```
 
-24시간 켜둘 실행 환경에서는 `launch_backend.bat` 또는 아래 명령으로 백엔드 워커를 실행하세요. 워커는 대시보드와 분리되어 계좌 동기화, 체결 대조, 승인된 모의주문 제출을 반복합니다. 국내·해외 주문이 함께 승인되어 있어도 현재 정규장인 시장의 주문만 제출하고, 닫힌 시장의 주문은 `RISK_APPROVED` 상태로 대기시킵니다.
+24시간 운용은 `start_make_me_rich.bat` 창을 켜 둔 채로 사용하세요. 주문 감시는 계좌 스냅샷을 반복 저장하지 않고, 체결 대조와 승인된 주문 제출만 반복합니다. 국내·해외 주문이 함께 승인되어 있어도 현재 정규장인 시장의 주문만 제출하고, 닫힌 시장의 주문은 `RISK_APPROVED` 상태로 대기시킵니다.
 
 ```powershell
 python scripts/kis_check.py monitor
@@ -237,7 +235,7 @@ python scripts/kis_check.py official-collect
 | 정규 리밸런싱 | 거래일 최대 1회 |
 | 리스크 검사 | 모든 주문 직전 및 1분마다 |
 
-AI 분석과 무관하게 계좌 스냅샷과 모의주문 체결 상태만 60초마다 확인하려면 모니터를 실행합니다. 각 사이클은 운용 기록에 남고 주문을 제출하지 않습니다.
+AI 분석과 무관하게 모의주문 체결 상태와 승인된 주문만 60초마다 감시하려면 모니터를 실행합니다. 계좌 스냅샷은 체결·취소·거부가 확인된 경우에만 한 번 저장합니다.
 
 ```powershell
 python scripts/kis_check.py monitor

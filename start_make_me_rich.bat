@@ -13,12 +13,12 @@ set "PYTHONPATH=src"
 start "Make Me Rich browser opener" ".venv\Scripts\python.exe" scripts\windows\open_dashboard.py "%MMR_HOST%" "%MMR_PORT%"
 
 echo.
-echo Starting Make Me Rich dashboard.
-echo Dashboard and backend worker run together in this one program.
+echo Starting Make Me Rich.
+echo Dashboard and automated order worker start together in this one program.
 echo If the browser does not open automatically, open this URL:
 echo http://%MMR_HOST%:%MMR_PORT%/
 echo.
-echo Close this window to stop dashboard, sync, and automation.
+echo Close this window to stop dashboard, order monitoring, and automation.
 echo.
 ".venv\Scripts\python.exe" scripts\kis_check.py run --host "%MMR_HOST%" --port "%MMR_PORT%"
 goto finished

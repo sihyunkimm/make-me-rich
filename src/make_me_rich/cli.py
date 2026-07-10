@@ -251,7 +251,97 @@ def _ensure_snapshot_fresh(
         )
 
 
+def _reusable_failed_snapshot(
+    store: SnapshotStore,
+    max_age_minutes: int,
+) -> dict[str, Any] | None:
+    snapshot = store.latest()
+    failed_run = store.latest_operation_for_command("shadow-run")
+    if (
+        not snapshot
+        or not failed_run
+        or failed_run["status"] != "failed"
+        or failed_run.get("snapshot_id") != snapshot["id"]
+        or failed_run.get("stage") not in {"analyzing", "risk_checking", "revising_analysis"}
+    ):
+        return None
+    try:
+        _ensure_snapshot_fresh(snapshot, max_age_minutes)
+    except OllamaApiError:
+        return None
+    return snapshot
+
+
 def _run_shadow(args: argparse.Namespace, user_request: str = "") -> None:
+    store = SnapshotStore(args.db)
+    snapshot = _reusable_failed_snapshot(store, args.max_snapshot_age_minutes)
+    if snapshot is None:
+        _run_shadow_with_fresh_snapshot(args, user_request)
+        return
+
+    operation_id = store.start_operation("shadow-run")
+    try:
+        store.update_operation(operation_id, "starting_ollama")
+        ensure_ollama_running(OllamaSettings.from_env(args.env_file))
+        store.update_operation(operation_id, "analyzing", snapshot_id=snapshot["id"])
+        analysis_id, analysis = _save_analysis(
+            store,
+            snapshot,
+            args.env_file,
+            args.max_context_age_minutes,
+            args.risk_policy,
+            user_request=user_request,
+        )
+        for attempt in range(2):
+            proposal = analysis["result"].get("proposal", {})
+            if proposal.get("status") != "proposed":
+                break
+            store.update_operation(operation_id, "risk_checking")
+            _save_proposal_risk_evaluation(
+                store,
+                snapshot,
+                proposal,
+                args.risk_policy,
+                analysis_id=analysis_id,
+            )
+            evaluation = store.latest_risk_evaluation()
+            if evaluation and evaluation["passed"]:
+                break
+            if attempt == 1:
+                break
+            violations = evaluation.get("violations", []) if evaluation else []
+            store.update_operation(operation_id, "revising_analysis")
+            analysis_id, analysis = _save_analysis(
+                store,
+                snapshot,
+                args.env_file,
+                args.max_context_age_minutes,
+                args.risk_policy,
+                risk_feedback=[
+                    {
+                        "code": str(item.get("code") or "risk_violation"),
+                        "message": str(item.get("message") or "리스크 기준 위반"),
+                    }
+                    for item in violations
+                ],
+                user_request=user_request,
+            )
+        store.complete_operation(
+            operation_id, snapshot_id=snapshot["id"], analysis_id=analysis_id
+        )
+    except Exception as exc:
+        store.fail_operation(operation_id, str(exc))
+        raise
+
+    print(f"기존 계좌 정보로 AI 분석을 다시 실행했습니다: 스냅샷 #{snapshot['id']}")
+    print(f"AI 분석 저장 완료: #{analysis_id}")
+    print(analysis["result"]["summary"])
+
+
+def _run_shadow_with_fresh_snapshot(
+    args: argparse.Namespace,
+    user_request: str = "",
+) -> None:
     store = SnapshotStore(args.db)
     operation_id = store.start_operation("shadow-run")
     try:
@@ -298,7 +388,6 @@ def _run_shadow(args: argparse.Namespace, user_request: str = "") -> None:
             if proposal.get("status") != "proposed":
                 break
             store.update_operation(operation_id, "risk_checking")
-            _add_market_context(client, snapshot["positions"])
             _save_proposal_risk_evaluation(
                 store,
                 snapshot,
@@ -499,7 +588,12 @@ def _run_monitor(args: argparse.Namespace) -> None:
             )
             if submission.get("skipped_reason"):
                 detail += f", 제출 건너뜀({submission['skipped_reason']})"
-        print(f"모니터 완료: 스냅샷 #{result['snapshot_id']}{detail}")
+        snapshot_detail = (
+            f" · 계좌 스냅샷 #{result['snapshot_id']}"
+            if result["snapshot_id"] is not None
+            else ""
+        )
+        print(f"주문 감시 완료{snapshot_detail}{detail}")
 
     if args.once:
         run_once()
@@ -606,7 +700,8 @@ def _run_application(args: argparse.Namespace) -> None:
                         KisClient(KisSettings.from_env(args.env_file)),
                         KisSettings.from_env(args.env_file).environment,
                     )
-                    print(f"백엔드 동기화 완료: 스냅샷 #{result['snapshot_id']}")
+                    if result["snapshot_id"] is not None:
+                        print(f"주문 체결 반영 · 계좌 스냅샷 #{result['snapshot_id']}")
                 except Exception as exc:
                     print(f"백엔드 동기화 오류: {exc}", file=sys.stderr)
                 next_monitor_at = datetime.now(timezone.utc) + timedelta(
