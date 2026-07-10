@@ -222,6 +222,55 @@ class KisClientTests(unittest.TestCase):
         self.assertEqual("VTTT1006U", request.kwargs["headers"]["tr_id"])
         self.assertEqual("00", request.kwargs["body"]["ORD_DVSN"])
 
+    def test_live_domestic_buy_uses_live_order_tr_id(self):
+        client = KisClient(
+            KisSettings("live", "key", "secret", "12345678"),
+            Path(self.temporary_directory.name),
+        )
+        client.get_access_token = Mock(return_value="token")
+        client._request_json = Mock(
+            return_value=KisResponse({"rt_cd": "0", "output": {"ODNO": "42"}}, {})
+        )
+
+        result = client.submit_order(
+            {
+                "symbol": "005930",
+                "market": "KRX",
+                "side": "BUY",
+                "quantity": 1,
+                "limit_price": "70000",
+            }
+        )
+
+        request = client._request_json.call_args
+        self.assertEqual("TTTC0802U", request.kwargs["headers"]["tr_id"])
+        self.assertEqual("70000", request.kwargs["body"]["ORD_UNPR"])
+        self.assertEqual("42", result["broker_order_number"])
+
+    def test_live_overseas_sell_uses_live_order_tr_id(self):
+        client = KisClient(
+            KisSettings("live", "key", "secret", "12345678"),
+            Path(self.temporary_directory.name),
+        )
+        client.get_access_token = Mock(return_value="token")
+        client._request_json = Mock(
+            return_value=KisResponse({"rt_cd": "0", "output": {"ODNO": "43"}}, {})
+        )
+
+        client.submit_order(
+            {
+                "symbol": "AAPL",
+                "market": "NASD",
+                "side": "SELL",
+                "quantity": 1,
+                "limit_price": "300.00",
+            }
+        )
+
+        request = client._request_json.call_args
+        self.assertEqual("TTTT1006U", request.kwargs["headers"]["tr_id"])
+        self.assertEqual("300.00", request.kwargs["body"]["OVRS_ORD_UNPR"])
+
     def test_domestic_paper_order_history_is_normalized(self):
         self.client.get_access_token = Mock(return_value="token")
         self.client._request_json = Mock(

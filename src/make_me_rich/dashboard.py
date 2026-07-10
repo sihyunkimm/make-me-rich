@@ -13,13 +13,17 @@ from threading import Lock, Thread
 from urllib.parse import parse_qs, urlparse
 
 from make_me_rich.account_sync import collect_account_snapshot
+from make_me_rich.automation import (
+    AutomationPolicyError,
+    AutomationSettings,
+    write_automation_settings,
+)
 from make_me_rich.config import ConfigError, KisSettings
 from make_me_rich.execution import build_order_draft, build_order_risk_plan
 from make_me_rich.kis import KisApiError, KisClient
 from make_me_rich.reconciliation import reconcile_paper_orders
 from make_me_rich.risk import RiskEngine, RiskPolicy
 from make_me_rich.storage import SnapshotStore
-from make_me_rich.scheduler import schedule_status
 
 
 WEB_ROOT = Path(__file__).parent / "web"
@@ -84,12 +88,34 @@ class DashboardServer(ThreadingHTTPServer):
 
     def start_shadow_run(self) -> bool:
         with self._shadow_lock:
-            latest = self.store.latest_operation()
-            if self._shadow_active or (latest and latest["status"] == "running"):
+            if self._shadow_active:
                 return False
             self._shadow_active = True
             Thread(target=self._run_shadow, daemon=True).start()
             return True
+
+    def is_shadow_active(self) -> bool:
+        with self._shadow_lock:
+            return self._shadow_active
+
+    def run_shadow_sync(self) -> None:
+        with self._shadow_lock:
+            if self._shadow_active:
+                raise RuntimeError("An order plan is already being prepared.")
+            self._shadow_active = True
+        try:
+            self.shadow_runner()
+        finally:
+            with self._shadow_lock:
+                self._shadow_active = False
+
+    def approve_latest_analysis(self) -> dict[str, object]:
+        analysis = self.store.latest_analysis()
+        if not analysis:
+            raise ValueError("자동 승인할 최신 분석이 없습니다.")
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = self
+        return handler._approve_portfolio_change(int(analysis["id"]))
 
     def _run_shadow(self) -> None:
         try:
@@ -110,7 +136,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(self.server.store.health())
             return
         if parsed.path == "/api/schedule":
-            status = schedule_status(self.server.schedule_config)
+            status = self._automation_schedule_payload()
             status["runtime"] = self.server.store.scheduler_status()
             self._send_json(status)
             return
@@ -206,6 +232,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "/api/operations/shadow-run",
             "/api/portfolio-changes/approve",
             "/api/risk-policy",
+            "/api/schedule",
         }:
             self.send_error(404)
             return
@@ -247,6 +274,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 result = self._sync_account()
             elif parsed.path == "/api/risk-policy":
                 result = self._update_risk_policy(payload)
+            elif parsed.path == "/api/schedule":
+                result = self._update_automation_schedule(payload)
             elif parsed.path == "/api/orders/reconcile":
                 result = self._reconcile_orders()
             elif parsed.path == "/api/order-control":
@@ -259,6 +288,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             json.JSONDecodeError,
             ValueError,
             ConfigError,
+            AutomationPolicyError,
             KisApiError,
         ) as exc:
             self._send_json({"error": str(exc)}, status=400)
@@ -304,6 +334,46 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not snapshot or snapshot["id"] != snapshot_id:
             raise KisApiError("저장한 계좌 스냅샷을 읽을 수 없습니다.")
         return snapshot
+
+    def _automation_schedule_payload(self) -> dict[str, object]:
+        settings = AutomationSettings.from_toml(self.server.schedule_config)
+        last_operation = self.server.store.latest_operation_for_command("automated-run")
+        last_run_at = (
+            datetime.fromisoformat(str(last_operation["started_at"]))
+            if isinstance(last_operation, dict) and last_operation.get("started_at")
+            else None
+        )
+        next_run = settings.next_run_at(last_run_at)
+        return {
+            "enabled": settings.enabled,
+            "interval_value": settings.interval_value,
+            "interval_unit": settings.interval_unit,
+            "model_provider": settings.model_provider,
+            "provider_policy": settings.policy,
+            "next_run_at": next_run.isoformat() if next_run else None,
+        }
+
+    def _update_automation_schedule(self, payload: dict[str, object]) -> dict[str, object]:
+        enabled = payload.get("enabled", False)
+        value = payload.get("interval_value")
+        unit = payload.get("interval_unit", "hours")
+        if not isinstance(enabled, bool):
+            raise ValueError("자동 운용 사용 여부가 올바르지 않습니다.")
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+            raise ValueError("자동 운용 주기는 정수여야 합니다.")
+        if not isinstance(unit, str):
+            raise ValueError("자동 운용 주기 단위가 올바르지 않습니다.")
+        current = AutomationSettings.from_toml(self.server.schedule_config)
+        write_automation_settings(
+            self.server.schedule_config,
+            AutomationSettings(
+                enabled=enabled,
+                interval_value=value,
+                interval_unit=unit,
+                model_provider=current.model_provider,
+            ),
+        )
+        return self._automation_schedule_payload()
 
     def _risk_policy_payload(self) -> dict[str, object]:
         policy = RiskPolicy.from_toml(self.server.risk_policy)
@@ -644,10 +714,14 @@ def serve_dashboard(
     *,
     shadow_runner: Callable[[], None],
 ) -> None:
-    store = SnapshotStore(database)
-    store.initialize()
-    server = DashboardServer(
-        (host, port), store, schedule_config, risk_policy, env_file, shadow_runner
+    server = create_dashboard_server(
+        database,
+        host,
+        port,
+        schedule_config,
+        risk_policy,
+        env_file,
+        shadow_runner=shadow_runner,
     )
     print(f"관리 페이지: http://{host}:{port}")
     try:
@@ -656,3 +730,20 @@ def serve_dashboard(
         pass
     finally:
         server.server_close()
+
+
+def create_dashboard_server(
+    database: Path,
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    schedule_config: Path = Path("config/schedule.toml"),
+    risk_policy: Path = Path("config/risk-policy.example.toml"),
+    env_file: Path = Path(".env"),
+    *,
+    shadow_runner: Callable[[], None],
+) -> DashboardServer:
+    store = SnapshotStore(database)
+    store.initialize()
+    return DashboardServer(
+        (host, port), store, schedule_config, risk_policy, env_file, shadow_runner
+    )

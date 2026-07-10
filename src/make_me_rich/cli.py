@@ -8,6 +8,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from threading import Thread
 from typing import Any
 
 from make_me_rich.account_sync import (
@@ -15,10 +16,11 @@ from make_me_rich.account_sync import (
     normalize_overseas_positions as _normalize_overseas_positions,
 )
 from make_me_rich.config import ConfigError, KisSettings, OllamaSettings
-from make_me_rich.dashboard import serve_dashboard
+from make_me_rich.automation import AutomationSettings
+from make_me_rich.dashboard import create_dashboard_server, serve_dashboard
 from make_me_rich.kis import KisApiError, KisClient
 from make_me_rich.monitor import run_monitor_cycle
-from make_me_rich.order_submission import submit_ready_paper_orders
+from make_me_rich.order_submission import submit_ready_orders, submit_ready_paper_orders
 from make_me_rich.ollama_client import (
     OllamaApiError,
     OllamaClient,
@@ -499,6 +501,106 @@ def _run_monitor(args: argparse.Namespace) -> None:
         print("계좌·주문 모니터 종료")
 
 
+def _run_automated_cycle(args: argparse.Namespace, server: Any) -> None:
+    store = server.store
+    operation_id = store.start_operation("automated-run")
+    try:
+        server.run_shadow_sync()
+        analysis = store.latest_analysis()
+        proposal = analysis.get("result", {}).get("proposal", {}) if analysis else {}
+        if proposal.get("status") != "proposed":
+            store.complete_operation(
+                operation_id,
+                analysis_id=analysis["id"] if analysis else None,
+            )
+            print("자동 운용 완료: 이번 주기에는 주문할 제안이 없습니다.")
+            return
+        store.update_operation(operation_id, "approving_orders")
+        approval = server.approve_latest_analysis()
+        store.update_operation(operation_id, "submitting_orders")
+        settings = KisSettings.from_env(args.env_file)
+        submission = submit_ready_orders(store, KisClient(settings), settings.environment)
+        analysis = store.latest_analysis()
+        store.complete_operation(
+            operation_id,
+            analysis_id=analysis["id"] if analysis else None,
+        )
+        print(
+            f"자동 운용 완료: 승인 #{approval['proposal_approval']['id']} · "
+            f"제출 {len(submission['submitted_orders'])}건"
+        )
+    except Exception as exc:
+        store.fail_operation(operation_id, str(exc))
+        raise
+
+
+def _run_application(args: argparse.Namespace) -> None:
+    if args.monitor_interval_seconds < 30:
+        raise KisApiError("모니터 간격은 30초 이상이어야 합니다.")
+    server = create_dashboard_server(
+        args.db,
+        args.host,
+        args.port,
+        args.schedule_config,
+        args.risk_policy,
+        args.env_file,
+        shadow_runner=lambda: _run_shadow(args),
+    )
+    Thread(target=server.serve_forever, daemon=True).start()
+    print(f"관리 페이지와 백엔드 시작: http://{args.host}:{args.port}")
+    next_monitor_at = datetime.now(timezone.utc)
+    schedule_error: str | None = None
+    try:
+        while True:
+            now = datetime.now(timezone.utc)
+            try:
+                settings = AutomationSettings.from_toml(args.schedule_config)
+            except Exception as exc:
+                message = str(exc)
+                if message != schedule_error:
+                    print(f"Automatic scheduling is paused: {message}", file=sys.stderr)
+                schedule_error = message
+                settings = AutomationSettings()
+            else:
+                schedule_error = None
+            last_auto = server.store.latest_operation_for_command("automated-run")
+            last_auto_at = (
+                datetime.fromisoformat(str(last_auto["started_at"])) if last_auto else None
+            )
+            next_auto = settings.next_run_at(last_auto_at, now)
+            server.store.save_scheduler_status(
+                "running", next_auto.isoformat() if next_auto else None
+            )
+            if settings.is_due(last_auto_at, now) and not server.is_shadow_active():
+                try:
+                    _run_automated_cycle(args, server)
+                except Exception as exc:
+                    print(f"자동 운용 오류: {exc}", file=sys.stderr)
+                next_monitor_at = datetime.now(timezone.utc) + timedelta(
+                    seconds=args.monitor_interval_seconds
+                )
+            if now >= next_monitor_at and not server.is_shadow_active():
+                try:
+                    result = run_monitor_cycle(
+                        server.store,
+                        KisClient(KisSettings.from_env(args.env_file)),
+                        KisSettings.from_env(args.env_file).environment,
+                    )
+                    print(f"백엔드 동기화 완료: 스냅샷 #{result['snapshot_id']}")
+                except Exception as exc:
+                    print(f"백엔드 동기화 오류: {exc}", file=sys.stderr)
+                next_monitor_at = datetime.now(timezone.utc) + timedelta(
+                    seconds=args.monitor_interval_seconds
+                )
+            time.sleep(1)
+    except KeyboardInterrupt:
+        print("통합 프로그램 종료")
+    finally:
+        server.store.save_scheduler_status("stopped", None)
+        server.shutdown()
+        server.server_close()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="KIS 읽기 전용 계좌 관리 도구")
     parser.add_argument(
@@ -525,6 +627,7 @@ def build_parser() -> argparse.ArgumentParser:
             "paper-reconcile",
             "monitor",
             "serve",
+            "run",
         ),
         nargs="?",
         default="balance",
@@ -591,6 +694,10 @@ def main(argv: list[str] | None = None) -> int:
                 args.env_file,
                 shadow_runner=lambda: _run_shadow(args),
             )
+            return 0
+
+        if args.command == "run":
+            _run_application(args)
             return 0
 
         if args.command == "schedule":

@@ -19,6 +19,17 @@ def submit_ready_paper_orders(
             raise KisApiError("paper 환경에서만 paper-submit을 실행할 수 있습니다.")
         return _skipped("paper 환경이 아니어서 모의주문 제출을 건너뜁니다.")
 
+    return submit_ready_orders(store, client, environment, strict=strict)
+
+
+def submit_ready_orders(
+    store: SnapshotStore,
+    client: KisClient,
+    environment: str,
+    *,
+    strict: bool = False,
+) -> dict[str, Any]:
+
     control = store.order_submission_control()
     if not control["orders_enabled"]:
         if strict:
@@ -36,7 +47,7 @@ def submit_ready_paper_orders(
     for order in ready_orders:
         store.transition_order(order["id"], "RISK_APPROVED", "SUBMITTING")
         try:
-            result = client.submit_paper_order(order)
+            result = client.submit_order(order)
             submitted = store.transition_order(
                 order["id"],
                 "SUBMITTING",

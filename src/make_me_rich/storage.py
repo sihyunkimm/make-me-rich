@@ -1109,7 +1109,26 @@ class SnapshotStore:
         self.initialize()
         with self._connect() as connection:
             row = connection.execute(
-                "SELECT * FROM operation_runs ORDER BY id DESC LIMIT 1"
+                """
+                SELECT * FROM operation_runs
+                ORDER BY
+                    CASE
+                        WHEN status = 'running' AND command IN ('shadow-run', 'automated-run') THEN 0
+                        WHEN status = 'running' THEN 1
+                        ELSE 2
+                    END,
+                    id DESC
+                LIMIT 1
+                """
+            ).fetchone()
+        return self._row_to_operation(row) if row else None
+
+    def latest_operation_for_command(self, command: str) -> dict[str, Any] | None:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM operation_runs WHERE command = ? ORDER BY id DESC LIMIT 1",
+                (command,),
             ).fetchone()
         return self._row_to_operation(row) if row else None
 

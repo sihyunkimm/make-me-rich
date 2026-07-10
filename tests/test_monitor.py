@@ -22,7 +22,7 @@ class MonitorTests(unittest.TestCase):
                 return_value=reconciliation,
             ) as reconcile,
             patch(
-                "make_me_rich.monitor.submit_ready_paper_orders",
+                "make_me_rich.monitor.submit_ready_orders",
                 return_value={
                     "submitted_orders": [],
                     "waiting_orders": [],
@@ -39,6 +39,34 @@ class MonitorTests(unittest.TestCase):
         submit.assert_called_once_with(store, client, "paper")
         self.assertEqual([], result["submission"]["submitted_orders"])
         store.complete_operation.assert_called_once_with(4, snapshot_id=8)
+
+    def test_live_cycle_submits_ready_orders_without_paper_reconciliation(self):
+        store = Mock()
+        store.start_operation.return_value = 4
+        store.save_balance.return_value = 8
+        client = Mock()
+        balance = {"positions": [], "summary": [], "overseas_summary": []}
+        submission = {
+            "submitted_orders": [],
+            "waiting_orders": [{"market": "NASD"}],
+            "skipped_reason": None,
+        }
+        with (
+            patch(
+                "make_me_rich.monitor.collect_account_snapshot",
+                return_value=balance,
+            ),
+            patch("make_me_rich.monitor.reconcile_paper_orders") as reconcile,
+            patch(
+                "make_me_rich.monitor.submit_ready_orders",
+                return_value=submission,
+            ) as submit,
+        ):
+            result = run_monitor_cycle(store, client, "live")
+
+        reconcile.assert_not_called()
+        submit.assert_called_once_with(store, client, "live")
+        self.assertEqual(submission, result["submission"])
 
     def test_failed_cycle_records_operation_failure(self):
         store = Mock()

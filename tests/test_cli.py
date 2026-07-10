@@ -11,6 +11,7 @@ from make_me_rich.cli import (
     _ensure_snapshot_fresh,
     _execution_state,
     _needs_initial_portfolio_run,
+    _run_automated_cycle,
     _save_proposal_risk_evaluation,
     _save_analysis,
     main,
@@ -21,6 +22,22 @@ from make_me_rich.storage import SnapshotStore
 
 
 class CliTests(unittest.TestCase):
+    def test_automated_cycle_records_no_proposal_after_planning(self):
+        store = Mock()
+        store.start_operation.return_value = 14
+        store.latest_analysis.return_value = {
+            "id": 9,
+            "result": {"proposal": {"status": "hold"}},
+        }
+        server = Mock()
+        server.store = store
+
+        _run_automated_cycle(Mock(env_file=Path(".env")), server)
+
+        server.run_shadow_sync.assert_called_once_with()
+        store.start_operation.assert_called_once_with("automated-run")
+        store.complete_operation.assert_called_once_with(14, analysis_id=9)
+
     def test_paper_submit_is_blocked_by_order_control(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             database = Path(temporary_directory) / "control.db"
@@ -76,7 +93,7 @@ class CliTests(unittest.TestCase):
         store.unresolved_order_count.return_value = 0
         store.orders_in_state.return_value = [ready_order, waiting_order]
         client = Mock()
-        client.submit_paper_order.return_value = {"broker_order_number": "12345"}
+        client.submit_order.return_value = {"broker_order_number": "12345"}
         store.transition_order.side_effect = [
             {**ready_order, "state": "SUBMITTING"},
             {**ready_order, "state": "SUBMITTED", "broker_order_number": "12345"},
@@ -96,7 +113,7 @@ class CliTests(unittest.TestCase):
             exit_code = main(["paper-submit"])
 
         self.assertEqual(0, exit_code)
-        client.submit_paper_order.assert_called_once_with(ready_order)
+        client.submit_order.assert_called_once_with(ready_order)
         store.transition_order.assert_any_call(1, "RISK_APPROVED", "SUBMITTING")
         self.assertEqual(2, store.transition_order.call_count)
         transitioned_order_ids = [

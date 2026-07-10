@@ -554,6 +554,15 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual("collecting_snapshot", run["stage"])
         self.assertEqual("KIS 잔고 조회 실패", run["error"])
 
+    def test_latest_operation_prefers_running_plan_over_monitor(self):
+        planning_id = self.store.start_operation("shadow-run")
+        monitor_id = self.store.start_operation("monitor")
+
+        latest = self.store.latest_operation()
+
+        self.assertEqual(planning_id, latest["id"])
+        self.assertNotEqual(monitor_id, latest["id"])
+
     def test_scheduler_heartbeat_reports_running_and_stopped(self):
         now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
         self.store.save_scheduler_status(

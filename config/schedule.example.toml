@@ -1,5 +1,7 @@
-[schedule]
-timezone = "Asia/Seoul"
-times = ["09:10"]
-weekdays = [1, 2, 3, 4, 5]
-poll_interval_seconds = 30
+[automation]
+# The dashboard writes this file when the automatic schedule is saved.
+enabled = false
+# interval_value is required when enabled = true.
+# interval_value = 24
+interval_unit = "hours"
+model_provider = "ollama"

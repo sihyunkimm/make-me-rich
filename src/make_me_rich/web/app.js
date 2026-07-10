@@ -63,6 +63,10 @@ const elements = {
   operationSummary: document.querySelector("#operation-summary"),
   operationHistory: document.querySelector("#operation-history"),
   scheduleSummary: document.querySelector("#schedule-summary"),
+  automationEnabled: document.querySelector("#automation-enabled"),
+  automationIntervalValue: document.querySelector("#automation-interval-value"),
+  automationIntervalUnit: document.querySelector("#automation-interval-unit"),
+  automationStatus: document.querySelector("#automation-status"),
   runAnalysis: document.querySelector("#run-analysis"),
   ordersEnabled: document.querySelector("#orders-enabled"),
   orderControlLabel: document.querySelector("#order-control-label"),
@@ -93,6 +97,7 @@ const operationWorkflowStage = {
   analyzing: "analysis",
   revising_analysis: "analysis",
   risk_checking: "plan",
+  approving_orders: "plan",
   submitting_orders: "plan",
   completed: "plan",
 };
@@ -612,6 +617,7 @@ function renderOperations(latest, history, risk) {
     analyzing: "AI 분석",
     revising_analysis: "AI 제안 수정",
     risk_checking: "제안 리스크 검사",
+    approving_orders: "자동 승인",
     submitting_orders: "승인 주문 제출",
     completed: "완료",
   };
@@ -648,7 +654,7 @@ function renderOperations(latest, history, risk) {
   if (latest.status === "failed") {
     const friendlyError = friendlyOperationError(latest.error);
     elements.operationSummary.textContent = `${stageLabels[latest.stage] || latest.stage} 중단 · ${friendlyError}`;
-    if (latest.command === "shadow-run") {
+    if (["shadow-run", "automated-run"].includes(latest.command)) {
       showAccountAction(
         `${stageLabels[latest.stage] || latest.stage} 중단 · ${friendlyError}`,
         "error",
@@ -657,7 +663,7 @@ function renderOperations(latest, history, risk) {
     }
   } else if (latest.status === "running") {
     elements.operationSummary.textContent = `${stageLabels[latest.stage] || latest.stage} 단계가 진행 중입니다.`;
-    if (latest.command === "shadow-run") {
+    if (["shadow-run", "automated-run"].includes(latest.command)) {
       showAccountAction(
         `새 주문 계획 · ${stageLabels[latest.stage] || latest.stage} 중`,
         "working",
@@ -670,7 +676,7 @@ function renderOperations(latest, history, risk) {
       latest.analysis_id ? `분석 #${latest.analysis_id}` : null,
     ].filter(Boolean);
     elements.operationSummary.textContent = references.join(" · ") || "자동 운용이 완료됐습니다.";
-    if (latest.command === "shadow-run") {
+    if (["shadow-run", "automated-run"].includes(latest.command)) {
       const matchingBlockedRisk = risk?.plan?.evaluation_scope === "proposal"
         && risk.plan.analysis_id === latest.analysis_id
         && !risk.passed;
@@ -725,12 +731,25 @@ function renderOperations(latest, history, risk) {
 }
 
 function renderSchedule(schedule) {
-  if (!schedule?.configured) {
-    elements.scheduleSummary.textContent = schedule?.error
-      ? "자동 실행 설정을 확인해 주세요."
-      : "자동 실행 꺼짐";
-    return;
-  }
+  const settings = schedule || {};
+  const policy = settings.provider_policy || {};
+  const automationRuntime = settings.runtime?.status || "not_started";
+  const automationRuntimeLabels = {
+    running: "백엔드 실행 중",
+    stopped: "백엔드 중지",
+    unresponsive: "백엔드 응답 없음",
+    not_started: "백엔드 시작 전",
+  };
+  elements.automationEnabled.checked = Boolean(settings.enabled);
+  elements.automationEnabled.disabled = policy.automatic_orders_allowed === false;
+  elements.automationIntervalValue.value = settings.interval_value || "";
+  elements.automationIntervalUnit.value = settings.interval_unit || "hours";
+  const next = settings.next_run_at
+    ? `다음 ${new Date(settings.next_run_at).toLocaleString("ko-KR")}`
+    : "자동 운용 꺼짐";
+  elements.scheduleSummary.textContent = `${automationRuntimeLabels[automationRuntime] || automationRuntime} · ${next}`;
+  elements.automationStatus.textContent = policy.message || "";
+  return;
   const weekdays = schedule.weekdays.length === 5
     && schedule.weekdays.every((value, index) => value === index + 1)
     ? "평일"
@@ -816,7 +835,8 @@ function isPlanContextStale(analysis, snapshot) {
 }
 
 function renderApproval(analysis, risk, approval, orderPlan, executionApproval, snapshot, operation) {
-  const workflowRunning = operation?.command === "shadow-run" && operation.status === "running";
+  const workflowRunning = ["shadow-run", "automated-run"].includes(operation?.command)
+    && operation.status === "running";
   elements.buildOrderPlan.disabled = workflowRunning;
   elements.buildOrderPlan.dataset.analysisId = "";
   elements.buildOrderPlan.dataset.action = "refresh";
@@ -1447,6 +1467,31 @@ elements.ordersEnabled.addEventListener("change", async () => {
     elements.ordersEnabled.disabled = false;
   }
 });
+async function saveAutomationSchedule() {
+  const rawValue = elements.automationIntervalValue.value.trim();
+  const intervalValue = rawValue ? Number(rawValue) : null;
+  elements.automationStatus.textContent = "저장 중";
+  try {
+    const response = await fetch("/api/schedule", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        enabled: elements.automationEnabled.checked,
+        interval_value: intervalValue,
+        interval_unit: elements.automationIntervalUnit.value,
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "자동 운용 설정을 저장하지 못했습니다.");
+    renderSchedule(result);
+  } catch (error) {
+    elements.automationStatus.textContent = friendlyOperationError(error.message);
+    await loadDashboard();
+  }
+}
+elements.automationEnabled.addEventListener("change", saveAutomationSchedule);
+elements.automationIntervalValue.addEventListener("change", saveAutomationSchedule);
+elements.automationIntervalUnit.addEventListener("change", saveAutomationSchedule);
 elements.riskAppetite.addEventListener("change", async () => {
   riskPolicyAppetite = elements.riskAppetite.value;
   window.clearTimeout(riskPolicySaveTimer);

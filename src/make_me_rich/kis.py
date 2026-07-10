@@ -316,6 +316,54 @@ class KisClient:
             "branch_number": str(output.get("KRX_FWDG_ORD_ORGNO") or ""),
         }
 
+    def submit_order(self, order: dict[str, Any]) -> dict[str, Any]:
+        if self.settings.environment == "paper":
+            return self.submit_paper_order(order)
+        side = str(order.get("side") or "")
+        market = str(order.get("market") or "")
+        if side not in {"BUY", "SELL"}:
+            raise KisApiError("주문 방향은 BUY 또는 SELL이어야 합니다.")
+        token = self.get_access_token()
+        headers = {
+            "authorization": f"Bearer {token}",
+            "appkey": self.settings.app_key,
+            "appsecret": self.settings.app_secret,
+            "custtype": "P",
+        }
+        if market == "KRX":
+            headers["tr_id"] = "TTTC0802U" if side == "BUY" else "TTTC0801U"
+            path = "/uapi/domestic-stock/v1/trading/order-cash"
+            body = {
+                "CANO": self.settings.account_number,
+                "ACNT_PRDT_CD": self.settings.account_product_code,
+                "PDNO": str(order["symbol"]),
+                "ORD_DVSN": "00",
+                "ORD_QTY": str(order["quantity"]),
+                "ORD_UNPR": str(order["limit_price"]),
+            }
+        else:
+            headers["tr_id"] = self._paper_overseas_order_tr_id(
+                market, side
+            ).replace("V", "T", 1)
+            path = "/uapi/overseas-stock/v1/trading/order"
+            body = {
+                "CANO": self.settings.account_number,
+                "ACNT_PRDT_CD": self.settings.account_product_code,
+                "OVRS_EXCG_CD": market,
+                "PDNO": str(order["symbol"]),
+                "ORD_QTY": str(order["quantity"]),
+                "OVRS_ORD_UNPR": str(order["limit_price"]),
+                "ORD_SVR_DVSN_CD": "0",
+                "ORD_DVSN": "00",
+            }
+        response = self._request_json("POST", path, headers=headers, body=body)
+        self._ensure_success(response.body)
+        output = self._require_output_object(response.body)
+        order_number = output.get("ODNO")
+        if not order_number:
+            raise KisApiError("KIS 주문 응답에 주문번호가 없습니다.")
+        return {"broker_order_number": str(order_number)}
+
     def get_paper_order_history(
         self,
         market: str,

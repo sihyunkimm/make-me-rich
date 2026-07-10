@@ -184,6 +184,15 @@
           <button id="run-analysis" type="button">AI 분석 실행</button>
         </div>
       </div>
+      <div class="automation-settings" aria-label="자동 운용 주기">
+        <label class="automation-toggle"><input id="automation-enabled" type="checkbox"><span>자동 승인·주문</span></label>
+        <label>주기 <input id="automation-interval-value" type="number" min="1" max="365" inputmode="numeric" placeholder="빈칸"></label>
+        <select id="automation-interval-unit" aria-label="자동 운용 주기 단위">
+          <option value="hours">시간</option>
+          <option value="days">일</option>
+        </select>
+        <span id="automation-status" class="muted" role="status"></span>
+      </div>
       <div class="operation-current">
         <span id="operation-status" class="decision">실행 없음</span>
         <div class="operation-copy">

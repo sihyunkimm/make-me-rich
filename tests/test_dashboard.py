@@ -712,23 +712,21 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server.store.latest_operation.assert_called_once_with()
         handler._send_json.assert_called_once_with({"status": "completed"})
 
-    @patch("make_me_rich.dashboard.schedule_status")
-    def test_schedule_route_uses_server_config(self, status):
+    def test_schedule_route_uses_server_config(self):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.path = "/api/schedule"
         handler.server = Mock()
         handler.server.schedule_config = Path("config/schedule.toml")
         handler.server.store.scheduler_status.return_value = {"status": "running"}
+        handler.server.store.latest_operation_for_command.return_value = None
         handler._send_json = Mock()
-        status.return_value = {"configured": True}
 
         handler.do_GET()
 
-        status.assert_called_once_with(Path("config/schedule.toml"))
         handler.server.store.scheduler_status.assert_called_once_with()
-        handler._send_json.assert_called_once_with(
-            {"configured": True, "runtime": {"status": "running"}}
-        )
+        payload = handler._send_json.call_args.args[0]
+        self.assertEqual({"status": "running"}, payload["runtime"])
+        self.assertFalse(payload["enabled"])
 
 
 class DashboardServerTests(unittest.TestCase):
@@ -748,7 +746,7 @@ class DashboardServerTests(unittest.TestCase):
         self.assertFalse(server.start_shadow_run())
         release.set()
 
-    def test_start_shadow_run_rejects_recorded_running_operation(self):
+    def test_start_shadow_run_allows_planning_while_monitor_is_running(self):
         server = DashboardServer.__new__(DashboardServer)
         server.store = Mock()
         server.store.latest_operation.return_value = {"status": "running"}
@@ -756,8 +754,7 @@ class DashboardServerTests(unittest.TestCase):
         server._shadow_lock = Lock()
         server._shadow_active = False
 
-        self.assertFalse(server.start_shadow_run())
-        server.shadow_runner.assert_not_called()
+        self.assertTrue(server.start_shadow_run())
 
     def test_shadow_runner_failure_releases_server_lock(self):
         server = DashboardServer.__new__(DashboardServer)
@@ -766,6 +763,17 @@ class DashboardServerTests(unittest.TestCase):
         server._shadow_active = True
 
         server._run_shadow()
+
+        self.assertFalse(server._shadow_active)
+
+    def test_sync_shadow_run_releases_lock_and_propagates_failure(self):
+        server = DashboardServer.__new__(DashboardServer)
+        server.shadow_runner = Mock(side_effect=RuntimeError("failed"))
+        server._shadow_lock = Lock()
+        server._shadow_active = False
+
+        with self.assertRaisesRegex(RuntimeError, "failed"):
+            server.run_shadow_sync()
 
         self.assertFalse(server._shadow_active)
 
