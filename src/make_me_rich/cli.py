@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from threading import Thread
-from typing import Any
+from typing import Any, Callable
 
 from make_me_rich.account_sync import (
     collect_account_snapshot as _collect_snapshot,
@@ -162,6 +162,9 @@ def _add_fx_valuation(
         )
 
 
+ANALYSIS_FORMAT_ATTEMPTS = 3
+
+
 def _save_analysis(
     store: SnapshotStore,
     snapshot: dict[str, Any],
@@ -170,6 +173,7 @@ def _save_analysis(
     risk_policy_path: Path | None = None,
     risk_feedback: list[dict[str, str]] | None = None,
     user_request: str = "",
+    on_format_retry: Callable[[int, OllamaApiError], None] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     ollama_settings = OllamaSettings.from_env(env_file)
     stored_context = store.latest_research_context()
@@ -191,7 +195,7 @@ def _save_analysis(
         }
     client = OllamaClient(ollama_settings)
     format_feedback = None
-    for attempt in range(2):
+    for attempt in range(ANALYSIS_FORMAT_ATTEMPTS):
         try:
             analysis = client.analyze_snapshot(
                 snapshot,
@@ -203,8 +207,10 @@ def _save_analysis(
             )
             break
         except OllamaApiError as exc:
-            if attempt == 1:
+            if attempt == ANALYSIS_FORMAT_ATTEMPTS - 1:
                 raise
+            if on_format_retry:
+                on_format_retry(attempt + 1, exc)
             format_feedback = [
                 {
                     "code": "invalid_analysis_response",
@@ -284,6 +290,12 @@ def _run_shadow(args: argparse.Namespace, user_request: str = "") -> None:
         store.update_operation(operation_id, "starting_ollama")
         ensure_ollama_running(OllamaSettings.from_env(args.env_file))
         store.update_operation(operation_id, "analyzing", snapshot_id=snapshot["id"])
+
+        def record_format_retry(_attempt: int, _error: OllamaApiError) -> None:
+            store.update_operation(
+                operation_id, "revising_analysis", snapshot_id=snapshot["id"]
+            )
+
         analysis_id, analysis = _save_analysis(
             store,
             snapshot,
@@ -291,6 +303,7 @@ def _run_shadow(args: argparse.Namespace, user_request: str = "") -> None:
             args.max_context_age_minutes,
             args.risk_policy,
             user_request=user_request,
+            on_format_retry=record_format_retry,
         )
         for attempt in range(2):
             proposal = analysis["result"].get("proposal", {})
@@ -325,6 +338,7 @@ def _run_shadow(args: argparse.Namespace, user_request: str = "") -> None:
                     for item in violations
                 ],
                 user_request=user_request,
+                on_format_retry=record_format_retry,
             )
         store.complete_operation(
             operation_id, snapshot_id=snapshot["id"], analysis_id=analysis_id
@@ -369,6 +383,12 @@ def _run_shadow_with_fresh_snapshot(
             stored_context["content"] if stored_context else None,
         )
         snapshot_id = store.save_balance(balance, settings.environment)
+
+        def record_format_retry(_attempt: int, _error: OllamaApiError) -> None:
+            store.update_operation(
+                operation_id, "revising_analysis", snapshot_id=snapshot_id
+            )
+
         store.update_operation(
             operation_id, "analyzing", snapshot_id=snapshot_id
         )
@@ -382,6 +402,7 @@ def _run_shadow_with_fresh_snapshot(
             args.max_context_age_minutes,
             args.risk_policy,
             user_request=user_request,
+            on_format_retry=record_format_retry,
         )
         for attempt in range(2):
             proposal = analysis["result"].get("proposal", {})
@@ -416,6 +437,7 @@ def _run_shadow_with_fresh_snapshot(
                     for item in violations
                 ],
                 user_request=user_request,
+                on_format_retry=record_format_retry,
             )
         store.complete_operation(operation_id, analysis_id=analysis_id)
     except Exception as exc:

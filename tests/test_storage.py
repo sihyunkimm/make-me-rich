@@ -586,6 +586,18 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual(planning_id, latest["id"])
         self.assertNotEqual(monitor_id, latest["id"])
 
+    def test_latest_operation_keeps_failed_plan_visible_after_monitor(self):
+        planning_id = self.store.start_operation("shadow-run")
+        self.store.update_operation(planning_id, "analyzing")
+        self.store.fail_operation(planning_id, "invalid response")
+        monitor_id = self.store.start_operation("monitor")
+        self.store.complete_operation(monitor_id)
+
+        latest = self.store.latest_operation()
+
+        self.assertEqual(planning_id, latest["id"])
+        self.assertEqual("failed", latest["status"])
+
     def test_scheduler_heartbeat_reports_running_and_stopped(self):
         now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
         self.store.save_scheduler_status(

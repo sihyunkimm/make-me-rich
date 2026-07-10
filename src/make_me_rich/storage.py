@@ -1114,8 +1114,9 @@ class SnapshotStore:
                 ORDER BY
                     CASE
                         WHEN status = 'running' AND command IN ('shadow-run', 'automated-run') THEN 0
-                        WHEN status = 'running' THEN 1
-                        ELSE 2
+                        WHEN command IN ('shadow-run', 'automated-run') THEN 1
+                        WHEN status = 'running' THEN 2
+                        ELSE 3
                     END,
                     id DESC
                 LIMIT 1

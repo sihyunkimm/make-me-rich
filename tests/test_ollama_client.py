@@ -141,6 +141,7 @@ class OllamaClientTests(unittest.TestCase):
         payload = self.client._request_json.call_args.args[0]
         analysis_input = json.loads(payload["messages"][1]["content"])
         self.assertEqual("initial_portfolio", analysis_input["analysis_mode"])
+        self.assertEqual(["AAPL"], analysis_input["allowed_proposal_symbols"])
         self.assertEqual(constraints, analysis_input["risk_constraints"])
         self.assertIn("첫 목표 포트폴리오", payload["messages"][0]["content"])
 

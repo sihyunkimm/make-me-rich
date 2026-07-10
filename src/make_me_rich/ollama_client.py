@@ -178,8 +178,16 @@ class OllamaClient:
             if not held_positions and eligible_candidates
             else "rebalance"
         )
+        allowed_proposal_symbols = sorted(
+            {
+                str(position.get("pdno") or "")
+                for position in [*held_positions, *eligible_candidates]
+                if position.get("pdno")
+            }
+        )
         analysis_input = {
             "analysis_mode": analysis_mode,
+            "allowed_proposal_symbols": allowed_proposal_symbols,
             "account_snapshot": snapshot,
             "research_context": research_context,
             "risk_constraints": risk_constraints,
@@ -210,7 +218,10 @@ class OllamaClient:
         instructions += (
             " Respect user_request only when it does not conflict with account data, "
             "research context, or risk constraints. If format_feedback is present, "
-            "correct the listed error and return the complete JSON response again."
+            "correct the listed error and return the complete JSON response again. "
+            "Each allocation.symbol must exactly match allowed_proposal_symbols. "
+            "Never put cash, deposits, settlement products, or any symbol outside that "
+            "list in allocations; express uninvested money through cash_weight instead."
         )
         response = self._request_json(
             {

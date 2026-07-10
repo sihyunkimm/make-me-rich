@@ -407,6 +407,36 @@ poll_interval_seconds = 30
             retry = ollama_client.return_value.analyze_snapshot.call_args_list[1]
             self.assertEqual("invalid_analysis_response", retry.kwargs["format_feedback"][0]["code"])
 
+    def test_invalid_analysis_response_retries_three_times_before_success(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            store = SnapshotStore(Path(temporary_directory) / "analysis.db")
+            store.save_balance({"positions": [], "summary": []}, "paper")
+            analysis = {
+                "response_id": "fixed",
+                "model": "qwen3:8b",
+                "result": {"decision": "hold"},
+            }
+            with (
+                patch(
+                    "make_me_rich.cli.OllamaSettings.from_env",
+                    return_value=OllamaSettings(),
+                ),
+                patch("make_me_rich.cli.OllamaClient") as ollama_client,
+            ):
+                ollama_client.return_value.analyze_snapshot.side_effect = [
+                    OllamaApiError("first invalid response"),
+                    OllamaApiError("second invalid response"),
+                    analysis,
+                ]
+                _save_analysis(store, store.latest(), Path(".env"), 120)
+
+            self.assertEqual(3, ollama_client.return_value.analyze_snapshot.call_count)
+            final_retry = ollama_client.return_value.analyze_snapshot.call_args_list[2]
+            self.assertEqual(
+                "second invalid response",
+                final_retry.kwargs["format_feedback"][0]["message"],
+            )
+
     def test_analysis_receives_risk_constraints(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)

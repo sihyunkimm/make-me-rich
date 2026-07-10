@@ -147,6 +147,12 @@ class WebAssetTests(unittest.TestCase):
         self.assertIn("friendlyOperationError", self.script)
         self.assertNotIn("config/schedule.toml 파일이 필요합니다", self.script)
 
+    def test_operation_history_names_completed_work(self):
+        self.assertIn("const commandLabels", self.script)
+        self.assertIn("const completionLabels", self.script)
+        self.assertIn("commandLabels[operation.command]", self.script)
+        self.assertIn('operation.status === "completed"', self.script)
+
 
 if __name__ == "__main__":
     unittest.main()

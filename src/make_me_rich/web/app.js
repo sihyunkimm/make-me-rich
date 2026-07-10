@@ -130,6 +130,9 @@ const friendlyOperationError = (error) => {
   if (message.includes("KIS API HTTP 5") || message.includes("Gateway")) {
     return "KIS 서버가 잠시 혼잡해요. 잠시 뒤 자동으로 다시 시도합니다.";
   }
+  if (message.includes("허용된 투자 후보가 아닌 제안")) {
+    return "AI가 후보 목록 밖의 종목을 계속 제안해 이번 계획을 멈췄어요. 다시 누르면 계좌 정보는 그대로 두고 AI만 다시 요청합니다.";
+  }
   return message || "작업을 완료하지 못했어요. 잠시 뒤 다시 시도해 주세요.";
 };
 let chartSnapshot = null;
@@ -641,14 +644,24 @@ function renderHealth(health) {
 
 function renderOperations(latest, history, risk) {
   const statusLabels = {
-    running: "RUNNING",
-    completed: "COMPLETED",
-    failed: "FAILED",
+    running: "진행 중",
+    completed: "완료",
+    failed: "실패",
   };
   const statusClasses = {
     running: "review",
     completed: "hold",
     failed: "blocked",
+  };
+  const commandLabels = {
+    monitor: "주문 감시",
+    "shadow-run": "AI 주문 계획",
+    "automated-run": "자동 운용",
+  };
+  const completionLabels = {
+    monitor: "주문 상태 확인을 마쳤어요.",
+    "shadow-run": "AI 분석과 주문 계획 준비를 마쳤어요.",
+    "automated-run": "자동 운용 주기를 마쳤어요.",
   };
   const stageLabels = {
     starting: "시작 준비",
@@ -691,7 +704,7 @@ function renderOperations(latest, history, risk) {
     operationPollTimer = null;
   }
 
-  elements.operationMeta.textContent = `#${latest.id} · ${new Date(latest.started_at).toLocaleString("ko-KR")}`;
+  elements.operationMeta.textContent = `${commandLabels[latest.command] || latest.command} #${latest.id} · ${new Date(latest.started_at).toLocaleString("ko-KR")}`;
   elements.operationStatus.textContent = statusLabels[latest.status] || latest.status.toUpperCase();
   elements.operationStatus.className = `decision ${statusClasses[latest.status] || ""}`;
   if (latest.status === "failed") {
@@ -718,7 +731,10 @@ function renderOperations(latest, history, risk) {
       latest.snapshot_id ? `스냅샷 #${latest.snapshot_id}` : null,
       latest.analysis_id ? `분석 #${latest.analysis_id}` : null,
     ].filter(Boolean);
-    elements.operationSummary.textContent = references.join(" · ") || "자동 운용이 완료됐습니다.";
+    const completion = completionLabels[latest.command] || "작업을 마쳤어요.";
+    elements.operationSummary.textContent = references.length
+      ? `${completion} · ${references.join(" · ")}`
+      : completion;
     if (["shadow-run", "automated-run"].includes(latest.command)) {
       const matchingBlockedRisk = risk?.plan?.evaluation_scope === "proposal"
         && risk.plan.analysis_id === latest.analysis_id
@@ -750,8 +766,12 @@ function renderOperations(latest, history, risk) {
     const elapsed = completed
       ? `${Math.max(0, Math.round((completed - started) / 1000))}초`
       : "진행 중";
+    const command = commandLabels[operation.command] || operation.command;
+    const completion = completionLabels[operation.command] || "작업을 마쳤어요.";
     const detail = operation.error
       ? friendlyOperationError(operation.error)
+      : operation.status === "completed"
+        ? completion
       : [operation.snapshot_id ? `스냅샷 #${operation.snapshot_id}` : null, operation.analysis_id ? `분석 #${operation.analysis_id}` : null]
         .filter(Boolean)
         .join(" · ")
@@ -759,8 +779,8 @@ function renderOperations(latest, history, risk) {
       || operation.stage;
     for (const value of [
       started.toLocaleString("ko-KR"),
+      command,
       statusLabels[operation.status] || operation.status.toUpperCase(),
-      stageLabels[operation.stage] || operation.stage,
       elapsed,
       detail,
     ]) {
