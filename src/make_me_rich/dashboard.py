@@ -75,7 +75,7 @@ class DashboardServer(ThreadingHTTPServer):
         schedule_config: Path,
         risk_policy: Path,
         env_file: Path,
-        shadow_runner: Callable[[], None],
+        shadow_runner: Callable[[str], None],
     ) -> None:
         super().__init__(address, DashboardHandler)
         self.store = store
@@ -86,12 +86,12 @@ class DashboardServer(ThreadingHTTPServer):
         self._shadow_lock = Lock()
         self._shadow_active = False
 
-    def start_shadow_run(self) -> bool:
+    def start_shadow_run(self, user_request: str = "") -> bool:
         with self._shadow_lock:
             if self._shadow_active:
                 return False
             self._shadow_active = True
-            Thread(target=self._run_shadow, daemon=True).start()
+            Thread(target=self._run_shadow, args=(user_request,), daemon=True).start()
             return True
 
     def is_shadow_active(self) -> bool:
@@ -104,7 +104,7 @@ class DashboardServer(ThreadingHTTPServer):
                 raise RuntimeError("An order plan is already being prepared.")
             self._shadow_active = True
         try:
-            self.shadow_runner()
+            self.shadow_runner("")
         finally:
             with self._shadow_lock:
                 self._shadow_active = False
@@ -117,9 +117,9 @@ class DashboardServer(ThreadingHTTPServer):
         handler.server = self
         return handler._approve_portfolio_change(int(analysis["id"]))
 
-    def _run_shadow(self) -> None:
+    def _run_shadow(self, user_request: str = "") -> None:
         try:
-            self.shadow_runner()
+            self.shadow_runner(user_request)
         except Exception:
             pass
         finally:
@@ -250,7 +250,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 raise ValueError("요청 본문 크기가 올바르지 않습니다.")
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
             if parsed.path == "/api/operations/shadow-run":
-                if not self.server.start_shadow_run():
+                user_request = payload.get("user_request", "")
+                if not isinstance(user_request, str) or len(user_request) > 600:
+                    raise ValueError("AI 요청사항은 600자 이내의 문장으로 입력해 주세요.")
+                if not self.server.start_shadow_run(user_request.strip()):
                     self._send_json(
                         {"error": "이미 자동 운용 작업이 실행 중입니다."},
                         status=409,
@@ -712,7 +715,7 @@ def serve_dashboard(
     risk_policy: Path = Path("config/risk-policy.example.toml"),
     env_file: Path = Path(".env"),
     *,
-    shadow_runner: Callable[[], None],
+    shadow_runner: Callable[[str], None],
 ) -> None:
     server = create_dashboard_server(
         database,
@@ -740,7 +743,7 @@ def create_dashboard_server(
     risk_policy: Path = Path("config/risk-policy.example.toml"),
     env_file: Path = Path(".env"),
     *,
-    shadow_runner: Callable[[], None],
+    shadow_runner: Callable[[str], None],
 ) -> DashboardServer:
     store = SnapshotStore(database)
     store.initialize()

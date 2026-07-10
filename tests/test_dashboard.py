@@ -226,16 +226,20 @@ class DashboardHandlerTests(unittest.TestCase):
     def test_shadow_run_route_starts_background_analysis(self):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.path = "/api/operations/shadow-run"
-        handler.headers = {"Content-Type": "application/json", "Content-Length": "2"}
+        body = b'{"user_request":"keep cash"}'
+        handler.headers = {
+            "Content-Type": "application/json",
+            "Content-Length": str(len(body)),
+        }
         handler.rfile = Mock()
-        handler.rfile.read.return_value = b"{}"
+        handler.rfile.read.return_value = body
         handler.server = Mock()
         handler.server.start_shadow_run.return_value = True
         handler._send_json = Mock()
 
         handler.do_POST()
 
-        handler.server.start_shadow_run.assert_called_once_with()
+        handler.server.start_shadow_run.assert_called_once_with("keep cash")
         handler._send_json.assert_called_once_with(
             {"status": "accepted", "command": "shadow-run"}, status=202
         )
@@ -733,7 +737,7 @@ class DashboardServerTests(unittest.TestCase):
     def test_start_shadow_run_prevents_overlapping_threads(self):
         started = Event()
         release = Event()
-        runner = Mock(side_effect=lambda: (started.set(), release.wait(1)))
+        runner = Mock(side_effect=lambda _: (started.set(), release.wait(1)))
         server = DashboardServer.__new__(DashboardServer)
         server.store = Mock()
         server.store.latest_operation.return_value = None

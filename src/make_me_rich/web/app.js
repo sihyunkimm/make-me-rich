@@ -37,6 +37,7 @@ const elements = {
   analysisGaps: document.querySelector("#analysis-gaps"),
   proposalCash: document.querySelector("#proposal-cash"),
   proposalAllocations: document.querySelector("#proposal-allocations"),
+  aiPlanRequest: document.querySelector("#ai-plan-request"),
   approvalStatus: document.querySelector("#approval-status"),
   buildOrderPlan: document.querySelector("#build-order-plan"),
   approvePortfolioChange: document.querySelector("#approve-portfolio-change"),
@@ -1537,7 +1538,7 @@ elements.buildOrderPlan.addEventListener("click", async () => {
     const response = await fetch("/api/operations/shadow-run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: "{}",
+      body: JSON.stringify({ user_request: elements.aiPlanRequest.value.trim() }),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "새 주문 계획 준비를 시작하지 못했어요.");

@@ -150,6 +150,29 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual("2650000", snapshot["cash_evaluation_amount"])
         self.assertAlmostEqual(2650000 / 10150000, snapshot["cash_weight"])
 
+    def test_cash_allocation_subtracts_held_position_values_from_total(self):
+        self.store.save_balance(
+            {
+                "positions": [
+                    {
+                        "pdno": "005930",
+                        "scope": "domestic",
+                        "hldg_qty": "1",
+                        "evlu_amt": "285000",
+                    }
+                ],
+                "summary": [
+                    {"tot_evlu_amt": "9999960", "dnca_tot_amt": "10000000"}
+                ],
+            },
+            "paper",
+        )
+
+        snapshot = self.store.latest()
+
+        self.assertEqual("9714960", snapshot["cash_evaluation_amount"])
+        self.assertAlmostEqual(9714960 / 9999960, snapshot["cash_weight"])
+
     def test_overseas_total_uses_detailed_cash_and_positions_only(self):
         self.store.save_balance(
             {

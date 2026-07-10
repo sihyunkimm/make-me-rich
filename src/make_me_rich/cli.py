@@ -168,6 +168,7 @@ def _save_analysis(
     max_context_age_minutes: int,
     risk_policy_path: Path | None = None,
     risk_feedback: list[dict[str, str]] | None = None,
+    user_request: str = "",
 ) -> tuple[int, dict[str, Any]]:
     ollama_settings = OllamaSettings.from_env(env_file)
     stored_context = store.latest_research_context()
@@ -187,12 +188,28 @@ def _save_analysis(
             "max_orders_per_trading_day": policy.max_orders_per_trading_day,
             "require_source_attribution": policy.require_source_attribution,
         }
-    analysis = OllamaClient(ollama_settings).analyze_snapshot(
-        snapshot,
-        research_context,
-        risk_constraints,
-        risk_feedback,
-    )
+    client = OllamaClient(ollama_settings)
+    format_feedback = None
+    for attempt in range(2):
+        try:
+            analysis = client.analyze_snapshot(
+                snapshot,
+                research_context,
+                risk_constraints,
+                risk_feedback,
+                user_request=user_request,
+                format_feedback=format_feedback,
+            )
+            break
+        except OllamaApiError as exc:
+            if attempt == 1:
+                raise
+            format_feedback = [
+                {
+                    "code": "invalid_analysis_response",
+                    "message": str(exc),
+                }
+            ]
     analysis_id = store.save_analysis(
         snapshot["id"],
         analysis["model"],
@@ -233,7 +250,7 @@ def _ensure_snapshot_fresh(
         )
 
 
-def _run_shadow(args: argparse.Namespace) -> None:
+def _run_shadow(args: argparse.Namespace, user_request: str = "") -> None:
     store = SnapshotStore(args.db)
     operation_id = store.start_operation("shadow-run")
     try:
@@ -273,6 +290,7 @@ def _run_shadow(args: argparse.Namespace) -> None:
             args.env_file,
             args.max_context_age_minutes,
             args.risk_policy,
+            user_request=user_request,
         )
         for attempt in range(2):
             proposal = analysis["result"].get("proposal", {})
@@ -307,6 +325,7 @@ def _run_shadow(args: argparse.Namespace) -> None:
                     }
                     for item in violations
                 ],
+                user_request=user_request,
             )
         store.complete_operation(operation_id, analysis_id=analysis_id)
     except Exception as exc:
@@ -544,7 +563,7 @@ def _run_application(args: argparse.Namespace) -> None:
         args.schedule_config,
         args.risk_policy,
         args.env_file,
-        shadow_runner=lambda: _run_shadow(args),
+        shadow_runner=lambda user_request: _run_shadow(args, user_request),
     )
     Thread(target=server.serve_forever, daemon=True).start()
     print(f"관리 페이지와 백엔드 시작: http://{args.host}:{args.port}")
@@ -692,7 +711,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.schedule_config,
                 args.risk_policy,
                 args.env_file,
-                shadow_runner=lambda: _run_shadow(args),
+                shadow_runner=lambda user_request: _run_shadow(args, user_request),
             )
             return 0
 

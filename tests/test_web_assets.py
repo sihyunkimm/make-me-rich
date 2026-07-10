@@ -22,6 +22,7 @@ class WebAssetTests(unittest.TestCase):
             "asset-trend-chart",
             "run-analysis",
             "build-order-plan",
+            "ai-plan-request",
             "approve-portfolio-change",
             "overseas-currency-details",
             "account-action-feedback",
@@ -122,6 +123,7 @@ class WebAssetTests(unittest.TestCase):
             self.script.index('elements.approvePortfolioChange.addEventListener("click"')
         ]
         self.assertIn('fetch("/api/operations/shadow-run"', handler)
+        self.assertIn("user_request: elements.aiPlanRequest.value.trim()", handler)
         self.assertIn('showAccountAction("새 주문 계획 · Ollama 확인 중"', handler)
         self.assertNotIn('fetch("/api/account/sync"', handler)
         self.assertIn("starting_ollama", self.script)

@@ -324,6 +324,10 @@ main { padding-bottom: 48px; }
 .proposal-sources { display: flex; justify-content: flex-end; gap: 8px; }
 .proposal-sources a { color: var(--green); text-decoration-thickness: 1px; text-underline-offset: 2px; }
 .proposal-allocations .proposal-empty { display: block; color: var(--muted); }
+.ai-request-control { margin-top: 12px; display: grid; gap: 6px; color: #334139; font-size: 0.76rem; }
+.ai-request-control span { font-weight: 700; }
+.ai-request-control small { margin-left: 4px; color: var(--muted); font-weight: 400; }
+.ai-request-control textarea { width: 100%; min-height: 54px; resize: vertical; }
 .risk-policy-panel .panel-heading { align-items: flex-start; }
 .risk-policy-panel #risk-policy-status { max-width: 140px; text-align: right; line-height: 1.35; }
 .risk-policy-panel #risk-policy-status[data-state="saving"] { color: var(--amber); }

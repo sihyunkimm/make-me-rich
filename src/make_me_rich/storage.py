@@ -1402,7 +1402,9 @@ class SnapshotStore:
         snapshot["position_count"] = sum(
             1 for item in positions if float(item.get("hldg_qty") or 0) != 0
         )
-        stored_cash = row["cash_evaluation_amount"]
+        stored_cash = SnapshotStore._cash_after_positions(
+            positions, snapshot["total_evaluation_amount"]
+        ) or row["cash_evaluation_amount"]
         if stored_cash is None and snapshot["position_count"] == 0:
             stored_cash = snapshot["total_evaluation_amount"]
         snapshot["cash_evaluation_amount"] = (
@@ -1457,6 +1459,11 @@ class SnapshotStore:
         positions: list[dict[str, Any]],
         total_evaluation: str,
     ) -> str | None:
+        calculated_cash = SnapshotStore._cash_after_positions(
+            positions, total_evaluation
+        )
+        if calculated_cash is not None:
+            return calculated_cash
         domestic_cash = domestic_summary.get("dnca_tot_amt")
         if domestic_cash not in (None, ""):
             try:
@@ -1474,6 +1481,32 @@ class SnapshotStore:
             SnapshotStore._is_nonzero(item.get("hldg_qty")) for item in positions
         )
         return None if has_position else total_evaluation
+
+    @staticmethod
+    def _cash_after_positions(
+        positions: list[dict[str, Any]], total_evaluation: str
+    ) -> str | None:
+        held_positions = [
+            item for item in positions if SnapshotStore._is_nonzero(item.get("hldg_qty"))
+        ]
+        if not held_positions:
+            return total_evaluation
+        try:
+            position_total = Decimal("0")
+            for item in held_positions:
+                value_key = (
+                    "krw_evaluation_amount"
+                    if item.get("scope") == "overseas"
+                    else "evlu_amt"
+                )
+                value = item.get(value_key)
+                if value in (None, ""):
+                    return None
+                position_total += Decimal(str(value))
+            cash = Decimal(str(total_evaluation)) - position_total
+            return format(cash, "f") if cash >= 0 else None
+        except (InvalidOperation, ValueError):
+            return None
 
     @staticmethod
     def _is_nonzero(value: object) -> bool:

@@ -160,6 +160,8 @@ class OllamaClient:
         research_context: dict[str, Any] | None = None,
         risk_constraints: dict[str, Any] | None = None,
         risk_feedback: list[dict[str, str]] | None = None,
+        user_request: str = "",
+        format_feedback: list[dict[str, str]] | None = None,
     ) -> dict[str, Any]:
         held_positions = [
             position
@@ -182,6 +184,8 @@ class OllamaClient:
             "research_context": research_context,
             "risk_constraints": risk_constraints,
             "risk_feedback": risk_feedback,
+            "user_request": user_request,
+            "format_feedback": format_feedback,
         }
         instructions = (
                     "당신은 읽기 전용 포트폴리오 리스크 분석가다. 제공된 계좌 스냅샷만 사용한다. "
@@ -202,6 +206,11 @@ class OllamaClient:
                     "risk_constraints 안에서 목표 비중과 현금 비중을 수정한 새 제안을 작성한다. "
                     "proposal은 주문이 아니며 매수·매도 수량이나 주문 유형을 생성하지 않는다. "
                     "결과는 한국어로 작성한다."
+        )
+        instructions += (
+            " Respect user_request only when it does not conflict with account data, "
+            "research context, or risk constraints. If format_feedback is present, "
+            "correct the listed error and return the complete JSON response again."
         )
         response = self._request_json(
             {

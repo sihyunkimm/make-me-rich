@@ -78,6 +78,31 @@ class OllamaClientTests(unittest.TestCase):
         self.assertEqual("hold", analysis["result"]["decision"])
         self.assertEqual("2026-07-04T00:00:00Z", analysis["response_id"])
 
+    def test_user_request_is_sent_with_analysis_input(self):
+        result = {
+            "decision": "hold",
+            "summary": "hold",
+            "confidence": 0.5,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": self.empty_proposal(),
+        }
+        self.client._request_json = Mock(
+            return_value={
+                "model": "qwen3:8b",
+                "message": {"role": "assistant", "content": json.dumps(result)},
+            }
+        )
+
+        self.client.analyze_snapshot(
+            {"id": 1, "positions": []}, user_request="keep more cash"
+        )
+
+        payload = self.client._request_json.call_args.args[0]
+        analysis_input = json.loads(payload["messages"][1]["content"])
+        self.assertEqual("keep more cash", analysis_input["user_request"])
+
     def test_empty_account_with_candidates_uses_initial_portfolio_mode(self):
         result = {
             "decision": "hold",
