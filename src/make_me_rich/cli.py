@@ -215,8 +215,8 @@ def _save_analysis(
             proposal = analysis.get("result", {}).get("proposal", {})
             if require_proposal and proposal.get("status") != "proposed":
                 raise OllamaApiError(
-                    "새 주문 계획에 사용할 목표 포트폴리오가 없습니다. "
-                    "데이터 부족을 기록하되 허용 후보로 완전한 제안을 작성해 주세요."
+                    "목표 포트폴리오가 비어 있습니다. 데이터 부족은 data_gaps에 기록하고, "
+                    "추가 요구사항이 없어도 허용 후보와 리스크 한도로 완전한 제안을 작성하세요."
                 )
             break
         except OllamaTransientError as exc:

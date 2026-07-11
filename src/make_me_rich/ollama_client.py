@@ -195,6 +195,14 @@ class OllamaClient:
             response_schema["properties"]["proposal"]["properties"]["allocations"][
                 "items"
             ]["properties"]["symbol"]["enum"] = allowed_proposal_symbols
+        if proposal_required:
+            response_schema["properties"]["decision"]["enum"] = ["review"]
+            response_schema["properties"]["proposal"]["properties"]["status"][
+                "enum"
+            ] = ["proposed"]
+            response_schema["properties"]["proposal"]["properties"]["allocations"][
+                "minItems"
+            ] = 1
         analysis_input = {
             "analysis_mode": analysis_mode,
             "account_snapshot": self._compact_account_snapshot(
@@ -206,17 +214,23 @@ class OllamaClient:
             "user_request": user_request,
             "format_feedback": format_feedback,
             "proposal_required": proposal_required,
+            "planning_goal": (
+                "추가 요구사항이 없으면 투자 성향, 리스크 한도, 허용 후보의 시세를 "
+                "기준으로 분산된 목표 포트폴리오를 스스로 구성한다."
+                if proposal_required
+                else None
+            ),
         }
         instructions = (
                     "당신은 읽기 전용 포트폴리오 리스크 분석가다. 제공된 계좌 스냅샷만 사용한다. "
                     "자료에 없는 시장 상황, 뉴스, 가격 전망을 만들지 않는다. 주문이나 매수·매도 지시를 "
-                    "생성하지 않는다. hold도 유효한 최종 운용 결정이며 항상 hold 또는 review 중 하나를 "
+                    "생성하지 않는다. proposal_required가 false인 분석에서는 hold 또는 review 중 하나를 "
                     "결정한다. 보유 주식이 없으면 이를 포지션 부재가 아니라 현금 100% 배분으로 해석한다. "
                     "analysis_mode가 initial_portfolio이면 보유 종목이 없다는 이유만으로 hold하지 않는다. "
                     "후보 종목별 시세와 출처가 있으면 risk_constraints를 지키는 첫 목표 포트폴리오를 구성하고 "
                     "decision을 review, proposal.status를 proposed로 작성한다. 현금 계좌의 신규 목표 비중 합계는 "
-                    "max_daily_turnover를 넘지 않는다. 근거가 실제로 부족할 때만 현금 배분 유지 여부를 판단해 "
-                    "decision을 hold로 하고 data_gaps에 명시한다. "
+                    "max_daily_turnover를 넘지 않는다. proposal_required가 false이고 근거가 실제로 부족할 "
+                    "때만 현금 배분 유지 여부를 판단해 decision을 hold로 하고 data_gaps에 명시한다. "
                     "연구 항목은 source가 명시된 내용만 근거로 사용하고 사실과 요약을 구분한다. "
                     "충분한 근거가 있을 때만 현재 보유 종목 또는 eligible_for_proposal이 true인 "
                     "후보 종목에 한정한 목표 비중을 proposal로 제안한다. 입력에 없는 종목을 추가하지 "
@@ -225,6 +239,7 @@ class OllamaClient:
                     "risk_feedback이 있으면 이전 제안이 사전 검사에서 막힌 이유다. 같은 위반을 반복하지 말고 "
                     "risk_constraints 안에서 목표 비중과 현금 비중을 수정한 새 제안을 작성한다. "
                     "proposal은 주문이 아니며 매수·매도 수량이나 주문 유형을 생성하지 않는다. "
+                    "proposal_required가 false일 때만 근거가 실제로 부족하면 hold를 선택할 수 있다. "
                     "결과는 한국어로 작성한다."
         )
         instructions += (
@@ -246,7 +261,8 @@ class OllamaClient:
             "is true, the task is not complete until proposal.status is proposed and "
             "allocations contains a valid target portfolio. Available KIS quotes are "
             "sufficient for a basic allocation proposal; report remaining data gaps "
-            "without replacing the proposal with status none."
+            "without replacing the proposal with status none. 사용자의 추가 요구사항이 비어 있어도 "
+            "planning_goal과 risk_constraints를 기준으로 스스로 종목과 비중을 선택한다."
         )
         response = self._request_json(
             {
@@ -274,7 +290,9 @@ class OllamaClient:
         except json.JSONDecodeError as exc:
             raise OllamaApiError("Ollama가 유효한 분석 JSON을 반환하지 않았습니다.") from exc
         self._normalize_proposal_instruments(result, allowed_positions)
-        self._validate_analysis_result(result, snapshot, research_context)
+        self._validate_analysis_result(
+            result, snapshot, research_context, proposal_required
+        )
         response_id = response.get("created_at") or response.get("model")
         return {"response_id": response_id, "model": self.settings.model, "result": result}
 
@@ -372,6 +390,7 @@ class OllamaClient:
         result: Any,
         snapshot: dict[str, Any] | None = None,
         research_context: dict[str, Any] | None = None,
+        proposal_required: bool = False,
     ) -> None:
         if not isinstance(result, dict):
             raise OllamaApiError("Ollama 분석 결과가 객체가 아닙니다.")
@@ -403,6 +422,14 @@ class OllamaClient:
                 raise OllamaApiError(f"Ollama 분석 {field} 형식이 올바르지 않습니다.")
 
         proposal = result.get("proposal")
+        if proposal_required and (
+            result.get("decision") != "review"
+            or not isinstance(proposal, dict)
+            or proposal.get("status") != "proposed"
+        ):
+            raise OllamaApiError(
+                "목표 포트폴리오가 비어 있습니다. 허용 후보와 리스크 한도로 완전한 제안이 필요합니다."
+            )
         if isinstance(proposal, dict) and proposal.get("status") == "proposed":
             if result["decision"] != "review":
                 raise OllamaApiError("목표 포트폴리오 제안은 review 판단이어야 합니다.")

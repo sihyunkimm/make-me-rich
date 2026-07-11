@@ -137,6 +137,12 @@ const friendlyOperationError = (error) => {
   if (message.includes("허용된 투자 후보가 아닌 제안")) {
     return "AI가 후보 목록 밖의 종목을 계속 제안해 이번 계획을 멈췄어요. 다시 누르면 계좌 정보는 그대로 두고 AI만 다시 요청합니다.";
   }
+  if (
+    message.includes("목표 포트폴리오가 비어 있습니다")
+    || message.includes("새 주문 계획에 사용할 목표 포트폴리오가 없습니다")
+  ) {
+    return "AI가 기본 설정으로도 실행 가능한 포트폴리오를 만들지 못했어요. 계좌 정보는 유지되며 다시 실행하면 AI 분석부터 재시도합니다.";
+  }
   return message || "작업을 완료하지 못했어요. 잠시 뒤 다시 시도해 주세요.";
 };
 let chartSnapshot = null;

@@ -72,7 +72,7 @@ class OllamaClientTests(unittest.TestCase):
         self.assertEqual("object", payload["format"]["type"])
         self.assertEqual(8192, payload["options"]["num_ctx"])
         self.assertEqual(1536, payload["options"]["num_predict"])
-        self.assertIn("hold도 유효한 최종 운용 결정", instructions)
+        self.assertIn("proposal_required가 false인 분석", instructions)
         self.assertIn("현금 100% 배분", instructions)
         self.assertEqual(1, analysis_input["account_snapshot"]["id"])
         self.assertEqual("rebalance", analysis_input["analysis_mode"])
@@ -228,6 +228,62 @@ class OllamaClientTests(unittest.TestCase):
 
         self.assertEqual("AMEX", result["proposal"]["allocations"][0]["market"])
         self.assertEqual("USD", result["proposal"]["allocations"][0]["currency"])
+
+    def test_required_plan_schema_disallows_hold_and_empty_allocations(self):
+        source_url = "https://apiportal.koreainvestment.com/"
+        result = {
+            "decision": "review",
+            "summary": "기본 설정으로 구성했습니다.",
+            "confidence": 0.5,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": {
+                "status": "proposed",
+                "cash_weight": 0.9,
+                "allocations": [
+                    {
+                        "symbol": "SPY",
+                        "market": "AMEX",
+                        "currency": "USD",
+                        "target_weight": 0.1,
+                        "rationale": "KIS 시세",
+                        "source_urls": [source_url],
+                    }
+                ],
+            },
+        }
+        self.client._request_json = Mock(
+            return_value={
+                "model": "qwen3:8b",
+                "message": {"role": "assistant", "content": json.dumps(result)},
+            }
+        )
+        snapshot = {
+            "positions": [
+                {
+                    "pdno": "SPY",
+                    "prdt_name": "SPDR S&P 500 ETF",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "market_data": {"source_url": source_url},
+                }
+            ]
+        }
+
+        self.client.analyze_snapshot(snapshot, proposal_required=True)
+
+        payload = self.client._request_json.call_args.args[0]
+        schema = payload["format"]
+        self.assertEqual(["review"], schema["properties"]["decision"]["enum"])
+        proposal_schema = schema["properties"]["proposal"]["properties"]
+        self.assertEqual(["proposed"], proposal_schema["status"]["enum"])
+        self.assertEqual(1, proposal_schema["allocations"]["minItems"])
+        analysis_input = json.loads(payload["messages"][1]["content"])
+        self.assertTrue(analysis_input["proposal_required"])
+        self.assertIn("스스로 구성", analysis_input["planning_goal"])
 
     def test_risk_feedback_is_sent_for_revised_proposal(self):
         result = {

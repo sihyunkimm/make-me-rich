@@ -149,6 +149,7 @@ class WebAssetTests(unittest.TestCase):
         self.assertIn("진행 상태 연결이 잠시 끊겼어요", self.script)
         self.assertIn("주문 계획 중단", self.script)
         self.assertIn("주문 계획 미생성", self.script)
+        self.assertIn("AI가 기본 설정으로도 실행 가능한 포트폴리오", self.script)
         self.assertIn('elements.operationStatus.textContent = "검토 필요"', self.script)
         self.assertIn("risk,\n      analysis,", self.script)
         self.assertIn("friendlyOperationError", self.script)
