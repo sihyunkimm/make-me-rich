@@ -646,7 +646,7 @@ function renderHealth(health) {
   elements.statusLabel.textContent = label;
 }
 
-function renderOperations(latest, history, risk) {
+function renderOperations(latest, history, risk, analysis) {
   const statusLabels = {
     running: "진행 중",
     completed: "완료",
@@ -737,10 +737,26 @@ function renderOperations(latest, history, risk) {
       latest.analysis_id ? `분석 #${latest.analysis_id}` : null,
     ].filter(Boolean);
     const completion = completionLabels[latest.command] || "작업을 마쳤어요.";
-    elements.operationSummary.textContent = references.length
-      ? `${completion} · ${references.join(" · ")}`
-      : completion;
-    if (["shadow-run", "automated-run"].includes(latest.command)) {
+    const planCommand = ["shadow-run", "automated-run"].includes(latest.command);
+    const matchingAnalysis = analysis?.id === latest.analysis_id ? analysis : null;
+    const proposalReady = matchingAnalysis?.result?.proposal?.status === "proposed";
+    if (planCommand && !proposalReady) {
+      const reason = matchingAnalysis?.result?.summary
+        || "AI 분석은 끝났지만 실행 가능한 목표 포트폴리오를 만들지 못했어요.";
+      elements.operationStatus.textContent = "검토 필요";
+      elements.operationStatus.className = "decision review";
+      elements.operationSummary.textContent = `주문 계획 미생성 · ${reason}`;
+      showAccountAction(
+        `주문 계획 미생성 · ${reason}`,
+        "error",
+        "analysis",
+      );
+    } else {
+      elements.operationSummary.textContent = references.length
+        ? `${completion} · ${references.join(" · ")}`
+        : completion;
+    }
+    if (planCommand && proposalReady) {
       const matchingBlockedRisk = risk?.plan?.evaluation_scope === "proposal"
         && risk.plan.analysis_id === latest.analysis_id
         && !risk.passed;
@@ -1381,6 +1397,7 @@ async function loadDashboard() {
       latestOperation,
       await operationHistoryResponse.json(),
       risk,
+      analysis,
     );
     renderSchedule(await scheduleResponse.json());
     renderApproval(

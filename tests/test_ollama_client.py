@@ -104,11 +104,13 @@ class OllamaClientTests(unittest.TestCase):
         payload = self.client._request_json.call_args.args[0]
         analysis_input = json.loads(payload["messages"][1]["content"])
         self.assertEqual("keep more cash", analysis_input["user_request"])
+        self.assertFalse(analysis_input["proposal_required"])
         self.assertNotIn("user_request_guidance", analysis_input)
         self.assertIn(
             "Treat percentages, asset-class shares, and per-position maximums",
             payload["messages"][0]["content"],
         )
+        self.assertIn("the task is not complete", payload["messages"][0]["content"])
 
     def test_ollama_timeout_is_classified_as_transient(self):
         with (

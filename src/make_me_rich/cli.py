@@ -177,6 +177,7 @@ def _save_analysis(
     user_request: str = "",
     on_format_retry: Callable[[int, OllamaApiError], None] | None = None,
     on_transport_retry: Callable[[int, OllamaTransientError], None] | None = None,
+    require_proposal: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     ollama_settings = OllamaSettings.from_env(env_file)
     stored_context = store.latest_research_context()
@@ -209,7 +210,14 @@ def _save_analysis(
                 risk_feedback,
                 user_request=user_request,
                 format_feedback=format_feedback,
+                proposal_required=require_proposal,
             )
+            proposal = analysis.get("result", {}).get("proposal", {})
+            if require_proposal and proposal.get("status") != "proposed":
+                raise OllamaApiError(
+                    "새 주문 계획에 사용할 목표 포트폴리오가 없습니다. "
+                    "데이터 부족을 기록하되 허용 후보로 완전한 제안을 작성해 주세요."
+                )
             break
         except OllamaTransientError as exc:
             transport_attempt += 1
@@ -333,6 +341,7 @@ def _run_shadow(args: argparse.Namespace, user_request: str = "") -> None:
             user_request=user_request,
             on_format_retry=record_format_retry,
             on_transport_retry=record_transport_retry,
+            require_proposal=True,
         )
         for attempt in range(2):
             proposal = analysis["result"].get("proposal", {})
@@ -369,6 +378,17 @@ def _run_shadow(args: argparse.Namespace, user_request: str = "") -> None:
                 user_request=user_request,
                 on_format_retry=record_format_retry,
                 on_transport_retry=record_transport_retry,
+                require_proposal=True,
+            )
+        proposal = analysis["result"].get("proposal", {})
+        evaluation = store.latest_risk_evaluation()
+        if proposal.get("status") == "proposed" and (
+            not evaluation
+            or not evaluation["passed"]
+            or evaluation.get("plan", {}).get("analysis_id") != analysis_id
+        ):
+            raise OllamaApiError(
+                "AI 제안이 리스크 검사를 통과하지 못해 주문 계획을 준비하지 못했습니다."
             )
         store.complete_operation(
             operation_id, snapshot_id=snapshot["id"], analysis_id=analysis_id
@@ -441,6 +461,7 @@ def _run_shadow_with_fresh_snapshot(
             user_request=user_request,
             on_format_retry=record_format_retry,
             on_transport_retry=record_transport_retry,
+            require_proposal=True,
         )
         for attempt in range(2):
             proposal = analysis["result"].get("proposal", {})
@@ -477,6 +498,17 @@ def _run_shadow_with_fresh_snapshot(
                 user_request=user_request,
                 on_format_retry=record_format_retry,
                 on_transport_retry=record_transport_retry,
+                require_proposal=True,
+            )
+        proposal = analysis["result"].get("proposal", {})
+        evaluation = store.latest_risk_evaluation()
+        if proposal.get("status") == "proposed" and (
+            not evaluation
+            or not evaluation["passed"]
+            or evaluation.get("plan", {}).get("analysis_id") != analysis_id
+        ):
+            raise OllamaApiError(
+                "AI 제안이 리스크 검사를 통과하지 못해 주문 계획을 준비하지 못했습니다."
             )
         store.complete_operation(operation_id, analysis_id=analysis_id)
     except Exception as exc:

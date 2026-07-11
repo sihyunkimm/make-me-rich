@@ -148,6 +148,9 @@ class WebAssetTests(unittest.TestCase):
         self.assertIn("latest.error", self.script)
         self.assertIn("진행 상태 연결이 잠시 끊겼어요", self.script)
         self.assertIn("주문 계획 중단", self.script)
+        self.assertIn("주문 계획 미생성", self.script)
+        self.assertIn('elements.operationStatus.textContent = "검토 필요"', self.script)
+        self.assertIn("risk,\n      analysis,", self.script)
         self.assertIn("friendlyOperationError", self.script)
         self.assertNotIn("config/schedule.toml 파일이 필요합니다", self.script)
 

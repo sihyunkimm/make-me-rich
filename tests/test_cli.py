@@ -378,6 +378,7 @@ poll_interval_seconds = 30
                 None,
                 user_request="",
                 format_feedback=None,
+                proposal_required=False,
             )
             self.assertEqual(snapshot_id, store.latest_analysis()["snapshot_id"])
 
@@ -695,7 +696,7 @@ allow_ai_policy_changes = false
             self.assertEqual(1, store.latest_operation()["analysis_id"])
             self.assertEqual(1, add_market_context.call_count)
 
-    def test_shadow_run_reuses_recent_snapshot_after_ai_failure(self):
+    def test_shadow_run_reuses_snapshot_but_fails_without_a_proposal(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             database = Path(temporary_directory) / "shadow.db"
             store = SnapshotStore(database)
@@ -744,12 +745,15 @@ allow_ai_policy_changes = false
                     ]
                 )
 
-            self.assertEqual(0, exit_code)
+            self.assertEqual(1, exit_code)
             collect_snapshot.assert_not_called()
             kis_settings.assert_not_called()
             kis_client.assert_not_called()
             self.assertEqual(1, len(store.history()))
-            self.assertEqual(snapshot_id, store.latest_analysis()["snapshot_id"])
+            self.assertIsNone(store.latest_analysis())
+            self.assertEqual(5, ollama_client.return_value.analyze_snapshot.call_count)
+            self.assertEqual("failed", store.latest_operation()["status"])
+            self.assertIn("목표 포트폴리오", store.latest_operation()["error"])
             self.assertEqual(snapshot_id, store.latest_operation()["snapshot_id"])
 
     def test_shadow_run_records_failure_stage(self):

@@ -167,6 +167,7 @@ class OllamaClient:
         risk_feedback: list[dict[str, str]] | None = None,
         user_request: str = "",
         format_feedback: list[dict[str, str]] | None = None,
+        proposal_required: bool = False,
     ) -> dict[str, Any]:
         held_positions = [
             position
@@ -204,6 +205,7 @@ class OllamaClient:
             "risk_feedback": risk_feedback,
             "user_request": user_request,
             "format_feedback": format_feedback,
+            "proposal_required": proposal_required,
         }
         instructions = (
                     "당신은 읽기 전용 포트폴리오 리스크 분석가다. 제공된 계좌 스냅샷만 사용한다. "
@@ -240,7 +242,11 @@ class OllamaClient:
             "user_request as constraints for that request. If the user asks to hold a "
             "cash-like share through an ETF or another security, represent it once as an "
             "allocation, not again as cash_weight. Before responding, verify that all "
-            "allocation weights plus cash_weight equal exactly 1."
+            "allocation weights plus cash_weight equal exactly 1. If proposal_required "
+            "is true, the task is not complete until proposal.status is proposed and "
+            "allocations contains a valid target portfolio. Available KIS quotes are "
+            "sufficient for a basic allocation proposal; report remaining data gaps "
+            "without replacing the proposal with status none."
         )
         response = self._request_json(
             {
