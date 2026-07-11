@@ -41,6 +41,7 @@ _DEFAULT_KRX = (
 )
 _DEFAULT_US = (
     ("SPY", "SPDR S&P 500 ETF", "AMEX"), ("QQQ", "Invesco QQQ ETF", "NASD"),
+    ("SGOV", "iShares 0-3 Month Treasury Bond ETF", "AMEX"),
     ("AAPL", "Apple", "NASD"), ("MSFT", "Microsoft", "NASD"),
     ("NVDA", "NVIDIA", "NASD"), ("AMZN", "Amazon", "NASD"),
     ("GOOGL", "Alphabet", "NASD"), ("META", "Meta Platforms", "NASD"),

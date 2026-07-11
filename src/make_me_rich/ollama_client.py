@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -192,6 +193,9 @@ class OllamaClient:
             }
             for symbol, position in sorted(allowed_positions.items())
         ]
+        user_request_guidance = self._build_user_request_guidance(
+            user_request, set(allowed_positions)
+        )
         analysis_input = {
             "analysis_mode": analysis_mode,
             "allowed_proposal_symbols": allowed_proposal_symbols,
@@ -201,6 +205,7 @@ class OllamaClient:
             "risk_constraints": risk_constraints,
             "risk_feedback": risk_feedback,
             "user_request": user_request,
+            "user_request_guidance": user_request_guidance,
             "format_feedback": format_feedback,
         }
         instructions = (
@@ -233,6 +238,14 @@ class OllamaClient:
             "Never put cash, deposits, settlement products, or any symbol outside that "
             "list in allocations; express uninvested money through cash_weight instead."
         )
+        if user_request_guidance:
+            instructions += (
+                " user_request_guidance is a hard allocation template parsed from the "
+                "user's request. When it is present, return a review/proposed portfolio "
+                "that matches every fixed allocation, cash_weight, and individual-stock "
+                "limit in it. A short-term Treasury ETF allocation is invested money, "
+                "not cash_weight."
+            )
         response = self._request_json(
             {
                 "model": self.settings.model,
@@ -257,7 +270,9 @@ class OllamaClient:
             result = json.loads(text)
         except json.JSONDecodeError as exc:
             raise OllamaApiError("Ollama가 유효한 분석 JSON을 반환하지 않았습니다.") from exc
-        self._validate_analysis_result(result, snapshot, research_context)
+        self._validate_analysis_result(
+            result, snapshot, research_context, user_request_guidance
+        )
         response_id = response.get("created_at") or response.get("model")
         return {"response_id": response_id, "model": self.settings.model, "result": result}
 
@@ -266,6 +281,7 @@ class OllamaClient:
         result: Any,
         snapshot: dict[str, Any] | None = None,
         research_context: dict[str, Any] | None = None,
+        user_request_guidance: dict[str, Any] | None = None,
     ) -> None:
         if not isinstance(result, dict):
             raise OllamaApiError("Ollama 분석 결과가 객체가 아닙니다.")
@@ -301,6 +317,113 @@ class OllamaClient:
             if result["decision"] != "review":
                 raise OllamaApiError("목표 포트폴리오 제안은 review 판단이어야 합니다.")
         OllamaClient._validate_proposal(proposal, snapshot or {}, research_context)
+        OllamaClient._validate_user_request_guidance(proposal, user_request_guidance)
+
+    @staticmethod
+    def _build_user_request_guidance(
+        user_request: str, allowed_symbols: set[str]
+    ) -> dict[str, Any] | None:
+        """Extract the supported ETF-plus-individual-stock allocation request.
+
+        This intentionally returns guidance only when every percentage is explicit and
+        the required ETFs are available in the account candidate universe.
+        """
+        request = user_request.lower().replace("％", "%")
+        if not request or "SPY" not in allowed_symbols or "SGOV" not in allowed_symbols:
+            return None
+        if not re.search(r"s\s*&\s*p(?:\s*500)?|spy", request):
+            return None
+        if not re.search(r"단기\s*채|short[-\s]*term\s+(?:treasury|bond)", request):
+            return None
+        if not re.search(r"개별\s*주|individual\s+stocks?", request):
+            return None
+
+        sp500_weight = OllamaClient._percentage_after(
+            request, r"(?:s\s*&\s*p(?:\s*500)?|spy)"
+        )
+        short_bond_weight = OllamaClient._percentage_after(request, r"현금\s*비중")
+        individual_weight = OllamaClient._percentage_before(
+            request, r"개별\s*주|individual\s+stocks?"
+        )
+        individual_limit = OllamaClient._percentage_after(
+            request, r"(?:각\s*종목|종목별|individual\s+stock).{0,20}?(?:최대|이하|up\s*to)"
+        )
+        values = (sp500_weight, short_bond_weight, individual_weight, individual_limit)
+        if any(value is None for value in values):
+            return None
+        assert sp500_weight is not None
+        assert short_bond_weight is not None
+        assert individual_weight is not None
+        assert individual_limit is not None
+        if abs(sp500_weight + short_bond_weight + individual_weight - 1.0) > 0.0001:
+            return None
+        if individual_limit <= 0 or individual_limit > individual_weight:
+            return None
+        return {
+            "kind": "allocation_template",
+            "cash_weight": 0.0,
+            "fixed_allocations": [
+                {"symbol": "SPY", "target_weight": sp500_weight},
+                {"symbol": "SGOV", "target_weight": short_bond_weight},
+            ],
+            "individual_stock_total_weight": individual_weight,
+            "max_individual_stock_weight": individual_limit,
+            "instructions": [
+                "The requested cash allocation is represented by SGOV, not cash_weight.",
+                "Use the remaining allocation only for individual stocks.",
+            ],
+        }
+
+    @staticmethod
+    def _percentage_after(text: str, pattern: str) -> float | None:
+        match = re.search(
+            rf"{pattern}.{{0,40}}?(\d+(?:\.\d+)?)\s*(?:%|퍼센트)", text
+        )
+        return float(match.group(1)) / 100 if match else None
+
+    @staticmethod
+    def _percentage_before(text: str, pattern: str) -> float | None:
+        match = re.search(
+            rf"(\d+(?:\.\d+)?)\s*(?:%|퍼센트).{{0,20}}?(?:{pattern})", text
+        )
+        return float(match.group(1)) / 100 if match else None
+
+    @staticmethod
+    def _validate_user_request_guidance(
+        proposal: Any, guidance: dict[str, Any] | None
+    ) -> None:
+        if not guidance:
+            return
+        if not isinstance(proposal, dict) or proposal.get("status") != "proposed":
+            raise OllamaApiError("사용자 요청 조건을 충족하지 않습니다: 목표 포트폴리오 제안이 필요합니다.")
+        allocations = proposal.get("allocations")
+        if not isinstance(allocations, list):
+            return
+        weights = {
+            str(allocation.get("symbol")): float(allocation.get("target_weight"))
+            for allocation in allocations
+            if isinstance(allocation, dict)
+            and isinstance(allocation.get("target_weight"), (int, float))
+            and not isinstance(allocation.get("target_weight"), bool)
+        }
+        expected_cash = float(guidance["cash_weight"])
+        if abs(float(proposal.get("cash_weight", -1)) - expected_cash) > 0.0001:
+            raise OllamaApiError("사용자 요청 조건을 충족하지 않습니다: 실제 현금 비중이 다릅니다.")
+        fixed_symbols = set()
+        for fixed in guidance["fixed_allocations"]:
+            symbol = str(fixed["symbol"])
+            fixed_symbols.add(symbol)
+            if abs(weights.get(symbol, -1) - float(fixed["target_weight"])) > 0.0001:
+                raise OllamaApiError(
+                    f"사용자 요청 조건을 충족하지 않습니다: {symbol} 목표 비중이 다릅니다."
+                )
+        individual_weights = [
+            weight for symbol, weight in weights.items() if symbol not in fixed_symbols
+        ]
+        if abs(sum(individual_weights) - float(guidance["individual_stock_total_weight"])) > 0.0001:
+            raise OllamaApiError("사용자 요청 조건을 충족하지 않습니다: 개별주 비중 합계가 다릅니다.")
+        if any(weight > float(guidance["max_individual_stock_weight"]) + 0.0001 for weight in individual_weights):
+            raise OllamaApiError("사용자 요청 조건을 충족하지 않습니다: 개별주 한 종목 비중이 너무 큽니다.")
 
     @staticmethod
     def _validate_proposal(

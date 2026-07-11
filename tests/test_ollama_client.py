@@ -103,6 +103,123 @@ class OllamaClientTests(unittest.TestCase):
         analysis_input = json.loads(payload["messages"][1]["content"])
         self.assertEqual("keep more cash", analysis_input["user_request"])
 
+    def test_etf_cash_request_is_sent_as_a_fixed_allocation_template(self):
+        result = {
+            "decision": "review",
+            "summary": "template",
+            "confidence": 0.5,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": {
+                "status": "proposed",
+                "cash_weight": 0,
+                "allocations": [
+                    {
+                        "symbol": symbol,
+                        "market": market,
+                        "currency": "USD",
+                        "target_weight": weight,
+                        "rationale": "quote",
+                        "source_urls": ["https://example.com/quote"],
+                    }
+                    for symbol, market, weight in [
+                        ("SPY", "AMEX", 0.5),
+                        ("SGOV", "AMEX", 0.2),
+                        ("AAPL", "NASD", 0.1),
+                        ("MSFT", "NASD", 0.1),
+                        ("NVDA", "NASD", 0.1),
+                    ]
+                ],
+            },
+        }
+        self.client._request_json = Mock(
+            return_value={
+                "model": "qwen3:8b",
+                "message": {"role": "assistant", "content": json.dumps(result)},
+            }
+        )
+        positions = [
+            {
+                "pdno": symbol,
+                "hldg_qty": "0",
+                "eligible_for_proposal": True,
+                "market": market,
+                "currency": "USD",
+                "market_data": {"source_url": "https://example.com/quote"},
+            }
+            for symbol, market in [
+                ("SPY", "AMEX"),
+                ("SGOV", "AMEX"),
+                ("AAPL", "NASD"),
+                ("MSFT", "NASD"),
+                ("NVDA", "NASD"),
+            ]
+        ]
+
+        self.client.analyze_snapshot(
+            {"positions": positions},
+            user_request=(
+                "s&p 500 50%, 현금 비중 20퍼센트로 하되 현금 비중은 단기채 etf로 하고, "
+                "나머지 30퍼센트는 개별주들로 구성해줘. 개별주는 각 종목을 최대 10퍼센트로 해."
+            ),
+        )
+
+        payload = self.client._request_json.call_args.args[0]
+        analysis_input = json.loads(payload["messages"][1]["content"])
+        self.assertEqual(
+            {
+                "kind": "allocation_template",
+                "cash_weight": 0.0,
+                "fixed_allocations": [
+                    {"symbol": "SPY", "target_weight": 0.5},
+                    {"symbol": "SGOV", "target_weight": 0.2},
+                ],
+                "individual_stock_total_weight": 0.3,
+                "max_individual_stock_weight": 0.1,
+                "instructions": [
+                    "The requested cash allocation is represented by SGOV, not cash_weight.",
+                    "Use the remaining allocation only for individual stocks.",
+                ],
+            },
+            analysis_input["user_request_guidance"],
+        )
+
+    def test_etf_cash_template_rejects_a_large_individual_stock(self):
+        guidance = {
+            "cash_weight": 0.0,
+            "fixed_allocations": [
+                {"symbol": "SPY", "target_weight": 0.5},
+                {"symbol": "SGOV", "target_weight": 0.2},
+            ],
+            "individual_stock_total_weight": 0.3,
+            "max_individual_stock_weight": 0.1,
+        }
+        proposal = {
+            "status": "proposed",
+            "cash_weight": 0,
+            "allocations": [
+                {"symbol": "SPY", "target_weight": 0.5},
+                {"symbol": "SGOV", "target_weight": 0.2},
+                {"symbol": "AAPL", "target_weight": 0.2},
+                {"symbol": "MSFT", "target_weight": 0.1},
+            ],
+        }
+
+        with self.assertRaisesRegex(OllamaApiError, "개별주 한 종목"):
+            self.client._validate_user_request_guidance(proposal, guidance)
+
+    def test_etf_cash_template_rejects_a_missing_proposal(self):
+        guidance = {
+            "cash_weight": 0.0,
+            "fixed_allocations": [],
+            "individual_stock_total_weight": 0.0,
+            "max_individual_stock_weight": 0.1,
+        }
+
+        with self.assertRaisesRegex(OllamaApiError, "목표 포트폴리오 제안"):
+            self.client._validate_user_request_guidance(self.empty_proposal(), guidance)
+
     def test_empty_account_with_candidates_uses_initial_portfolio_mode(self):
         result = {
             "decision": "hold",
