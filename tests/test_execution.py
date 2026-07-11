@@ -98,6 +98,7 @@ class OrderDraftTests(unittest.TestCase):
         snapshot = {
             "id": 4,
             "total_evaluation_amount": "3000000",
+            "overseas_currencies": [{"currency": "USD", "amount": "1000"}],
             "positions": [
                 {
                     "pdno": "AAPL",
@@ -129,6 +130,42 @@ class OrderDraftTests(unittest.TestCase):
         self.assertEqual("KRW", order["base_currency"])
         self.assertEqual("us", order["submission_session"]["group"])
         self.assertEqual("미국 정규장", order["submission_session"]["label"])
+
+    def test_overseas_buy_is_blocked_when_currency_exchange_is_needed(self):
+        snapshot = {
+            "id": 4,
+            "total_evaluation_amount": "1000000",
+            "overseas_currencies": [],
+            "positions": [
+                {
+                    "pdno": "AAPL",
+                    "hldg_qty": "0",
+                    "market": "NASD",
+                    "currency": "USD",
+                    "market_data": {"price": "100", "base_price": "100000"},
+                }
+            ],
+        }
+        approval = {
+            "id": 3,
+            "proposal": {
+                "allocations": [{"symbol": "AAPL", "target_weight": 0.1}]
+            },
+        }
+
+        draft = build_order_draft(snapshot, approval)
+
+        self.assertEqual("BLOCKED", draft["status"])
+        self.assertIn("환전 필요 100 USD", " ".join(draft["blockers"]))
+        self.assertEqual(
+            [{
+                "currency": "USD",
+                "required_amount": "100",
+                "available_amount": "0",
+                "shortfall_amount": "100",
+            }],
+            draft["foreign_funding"],
+        )
 
     def test_domestic_order_carries_submission_session(self):
         snapshot = {

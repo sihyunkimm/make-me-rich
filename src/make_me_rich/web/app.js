@@ -1046,6 +1046,16 @@ function renderOrderPlan(orderPlan, executionApproval, snapshot, orders = []) {
     return;
   }
   if (blocked) {
+    const exchangeNeeded = (plan.foreign_funding || []).filter(
+      (item) => Number(item.shortfall_amount || 0) > 0
+    );
+    if (exchangeNeeded.length) {
+      const currencies = exchangeNeeded.map(
+        (item) => `${item.currency} ${number.format(Number(item.shortfall_amount))}`
+      ).join(" · ");
+      elements.executionApprovalStatus.textContent = `환전이 필요해 주문을 보류했어요. KIS에서 ${currencies} 환전 후 계좌 동기화와 새 주문 계획을 진행해 주세요.`;
+      return;
+    }
     elements.executionApprovalStatus.textContent = orderPlan.preview
       ? "미리보기에서 차단 사유가 확인됐습니다. 승인되지 않았습니다."
       : "통합 승인 중 주문 계획이 차단됐습니다.";

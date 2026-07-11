@@ -173,6 +173,20 @@ def build_order_draft(
                 }
             )
 
+    foreign_funding = _foreign_buy_funding(snapshot, orders)
+    for funding in foreign_funding:
+        required = _decimal(funding["required_amount"], "외화 매수 필요 금액")
+        available = _decimal(funding["available_amount"], "외화 예수금")
+        shortfall = _decimal(funding["shortfall_amount"], "환전 필요 금액")
+        if shortfall > 0:
+            currency = funding["currency"]
+            blockers.append(
+                f"{currency} 매수 가능 외화가 부족합니다. "
+                f"필요 {format(required, 'f')} {currency} · "
+                f"보유 {format(available, 'f')} {currency} · "
+                f"환전 필요 {format(shortfall, 'f')} {currency}"
+            )
+
     if not blockers and not orders:
         blockers.append("현재 수량이 목표 수량과 같아 실행할 주문이 없습니다.")
 
@@ -184,6 +198,7 @@ def build_order_draft(
         "base_currency": "KRW",
         "orders": orders,
         "blockers": blockers,
+        "foreign_funding": foreign_funding,
     }
 
 
@@ -327,6 +342,50 @@ def _base_price(position: dict[str, Any], local_price: Decimal) -> Decimal:
             f"원화 환산 현재가가 0보다 커야 합니다: {position.get('pdno') or '-'}"
         )
     return price
+
+
+def _foreign_buy_funding(
+    snapshot: dict[str, Any],
+    orders: list[dict[str, Any]],
+) -> list[dict[str, str]]:
+    available_by_currency: dict[str, Decimal] = {}
+    for item in snapshot.get("overseas_currencies") or []:
+        currency = str(item.get("currency") or "").upper()
+        if not currency:
+            continue
+        amount = _decimal(item.get("amount") or 0, f"{currency} 외화 예수금")
+        available_by_currency[currency] = available_by_currency.get(
+            currency, Decimal("0")
+        ) + amount
+
+    required_by_currency: dict[str, Decimal] = {}
+    for order in orders:
+        currency = str(order.get("currency") or "KRW").upper()
+        if order.get("side") != "BUY" or currency == "KRW":
+            continue
+        required_by_currency[currency] = required_by_currency.get(
+            currency, Decimal("0")
+        ) + _decimal(order.get("limit_price"), "해외 주문 가격") * _decimal(
+            order.get("quantity"), "해외 주문 수량"
+        )
+
+    return [
+        {
+            "currency": currency,
+            "required_amount": format(required, "f"),
+            "available_amount": format(
+                available_by_currency.get(currency, Decimal("0")), "f"
+            ),
+            "shortfall_amount": format(
+                max(
+                    Decimal("0"),
+                    required - available_by_currency.get(currency, Decimal("0")),
+                ),
+                "f",
+            ),
+        }
+        for currency, required in sorted(required_by_currency.items())
+    ]
 
 
 def _target_weight(allocation: dict[str, Any] | None) -> Decimal:

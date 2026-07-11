@@ -99,6 +99,8 @@ class WebAssetTests(unittest.TestCase):
             "if (orderPlan && executionApproval?.order_plan_id === orderPlan.id && !needsAttention)",
             self.script,
         )
+        self.assertIn("plan.foreign_funding", self.script)
+        self.assertIn("환전이 필요해 주문을 보류했어요", self.script)
 
     def test_account_sync_is_in_asset_summary_without_refresh_row(self):
         header = self.html[self.html.index('<header class="topbar">'):self.html.index("</header>")]
