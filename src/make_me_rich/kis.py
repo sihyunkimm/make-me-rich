@@ -607,7 +607,7 @@ class KisClient:
                 if retryable:
                     if not rate_limited:
                         raise KisApiError(
-                            "KIS \uc11c\ubc84\uac00 \uc7a0\uc2dc \ud63c\uc7a1\ud574\uc694. \uc7a0\uc2dc \ub4a4 \uc790\ub3d9\uc73c\ub85c \ub2e4\uc2dc \uc2dc\ub3c4\ud569\ub2c8\ub2e4."
+                            "KIS 서버가 잠시 혼잡해 여러 번 재시도했지만 완료하지 못했어요."
                         ) from exc
                     raise KisApiError(
                         "KIS 요청이 몰려 조회를 잠시 멈췄어요. 잠시 후 다시 시도해 주세요."
@@ -625,7 +625,7 @@ class KisClient:
                     self._sleep(1.0 * (attempt + 1))
                     continue
                 raise KisApiError(
-                    "KIS \uc751\ub2f5\uc774 \uc9c0\uc5f0\ub418\uace0 \uc788\uc5b4\uc694. \uc7a0\uc2dc \ub4a4 \uc790\ub3d9\uc73c\ub85c \ub2e4\uc2dc \uc2dc\ub3c4\ud569\ub2c8\ub2e4."
+                    "KIS 응답이 지연되어 여러 번 재시도했지만 완료하지 못했어요."
                 ) from exc
             except json.JSONDecodeError as exc:
                 raise KisApiError("KIS API가 유효한 JSON을 반환하지 않았습니다.") from exc

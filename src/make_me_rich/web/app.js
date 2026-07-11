@@ -93,6 +93,7 @@ const operationWorkflowStage = {
   enriching_market_data: "research",
   analyzing: "analysis",
   revising_analysis: "analysis",
+  waiting_ai_retry: "analysis",
   risk_checking: "plan",
   approving_orders: "plan",
   submitting_orders: "plan",
@@ -124,11 +125,14 @@ const friendlyOperationError = (error) => {
   if (message.includes("WinError") || message.includes("Failed to fetch")) {
     return "서비스 연결이 잠시 지연됐어요. 자동으로 다시 확인하고 있습니다.";
   }
+  if (message.includes("Ollama") && (message.includes("제한 시간") || message.includes("timed out"))) {
+    return "AI 응답이 제한 시간을 넘겼어요. 자동 재시도를 모두 마쳤지만 응답이 없어 종료했습니다.";
+  }
   if (message.includes("TimeoutError") || message.includes("timed out")) {
-    return "KIS 응답이 지연되고 있어요. 잠시 뒤 자동으로 다시 시도합니다.";
+    return "응답이 제한 시간을 넘겨 작업을 종료했어요. 다시 실행해 주세요.";
   }
   if (message.includes("KIS API HTTP 5") || message.includes("Gateway")) {
-    return "KIS 서버가 잠시 혼잡해요. 잠시 뒤 자동으로 다시 시도합니다.";
+    return "KIS 서버가 잠시 혼잡해 여러 번 재시도했지만 완료하지 못했어요.";
   }
   if (message.includes("허용된 투자 후보가 아닌 제안")) {
     return "AI가 후보 목록 밖의 종목을 계속 제안해 이번 계획을 멈췄어요. 다시 누르면 계좌 정보는 그대로 두고 AI만 다시 요청합니다.";
@@ -672,6 +676,7 @@ function renderOperations(latest, history, risk) {
     enriching_market_data: "시세 보강",
     analyzing: "AI 분석",
     revising_analysis: "AI 제안 수정",
+    waiting_ai_retry: "AI 응답 다시 요청 중",
     risk_checking: "제안 리스크 검사",
     approving_orders: "자동 승인",
     submitting_orders: "승인 주문 제출",

@@ -24,6 +24,7 @@ from make_me_rich.order_submission import submit_ready_orders, submit_ready_pape
 from make_me_rich.ollama_client import (
     OllamaApiError,
     OllamaClient,
+    OllamaTransientError,
     ensure_ollama_running,
 )
 from make_me_rich.official_sources import OfficialDataError, collect_official_context
@@ -163,6 +164,7 @@ def _add_fx_valuation(
 
 
 ANALYSIS_FORMAT_ATTEMPTS = 5
+ANALYSIS_TRANSPORT_ATTEMPTS = 3
 
 
 def _save_analysis(
@@ -174,6 +176,7 @@ def _save_analysis(
     risk_feedback: list[dict[str, str]] | None = None,
     user_request: str = "",
     on_format_retry: Callable[[int, OllamaApiError], None] | None = None,
+    on_transport_retry: Callable[[int, OllamaTransientError], None] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     ollama_settings = OllamaSettings.from_env(env_file)
     stored_context = store.latest_research_context()
@@ -195,7 +198,9 @@ def _save_analysis(
         }
     client = OllamaClient(ollama_settings)
     format_feedback: list[dict[str, str]] | None = None
-    for attempt in range(ANALYSIS_FORMAT_ATTEMPTS):
+    format_attempt = 0
+    transport_attempt = 0
+    while True:
         try:
             analysis = client.analyze_snapshot(
                 snapshot,
@@ -206,11 +211,20 @@ def _save_analysis(
                 format_feedback=format_feedback,
             )
             break
+        except OllamaTransientError as exc:
+            transport_attempt += 1
+            if transport_attempt >= ANALYSIS_TRANSPORT_ATTEMPTS:
+                raise
+            if on_transport_retry:
+                on_transport_retry(transport_attempt, exc)
+            time.sleep(2.0 * transport_attempt)
         except OllamaApiError as exc:
-            if attempt == ANALYSIS_FORMAT_ATTEMPTS - 1:
+            transport_attempt = 0
+            format_attempt += 1
+            if format_attempt >= ANALYSIS_FORMAT_ATTEMPTS:
                 raise
             if on_format_retry:
-                on_format_retry(attempt + 1, exc)
+                on_format_retry(format_attempt, exc)
             if format_feedback is None:
                 format_feedback = []
             format_feedback.append(
@@ -270,7 +284,12 @@ def _reusable_failed_snapshot(
         or not failed_run
         or failed_run["status"] != "failed"
         or failed_run.get("snapshot_id") != snapshot["id"]
-        or failed_run.get("stage") not in {"analyzing", "risk_checking", "revising_analysis"}
+        or failed_run.get("stage") not in {
+            "analyzing",
+            "risk_checking",
+            "revising_analysis",
+            "waiting_ai_retry",
+        }
     ):
         return None
     try:
@@ -298,6 +317,13 @@ def _run_shadow(args: argparse.Namespace, user_request: str = "") -> None:
                 operation_id, "revising_analysis", snapshot_id=snapshot["id"]
             )
 
+        def record_transport_retry(
+            _attempt: int, _error: OllamaTransientError
+        ) -> None:
+            store.update_operation(
+                operation_id, "waiting_ai_retry", snapshot_id=snapshot["id"]
+            )
+
         analysis_id, analysis = _save_analysis(
             store,
             snapshot,
@@ -306,6 +332,7 @@ def _run_shadow(args: argparse.Namespace, user_request: str = "") -> None:
             args.risk_policy,
             user_request=user_request,
             on_format_retry=record_format_retry,
+            on_transport_retry=record_transport_retry,
         )
         for attempt in range(2):
             proposal = analysis["result"].get("proposal", {})
@@ -341,6 +368,7 @@ def _run_shadow(args: argparse.Namespace, user_request: str = "") -> None:
                 ],
                 user_request=user_request,
                 on_format_retry=record_format_retry,
+                on_transport_retry=record_transport_retry,
             )
         store.complete_operation(
             operation_id, snapshot_id=snapshot["id"], analysis_id=analysis_id
@@ -391,6 +419,13 @@ def _run_shadow_with_fresh_snapshot(
                 operation_id, "revising_analysis", snapshot_id=snapshot_id
             )
 
+        def record_transport_retry(
+            _attempt: int, _error: OllamaTransientError
+        ) -> None:
+            store.update_operation(
+                operation_id, "waiting_ai_retry", snapshot_id=snapshot_id
+            )
+
         store.update_operation(
             operation_id, "analyzing", snapshot_id=snapshot_id
         )
@@ -405,6 +440,7 @@ def _run_shadow_with_fresh_snapshot(
             args.risk_policy,
             user_request=user_request,
             on_format_retry=record_format_retry,
+            on_transport_retry=record_transport_retry,
         )
         for attempt in range(2):
             proposal = analysis["result"].get("proposal", {})
@@ -440,6 +476,7 @@ def _run_shadow_with_fresh_snapshot(
                 ],
                 user_request=user_request,
                 on_format_retry=record_format_retry,
+                on_transport_retry=record_transport_retry,
             )
         store.complete_operation(operation_id, analysis_id=analysis_id)
     except Exception as exc:

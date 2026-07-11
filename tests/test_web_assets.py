@@ -143,6 +143,8 @@ class WebAssetTests(unittest.TestCase):
         self.assertNotIn('fetch("/api/account/sync"', handler)
         self.assertIn("starting_ollama", self.script)
         self.assertIn("revising_analysis", self.script)
+        self.assertIn("waiting_ai_retry", self.script)
+        self.assertIn("AI 응답이 제한 시간을 넘겼어요", self.script)
         self.assertIn("latest.error", self.script)
         self.assertIn("진행 상태 연결이 잠시 끊겼어요", self.script)
         self.assertIn("주문 계획 중단", self.script)

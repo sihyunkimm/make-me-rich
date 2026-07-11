@@ -16,7 +16,7 @@ from make_me_rich.cli import (
     _save_analysis,
     main,
 )
-from make_me_rich.ollama_client import OllamaApiError
+from make_me_rich.ollama_client import OllamaApiError, OllamaTransientError
 from make_me_rich.config import KisSettings, OllamaSettings
 from make_me_rich.storage import SnapshotStore
 
@@ -443,6 +443,45 @@ poll_interval_seconds = 30
                 ],
                 [item["message"] for item in final_retry.kwargs["format_feedback"]],
             )
+
+    def test_transient_ai_timeout_retries_without_format_feedback(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            store = SnapshotStore(Path(temporary_directory) / "analysis.db")
+            store.save_balance({"positions": [], "summary": []}, "paper")
+            analysis = {
+                "response_id": "after-timeout",
+                "model": "qwen3:8b",
+                "result": {"decision": "hold"},
+            }
+            retry_callback = Mock()
+            with (
+                patch(
+                    "make_me_rich.cli.OllamaSettings.from_env",
+                    return_value=OllamaSettings(),
+                ),
+                patch("make_me_rich.cli.OllamaClient") as ollama_client,
+                patch("make_me_rich.cli.time.sleep") as sleep,
+            ):
+                ollama_client.return_value.analyze_snapshot.side_effect = [
+                    OllamaTransientError("Ollama 응답이 제한 시간을 넘겼습니다."),
+                    analysis,
+                ]
+                _save_analysis(
+                    store,
+                    store.latest(),
+                    Path(".env"),
+                    120,
+                    on_transport_retry=retry_callback,
+                )
+
+            self.assertEqual(2, ollama_client.return_value.analyze_snapshot.call_count)
+            self.assertIsNone(
+                ollama_client.return_value.analyze_snapshot.call_args_list[1].kwargs[
+                    "format_feedback"
+                ]
+            )
+            retry_callback.assert_called_once()
+            sleep.assert_called_once_with(2.0)
 
     def test_analysis_receives_risk_constraints(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
