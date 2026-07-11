@@ -407,7 +407,7 @@ poll_interval_seconds = 30
             retry = ollama_client.return_value.analyze_snapshot.call_args_list[1]
             self.assertEqual("invalid_analysis_response", retry.kwargs["format_feedback"][0]["code"])
 
-    def test_invalid_analysis_response_retries_three_times_before_success(self):
+    def test_invalid_analysis_response_retries_until_fifth_attempt(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             store = SnapshotStore(Path(temporary_directory) / "analysis.db")
             store.save_balance({"positions": [], "summary": []}, "paper")
@@ -426,15 +426,22 @@ poll_interval_seconds = 30
                 ollama_client.return_value.analyze_snapshot.side_effect = [
                     OllamaApiError("first invalid response"),
                     OllamaApiError("second invalid response"),
+                    OllamaApiError("third invalid response"),
+                    OllamaApiError("fourth invalid response"),
                     analysis,
                 ]
                 _save_analysis(store, store.latest(), Path(".env"), 120)
 
-            self.assertEqual(3, ollama_client.return_value.analyze_snapshot.call_count)
-            final_retry = ollama_client.return_value.analyze_snapshot.call_args_list[2]
+            self.assertEqual(5, ollama_client.return_value.analyze_snapshot.call_count)
+            final_retry = ollama_client.return_value.analyze_snapshot.call_args_list[4]
             self.assertEqual(
-                "second invalid response",
-                final_retry.kwargs["format_feedback"][0]["message"],
+                [
+                    "first invalid response",
+                    "second invalid response",
+                    "third invalid response",
+                    "fourth invalid response",
+                ],
+                [item["message"] for item in final_retry.kwargs["format_feedback"]],
             )
 
     def test_analysis_receives_risk_constraints(self):

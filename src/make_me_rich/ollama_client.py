@@ -178,16 +178,24 @@ class OllamaClient:
             if not held_positions and eligible_candidates
             else "rebalance"
         )
-        allowed_proposal_symbols = sorted(
+        allowed_positions = {
+            str(position.get("pdno") or ""): position
+            for position in [*held_positions, *eligible_candidates]
+            if position.get("pdno")
+        }
+        allowed_proposal_symbols = sorted(allowed_positions)
+        allowed_proposal_instruments = [
             {
-                str(position.get("pdno") or "")
-                for position in [*held_positions, *eligible_candidates]
-                if position.get("pdno")
+                "symbol": symbol,
+                "market": str(position.get("market") or ""),
+                "currency": str(position.get("currency") or ""),
             }
-        )
+            for symbol, position in sorted(allowed_positions.items())
+        ]
         analysis_input = {
             "analysis_mode": analysis_mode,
             "allowed_proposal_symbols": allowed_proposal_symbols,
+            "allowed_proposal_instruments": allowed_proposal_instruments,
             "account_snapshot": snapshot,
             "research_context": research_context,
             "risk_constraints": risk_constraints,
@@ -220,6 +228,8 @@ class OllamaClient:
             "research context, or risk constraints. If format_feedback is present, "
             "correct the listed error and return the complete JSON response again. "
             "Each allocation.symbol must exactly match allowed_proposal_symbols. "
+            "Copy each allocation's symbol, market, and currency exactly from "
+            "allowed_proposal_instruments; do not infer or change its market or currency. "
             "Never put cash, deposits, settlement products, or any symbol outside that "
             "list in allocations; express uninvested money through cash_weight instead."
         )

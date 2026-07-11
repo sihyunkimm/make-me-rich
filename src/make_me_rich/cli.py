@@ -162,7 +162,7 @@ def _add_fx_valuation(
         )
 
 
-ANALYSIS_FORMAT_ATTEMPTS = 3
+ANALYSIS_FORMAT_ATTEMPTS = 5
 
 
 def _save_analysis(
@@ -194,7 +194,7 @@ def _save_analysis(
             "require_source_attribution": policy.require_source_attribution,
         }
     client = OllamaClient(ollama_settings)
-    format_feedback = None
+    format_feedback: list[dict[str, str]] | None = None
     for attempt in range(ANALYSIS_FORMAT_ATTEMPTS):
         try:
             analysis = client.analyze_snapshot(
@@ -211,12 +211,14 @@ def _save_analysis(
                 raise
             if on_format_retry:
                 on_format_retry(attempt + 1, exc)
-            format_feedback = [
+            if format_feedback is None:
+                format_feedback = []
+            format_feedback.append(
                 {
                     "code": "invalid_analysis_response",
                     "message": str(exc),
                 }
-            ]
+            )
     analysis_id = store.save_analysis(
         snapshot["id"],
         analysis["model"],

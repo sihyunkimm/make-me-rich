@@ -128,9 +128,11 @@ class OllamaClientTests(unittest.TestCase):
             {
                 "positions": [
                     {
-                        "pdno": "AAPL",
+                        "pdno": "SPY",
                         "hldg_qty": "0",
                         "eligible_for_proposal": True,
+                        "market": "AMEX",
+                        "currency": "USD",
                     }
                 ]
             },
@@ -141,7 +143,11 @@ class OllamaClientTests(unittest.TestCase):
         payload = self.client._request_json.call_args.args[0]
         analysis_input = json.loads(payload["messages"][1]["content"])
         self.assertEqual("initial_portfolio", analysis_input["analysis_mode"])
-        self.assertEqual(["AAPL"], analysis_input["allowed_proposal_symbols"])
+        self.assertEqual(["SPY"], analysis_input["allowed_proposal_symbols"])
+        self.assertEqual(
+            [{"symbol": "SPY", "market": "AMEX", "currency": "USD"}],
+            analysis_input["allowed_proposal_instruments"],
+        )
         self.assertEqual(constraints, analysis_input["risk_constraints"])
         self.assertIn("첫 목표 포트폴리오", payload["messages"][0]["content"])
 
