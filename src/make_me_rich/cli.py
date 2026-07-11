@@ -164,7 +164,7 @@ def _add_fx_valuation(
 
 
 ANALYSIS_FORMAT_ATTEMPTS = 5
-ANALYSIS_TRANSPORT_ATTEMPTS = 3
+ANALYSIS_TRANSPORT_ATTEMPTS = 2
 
 
 def _save_analysis(

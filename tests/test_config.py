@@ -35,6 +35,7 @@ class OllamaSettingsTests(unittest.TestCase):
 
         self.assertEqual("http://127.0.0.1:11434", settings.base_url)
         self.assertEqual("qwen3:8b", settings.model)
+        self.assertEqual(180, settings.timeout_seconds)
         self.assertEqual(8192, settings.context_length)
 
     def test_remote_ollama_url_is_rejected(self):

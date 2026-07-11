@@ -189,14 +189,6 @@ class OllamaClient:
             if position.get("pdno")
         }
         allowed_proposal_symbols = sorted(allowed_positions)
-        allowed_proposal_instruments = [
-            {
-                "symbol": symbol,
-                "market": str(position.get("market") or ""),
-                "currency": str(position.get("currency") or ""),
-            }
-            for symbol, position in sorted(allowed_positions.items())
-        ]
         response_schema = deepcopy(ANALYSIS_SCHEMA)
         if allowed_proposal_symbols:
             response_schema["properties"]["proposal"]["properties"]["allocations"][
@@ -204,9 +196,9 @@ class OllamaClient:
             ]["properties"]["symbol"]["enum"] = allowed_proposal_symbols
         analysis_input = {
             "analysis_mode": analysis_mode,
-            "allowed_proposal_symbols": allowed_proposal_symbols,
-            "allowed_proposal_instruments": allowed_proposal_instruments,
-            "account_snapshot": snapshot,
+            "account_snapshot": self._compact_account_snapshot(
+                snapshot, allowed_positions
+            ),
             "research_context": research_context,
             "risk_constraints": risk_constraints,
             "risk_feedback": risk_feedback,
@@ -237,9 +229,11 @@ class OllamaClient:
             " Respect user_request only when it does not conflict with account data, "
             "research context, or risk constraints. If format_feedback is present, "
             "correct the listed error and return the complete JSON response again. "
-            "Each allocation.symbol must exactly match allowed_proposal_symbols. "
-            "Copy each allocation's symbol, market, and currency exactly from "
-            "allowed_proposal_instruments; do not infer or change its market or currency. "
+            "account_snapshot.position_columns describes each compact position row. "
+            "Each allocation.symbol must exactly match a symbol in those rows and the "
+            "response schema enum. Copy market and currency from the same row; do not "
+            "infer or change them. Use only URLs listed in market_data_sources or the "
+            "research context as source_urls. "
             "Never put cash, deposits, settlement products, or any symbol outside that "
             "list in allocations; express uninvested money through cash_weight instead. "
             "Treat percentages, asset-class shares, and per-position maximums stated in "
@@ -264,6 +258,7 @@ class OllamaClient:
                 "options": {
                     "temperature": 0,
                     "num_ctx": self.settings.context_length,
+                    "num_predict": 1536,
                 },
             }
         )
@@ -276,6 +271,76 @@ class OllamaClient:
         self._validate_analysis_result(result, snapshot, research_context)
         response_id = response.get("created_at") or response.get("model")
         return {"response_id": response_id, "model": self.settings.model, "result": result}
+
+    @staticmethod
+    def _compact_account_snapshot(
+        snapshot: dict[str, Any],
+        allowed_positions: dict[str, dict[str, Any]],
+    ) -> dict[str, Any]:
+        source_urls = sorted(
+            {
+                str(position.get("market_data", {}).get("source_url"))
+                for position in allowed_positions.values()
+                if isinstance(position.get("market_data"), dict)
+                and position["market_data"].get("source_url")
+            }
+        )
+        source_indexes = {url: index for index, url in enumerate(source_urls)}
+        rows = []
+        for symbol, position in sorted(allowed_positions.items()):
+            market_data = (
+                position.get("market_data")
+                if isinstance(position.get("market_data"), dict)
+                else {}
+            )
+            source_url = str(market_data.get("source_url") or "")
+            name = str(position.get("prdt_name") or symbol)
+            rows.append(
+                [
+                    symbol,
+                    name,
+                    str(position.get("market") or ""),
+                    str(position.get("currency") or ""),
+                    "ETF" if "ETF" in name.upper() else "STOCK",
+                    str(position.get("hldg_qty") or "0"),
+                    str(
+                        position.get("krw_evaluation_amount")
+                        or position.get("evlu_amt")
+                        or "0"
+                    ),
+                    str(market_data.get("price") or ""),
+                    str(market_data.get("change_rate") or ""),
+                    source_indexes.get(source_url),
+                ]
+            )
+        return {
+            "id": snapshot.get("id"),
+            "captured_at": snapshot.get("captured_at"),
+            "environment": snapshot.get("environment"),
+            "total_evaluation_amount_krw": snapshot.get("total_evaluation_amount"),
+            "cash_evaluation_amount_krw": snapshot.get("cash_evaluation_amount"),
+            "domestic_evaluation_amount_krw": snapshot.get(
+                "domestic_evaluation_amount"
+            ),
+            "overseas_evaluation_amount_krw": snapshot.get(
+                "overseas_evaluation_amount"
+            ),
+            "overseas_currencies": snapshot.get("overseas_currencies") or [],
+            "position_columns": [
+                "symbol",
+                "name",
+                "market",
+                "currency",
+                "instrument_kind",
+                "held_quantity",
+                "evaluation_amount_krw",
+                "current_price",
+                "change_rate",
+                "source_index",
+            ],
+            "position_rows": rows,
+            "market_data_sources": source_urls,
+        }
 
     @staticmethod
     def _normalize_proposal_instruments(

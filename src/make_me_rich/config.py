@@ -87,7 +87,7 @@ class KisSettings:
 class OllamaSettings:
     base_url: str = "http://127.0.0.1:11434"
     model: str = "qwen3:8b"
-    timeout_seconds: int = 300
+    timeout_seconds: int = 180
     context_length: int = 8192
 
     @classmethod
@@ -99,7 +99,7 @@ class OllamaSettings:
                     "OLLAMA_BASE_URL", "http://127.0.0.1:11434"
                 ).strip().rstrip("/"),
                 model=os.getenv("OLLAMA_MODEL", "qwen3:8b").strip(),
-                timeout_seconds=int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "300")),
+                timeout_seconds=int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "180")),
                 context_length=int(os.getenv("OLLAMA_CONTEXT_LENGTH", "8192")),
             )
         except ValueError as exc:

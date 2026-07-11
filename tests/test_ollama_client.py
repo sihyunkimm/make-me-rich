@@ -71,6 +71,7 @@ class OllamaClientTests(unittest.TestCase):
         self.assertFalse(payload["think"])
         self.assertEqual("object", payload["format"]["type"])
         self.assertEqual(8192, payload["options"]["num_ctx"])
+        self.assertEqual(1536, payload["options"]["num_predict"])
         self.assertIn("hold도 유효한 최종 운용 결정", instructions)
         self.assertIn("현금 100% 배분", instructions)
         self.assertEqual(1, analysis_input["account_snapshot"]["id"])
@@ -156,17 +157,58 @@ class OllamaClientTests(unittest.TestCase):
         payload = self.client._request_json.call_args.args[0]
         analysis_input = json.loads(payload["messages"][1]["content"])
         self.assertEqual("initial_portfolio", analysis_input["analysis_mode"])
-        self.assertEqual(["SPY"], analysis_input["allowed_proposal_symbols"])
-        self.assertEqual(
-            [{"symbol": "SPY", "market": "AMEX", "currency": "USD"}],
-            analysis_input["allowed_proposal_instruments"],
-        )
+        self.assertNotIn("allowed_proposal_symbols", analysis_input)
+        self.assertNotIn("allowed_proposal_instruments", analysis_input)
+        columns = analysis_input["account_snapshot"]["position_columns"]
+        row = analysis_input["account_snapshot"]["position_rows"][0]
+        self.assertEqual("SPY", row[columns.index("symbol")])
+        self.assertEqual("AMEX", row[columns.index("market")])
+        self.assertEqual("USD", row[columns.index("currency")])
         symbol_schema = payload["format"]["properties"]["proposal"]["properties"][
             "allocations"
         ]["items"]["properties"]["symbol"]
         self.assertEqual(["SPY"], symbol_schema["enum"])
         self.assertEqual(constraints, analysis_input["risk_constraints"])
         self.assertIn("첫 목표 포트폴리오", payload["messages"][0]["content"])
+
+    def test_compact_snapshot_keeps_candidates_without_raw_kis_fields(self):
+        positions = {
+            f"SYM{index:02d}": {
+                "pdno": f"SYM{index:02d}",
+                "prdt_name": f"Candidate {index}",
+                "market": "NASD",
+                "currency": "USD",
+                "hldg_qty": "0",
+                "evlu_amt": "0",
+                "loan_amt": "0" * 100,
+                "bfdy_buy_qty": "0" * 100,
+                "market_data": {
+                    "price": "100.0",
+                    "change_rate": "1.2",
+                    "source_url": "https://apiportal.koreainvestment.com/",
+                },
+            }
+            for index in range(61)
+        }
+        snapshot = {
+            "id": 7,
+            "positions": list(positions.values()),
+            "total_evaluation_amount": "1000000",
+            "cash_evaluation_amount": "1000000",
+        }
+
+        compact = self.client._compact_account_snapshot(snapshot, positions)
+
+        compact_json = json.dumps(compact, ensure_ascii=False)
+        full_json = json.dumps(snapshot, ensure_ascii=False)
+        self.assertEqual(61, len(compact["position_rows"]))
+        self.assertNotIn("loan_amt", compact_json)
+        self.assertNotIn("bfdy_buy_qty", compact_json)
+        self.assertLess(len(compact_json), len(full_json) * 0.5)
+        self.assertEqual(
+            ["https://apiportal.koreainvestment.com/"],
+            compact["market_data_sources"],
+        )
 
     def test_market_and_currency_are_normalized_from_allowed_candidate(self):
         result = {
