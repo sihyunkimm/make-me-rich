@@ -9,11 +9,27 @@ from make_me_rich.reconciliation import reconcile_paper_orders
 from make_me_rich.storage import SnapshotStore
 
 
+MONITORED_ORDER_STATES = (
+    "RISK_APPROVED",
+    "SUBMITTING",
+    "SUBMITTED",
+    "PARTIALLY_FILLED",
+)
+
+
 def run_monitor_cycle(
     store: SnapshotStore,
     client: KisClient,
     environment: str,
 ) -> dict[str, Any]:
+    if not store.orders_in_states(MONITORED_ORDER_STATES):
+        return {
+            "operation_id": None,
+            "snapshot_id": None,
+            "reconciliation": None,
+            "submission": None,
+            "skipped_reason": "감시할 승인·제출 주문이 없습니다.",
+        }
     operation_id = store.start_operation("monitor")
     try:
         snapshot_id = None

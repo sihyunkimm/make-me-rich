@@ -764,7 +764,7 @@ function renderOperations(latest, history, risk) {
     }
   }
 
-  for (const operation of history) {
+  for (const operation of history.filter((item) => item.command !== "monitor")) {
     const item = document.createElement("li");
     const started = new Date(operation.started_at);
     const completed = operation.completed_at ? new Date(operation.completed_at) : null;

@@ -156,6 +156,9 @@ class WebAssetTests(unittest.TestCase):
         self.assertIn("const completionLabels", self.script)
         self.assertIn("commandLabels[operation.command]", self.script)
         self.assertIn('operation.status === "completed"', self.script)
+        self.assertIn(
+            'history.filter((item) => item.command !== "monitor")', self.script
+        )
 
 
 if __name__ == "__main__":

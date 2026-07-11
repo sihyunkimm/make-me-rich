@@ -5,8 +5,21 @@ from make_me_rich.monitor import run_monitor_cycle
 
 
 class MonitorTests(unittest.TestCase):
+    def test_cycle_without_orders_does_not_create_monitor_operation(self):
+        store = Mock()
+        store.orders_in_states.return_value = []
+        client = Mock()
+
+        result = run_monitor_cycle(store, client, "paper")
+
+        self.assertIsNone(result["operation_id"])
+        self.assertEqual("감시할 승인·제출 주문이 없습니다.", result["skipped_reason"])
+        store.start_operation.assert_not_called()
+        client.assert_not_called()
+
     def test_paper_cycle_reconciles_orders_without_snapshot(self):
         store = Mock()
+        store.orders_in_states.return_value = [{"state": "SUBMITTED"}]
         store.start_operation.return_value = 4
         client = Mock()
         reconciliation = {"active_order_count": 0, "matched_order_count": 0}
@@ -37,6 +50,7 @@ class MonitorTests(unittest.TestCase):
 
     def test_terminal_order_update_saves_one_snapshot(self):
         store = Mock()
+        store.orders_in_states.return_value = [{"state": "SUBMITTED"}]
         store.start_operation.return_value = 4
         store.save_balance.return_value = 8
         client = Mock()
@@ -73,6 +87,7 @@ class MonitorTests(unittest.TestCase):
 
     def test_live_cycle_submits_ready_orders_without_paper_reconciliation(self):
         store = Mock()
+        store.orders_in_states.return_value = [{"state": "RISK_APPROVED"}]
         store.start_operation.return_value = 4
         client = Mock()
         submission = {
@@ -99,6 +114,7 @@ class MonitorTests(unittest.TestCase):
 
     def test_failed_cycle_records_operation_failure(self):
         store = Mock()
+        store.orders_in_states.return_value = [{"state": "SUBMITTED"}]
         store.start_operation.return_value = 4
         client = Mock()
         with (

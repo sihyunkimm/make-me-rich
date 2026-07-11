@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 import json
 import os
 import shutil
@@ -196,6 +197,11 @@ class OllamaClient:
             }
             for symbol, position in sorted(allowed_positions.items())
         ]
+        response_schema = deepcopy(ANALYSIS_SCHEMA)
+        if allowed_proposal_symbols:
+            response_schema["properties"]["proposal"]["properties"]["allocations"][
+                "items"
+            ]["properties"]["symbol"]["enum"] = allowed_proposal_symbols
         analysis_input = {
             "analysis_mode": analysis_mode,
             "allowed_proposal_symbols": allowed_proposal_symbols,
@@ -247,7 +253,7 @@ class OllamaClient:
                 "model": self.settings.model,
                 "stream": False,
                 "think": False,
-                "format": ANALYSIS_SCHEMA,
+                "format": response_schema,
                 "messages": [
                     {"role": "system", "content": instructions},
                     {
@@ -266,9 +272,29 @@ class OllamaClient:
             result = json.loads(text)
         except json.JSONDecodeError as exc:
             raise OllamaApiError("Ollama가 유효한 분석 JSON을 반환하지 않았습니다.") from exc
+        self._normalize_proposal_instruments(result, allowed_positions)
         self._validate_analysis_result(result, snapshot, research_context)
         response_id = response.get("created_at") or response.get("model")
         return {"response_id": response_id, "model": self.settings.model, "result": result}
+
+    @staticmethod
+    def _normalize_proposal_instruments(
+        result: Any, allowed_positions: dict[str, dict[str, Any]]
+    ) -> None:
+        if not isinstance(result, dict):
+            return
+        proposal = result.get("proposal")
+        allocations = proposal.get("allocations") if isinstance(proposal, dict) else None
+        if not isinstance(allocations, list):
+            return
+        for allocation in allocations:
+            if not isinstance(allocation, dict):
+                continue
+            position = allowed_positions.get(str(allocation.get("symbol") or ""))
+            if position is None:
+                continue
+            allocation["market"] = str(position.get("market") or "")
+            allocation["currency"] = str(position.get("currency") or "")
 
     @staticmethod
     def _validate_analysis_result(

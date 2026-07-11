@@ -161,8 +161,29 @@ class OllamaClientTests(unittest.TestCase):
             [{"symbol": "SPY", "market": "AMEX", "currency": "USD"}],
             analysis_input["allowed_proposal_instruments"],
         )
+        symbol_schema = payload["format"]["properties"]["proposal"]["properties"][
+            "allocations"
+        ]["items"]["properties"]["symbol"]
+        self.assertEqual(["SPY"], symbol_schema["enum"])
         self.assertEqual(constraints, analysis_input["risk_constraints"])
         self.assertIn("첫 목표 포트폴리오", payload["messages"][0]["content"])
+
+    def test_market_and_currency_are_normalized_from_allowed_candidate(self):
+        result = {
+            "proposal": {
+                "allocations": [
+                    {"symbol": "SPY", "market": "NASD", "currency": "KRW"}
+                ]
+            }
+        }
+
+        self.client._normalize_proposal_instruments(
+            result,
+            {"SPY": {"market": "AMEX", "currency": "USD"}},
+        )
+
+        self.assertEqual("AMEX", result["proposal"]["allocations"][0]["market"])
+        self.assertEqual("USD", result["proposal"]["allocations"][0]["currency"])
 
     def test_risk_feedback_is_sent_for_revised_proposal(self):
         result = {
