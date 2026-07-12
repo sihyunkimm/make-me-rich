@@ -112,6 +112,47 @@ class OllamaClientTests(unittest.TestCase):
         )
         self.assertIn("the task is not complete", payload["messages"][0]["content"])
 
+    def test_user_request_constraints_are_structured_for_model(self):
+        result = {
+            "decision": "hold",
+            "summary": "hold",
+            "confidence": 0.5,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": self.empty_proposal(),
+        }
+        self.client._request_json = Mock(
+            return_value={
+                "model": "qwen3:8b",
+                "message": {"role": "assistant", "content": json.dumps(result)},
+            }
+        )
+        request = (
+            "s&p 500 50퍼센트, 단기채 etf 20퍼센트, 적당한 개별주 30퍼센트로 구성하고, "
+            "현재 가지고있는 종목은 개별에 포함, 개별주 30퍼센트 중 각 개별주 는 최대 비중을 10퍼센트로"
+        )
+
+        self.client.analyze_snapshot({"id": 1, "positions": []}, user_request=request)
+
+        payload = self.client._request_json.call_args.args[0]
+        analysis_input = json.loads(payload["messages"][1]["content"])
+        constraints = analysis_input["user_request_constraints"]
+        self.assertEqual(
+            [
+                {"bucket": "s_and_p_500", "target_weight": 0.5},
+                {"bucket": "short_term_bond_etf", "target_weight": 0.2},
+                {"bucket": "individual_stocks", "target_weight": 0.3},
+            ],
+            constraints["target_buckets"],
+        )
+        self.assertEqual(0.1, constraints["max_individual_stock_weight"])
+        self.assertEqual(
+            "individual_stocks",
+            constraints["include_current_holdings_in_bucket"],
+        )
+        self.assertIn("user_request_constraints", payload["messages"][0]["content"])
+
     def test_ollama_timeout_is_classified_as_transient(self):
         with (
             patch("make_me_rich.ollama_client.urlopen", side_effect=TimeoutError("timed out")),
@@ -211,6 +252,39 @@ class OllamaClientTests(unittest.TestCase):
             ["https://apiportal.koreainvestment.com/"],
             compact["market_data_sources"],
         )
+
+    def test_compact_snapshot_scales_to_larger_candidate_sets(self):
+        positions = {
+            f"SYM{index:03d}": {
+                "pdno": f"SYM{index:03d}",
+                "prdt_name": f"Candidate {index}",
+                "market": "NASD",
+                "currency": "USD",
+                "hldg_qty": "0",
+                "evlu_amt": "0",
+                "raw_kis_field": "x" * 300,
+                "market_data": {
+                    "price": str(100 + index),
+                    "change_rate": "0.1",
+                    "source_url": "https://apiportal.koreainvestment.com/",
+                },
+            }
+            for index in range(200)
+        }
+        snapshot = {
+            "id": 9,
+            "positions": list(positions.values()),
+            "total_evaluation_amount": "1000000",
+            "cash_evaluation_amount": "1000000",
+        }
+
+        compact = self.client._compact_account_snapshot(snapshot, positions)
+
+        compact_json = json.dumps(compact, ensure_ascii=False)
+        full_json = json.dumps(snapshot, ensure_ascii=False)
+        self.assertEqual(200, len(compact["position_rows"]))
+        self.assertNotIn("raw_kis_field", compact_json)
+        self.assertLess(len(compact_json), len(full_json) * 0.4)
 
     def test_market_and_currency_are_normalized_from_allowed_candidate(self):
         result = {

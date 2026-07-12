@@ -174,12 +174,21 @@ def build_order_draft(
             )
 
     foreign_funding = _foreign_buy_funding(snapshot, orders)
+    foreign_exchange_actions = []
     for funding in foreign_funding:
         required = _decimal(funding["required_amount"], "외화 매수 필요 금액")
         available = _decimal(funding["available_amount"], "외화 예수금")
         shortfall = _decimal(funding["shortfall_amount"], "환전 필요 금액")
         if shortfall > 0:
             currency = funding["currency"]
+            foreign_exchange_actions.append(
+                {
+                    "from_currency": "KRW",
+                    "to_currency": currency,
+                    "amount": format(shortfall, "f"),
+                    "reason": "foreign_buy_shortfall",
+                }
+            )
             blockers.append(
                 f"{currency} 매수 가능 외화가 부족합니다. "
                 f"필요 {format(required, 'f')} {currency} · "
@@ -199,6 +208,8 @@ def build_order_draft(
         "orders": orders,
         "blockers": blockers,
         "foreign_funding": foreign_funding,
+        "requires_foreign_exchange": bool(foreign_exchange_actions),
+        "foreign_exchange_actions": foreign_exchange_actions,
     }
 
 

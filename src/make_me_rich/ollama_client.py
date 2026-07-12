@@ -3,6 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -20,6 +21,9 @@ class OllamaApiError(RuntimeError):
 
 class OllamaTransientError(OllamaApiError):
     pass
+
+
+_PERCENT_PATTERN = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|퍼센트|프로|percent)", re.IGNORECASE)
 
 
 def ensure_ollama_running(
@@ -212,6 +216,9 @@ class OllamaClient:
             "risk_constraints": risk_constraints,
             "risk_feedback": risk_feedback,
             "user_request": user_request,
+            "user_request_constraints": self._parse_user_request_constraints(
+                user_request
+            ),
             "format_feedback": format_feedback,
             "proposal_required": proposal_required,
             "planning_goal": (
@@ -254,7 +261,11 @@ class OllamaClient:
             "Never put cash, deposits, settlement products, or any symbol outside that "
             "list in allocations; express uninvested money through cash_weight instead. "
             "Treat percentages, asset-class shares, and per-position maximums stated in "
-            "user_request as constraints for that request. If the user asks to hold a "
+            "user_request and user_request_constraints as constraints for that request. "
+            "If user_request_constraints includes target_buckets, choose eligible input "
+            "symbols that best match each bucket and keep every listed target_weight. "
+            "If it includes max_individual_stock_weight, every ordinary stock allocation "
+            "must be at or below that weight. If the user asks to hold a "
             "cash-like share through an ETF or another security, represent it once as an "
             "allocation, not again as cash_weight. Before responding, verify that all "
             "allocation weights plus cash_weight equal exactly 1. If proposal_required "
@@ -295,6 +306,70 @@ class OllamaClient:
         )
         response_id = response.get("created_at") or response.get("model")
         return {"response_id": response_id, "model": self.settings.model, "result": result}
+
+    @staticmethod
+    def _parse_user_request_constraints(user_request: str) -> dict[str, Any]:
+        text = " ".join(str(user_request or "").lower().split())
+        if not text:
+            return {}
+
+        target_buckets = []
+        bucket_keywords = (
+            ("s_and_p_500", ("s&p 500", "s&p500", "sp500", "snp500", "snp 500")),
+            (
+                "short_term_bond_etf",
+                ("단기채 etf", "단기채권 etf", "short term bond", "short-term bond"),
+            ),
+            ("individual_stocks", ("개별주", "개별 종목", "individual stock")),
+        )
+        for bucket, keywords in bucket_keywords:
+            weight = OllamaClient._weight_near_keywords(text, keywords)
+            if weight is not None:
+                target_buckets.append({"bucket": bucket, "target_weight": weight})
+
+        constraints: dict[str, Any] = {}
+        if target_buckets:
+            constraints["target_buckets"] = target_buckets
+        individual_cap = OllamaClient._individual_stock_cap(text)
+        if individual_cap is not None:
+            constraints["max_individual_stock_weight"] = individual_cap
+        if (
+            "현재 가지고" in text
+            or "현재 보유" in text
+            or "보유 종목" in text
+            or "current holding" in text
+        ) and ("개별" in text or "individual" in text):
+            constraints["include_current_holdings_in_bucket"] = "individual_stocks"
+        return constraints
+
+    @staticmethod
+    def _weight_near_keywords(
+        text: str,
+        keywords: tuple[str, ...],
+    ) -> float | None:
+        for keyword in keywords:
+            index = text.find(keyword)
+            if index < 0:
+                continue
+            window = text[index : index + 80]
+            match = _PERCENT_PATTERN.search(window)
+            if match:
+                return float(match.group(1)) / 100
+        return None
+
+    @staticmethod
+    def _individual_stock_cap(text: str) -> float | None:
+        cap_patterns = (
+            r"각\s*개별주.{0,40}?(?:최대|한도).{0,20}?"
+            r"(\d+(?:\.\d+)?)\s*(?:%|퍼센트|프로|percent)",
+            r"(?:개별주|개별 종목|individual stock).{0,40}?(?:최대|한도).{0,20}?"
+            r"(\d+(?:\.\d+)?)\s*(?:%|퍼센트|프로|percent)",
+        )
+        for pattern in cap_patterns:
+            match = re.search(pattern, text, re.IGNORECASE)
+            if match:
+                return float(match.group(1)) / 100
+        return None
 
     @staticmethod
     def _compact_account_snapshot(

@@ -167,6 +167,18 @@ class OrderDraftTests(unittest.TestCase):
             }],
             draft["foreign_funding"],
         )
+        self.assertTrue(draft["requires_foreign_exchange"])
+        self.assertEqual(
+            [
+                {
+                    "from_currency": "KRW",
+                    "to_currency": "USD",
+                    "amount": "100",
+                    "reason": "foreign_buy_shortfall",
+                }
+            ],
+            draft["foreign_exchange_actions"],
+        )
 
     def test_domestic_order_carries_submission_session(self):
         snapshot = {
