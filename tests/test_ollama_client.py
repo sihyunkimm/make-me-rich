@@ -147,6 +147,8 @@ class OllamaClientTests(unittest.TestCase):
             constraints["target_buckets"],
         )
         self.assertEqual(0.1, constraints["max_individual_stock_weight"])
+        self.assertEqual(1.0, constraints["target_bucket_weight_sum"])
+        self.assertEqual(3, constraints["minimum_individual_stock_count"])
         self.assertEqual(
             "individual_stocks",
             constraints["include_current_holdings_in_bucket"],
@@ -359,6 +361,148 @@ class OllamaClientTests(unittest.TestCase):
         self.assertTrue(analysis_input["proposal_required"])
         self.assertIn("스스로 구성", analysis_input["planning_goal"])
 
+    def test_user_request_bucket_weights_are_validated(self):
+        source_url = "https://apiportal.koreainvestment.com/"
+        request = (
+            "s&p 500 50퍼센트, 단기채 etf 20퍼센트, 적당한 개별주 30퍼센트로 구성하고, "
+            "현재 가지고있는 종목은 개별에 포함, 개별주 30퍼센트 중 각 개별주 는 최대 비중을 10퍼센트로"
+        )
+        result = {
+            "decision": "review",
+            "summary": "요청 비중을 구성했습니다.",
+            "confidence": 0.5,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": {
+                "status": "proposed",
+                "cash_weight": 0.1,
+                "allocations": [
+                    {
+                        "symbol": "SPY",
+                        "market": "AMEX",
+                        "currency": "USD",
+                        "target_weight": 0.4,
+                        "rationale": "S&P 500",
+                        "source_urls": [source_url],
+                    },
+                    {
+                        "symbol": "SGOV",
+                        "market": "AMEX",
+                        "currency": "USD",
+                        "target_weight": 0.2,
+                        "rationale": "단기채",
+                        "source_urls": [source_url],
+                    },
+                    {
+                        "symbol": "005930",
+                        "market": "KRX",
+                        "currency": "KRW",
+                        "target_weight": 0.1,
+                        "rationale": "보유 개별주",
+                        "source_urls": [source_url],
+                    },
+                    {
+                        "symbol": "AAPL",
+                        "market": "NASD",
+                        "currency": "USD",
+                        "target_weight": 0.1,
+                        "rationale": "개별주",
+                        "source_urls": [source_url],
+                    },
+                    {
+                        "symbol": "MSFT",
+                        "market": "NASD",
+                        "currency": "USD",
+                        "target_weight": 0.1,
+                        "rationale": "개별주",
+                        "source_urls": [source_url],
+                    },
+                ],
+            },
+        }
+        self.client._request_json = Mock(
+            return_value={
+                "model": "qwen3:8b",
+                "message": {"role": "assistant", "content": json.dumps(result)},
+            }
+        )
+        snapshot = self._portfolio_request_snapshot(source_url)
+
+        with self.assertRaisesRegex(OllamaApiError, "S&P 500 목표 비중"):
+            self.client.analyze_snapshot(
+                snapshot,
+                user_request=request,
+                proposal_required=True,
+            )
+
+    def test_user_request_individual_stock_cap_is_validated(self):
+        source_url = "https://apiportal.koreainvestment.com/"
+        request = (
+            "s&p 500 50퍼센트, 단기채 etf 20퍼센트, 적당한 개별주 30퍼센트로 구성하고, "
+            "현재 가지고있는 종목은 개별에 포함, 개별주 30퍼센트 중 각 개별주 는 최대 비중을 10퍼센트로"
+        )
+        result = {
+            "decision": "review",
+            "summary": "요청 비중을 구성했습니다.",
+            "confidence": 0.5,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": {
+                "status": "proposed",
+                "cash_weight": 0.0,
+                "allocations": [
+                    {
+                        "symbol": "SPY",
+                        "market": "AMEX",
+                        "currency": "USD",
+                        "target_weight": 0.5,
+                        "rationale": "S&P 500",
+                        "source_urls": [source_url],
+                    },
+                    {
+                        "symbol": "SGOV",
+                        "market": "AMEX",
+                        "currency": "USD",
+                        "target_weight": 0.2,
+                        "rationale": "단기채",
+                        "source_urls": [source_url],
+                    },
+                    {
+                        "symbol": "005930",
+                        "market": "KRX",
+                        "currency": "KRW",
+                        "target_weight": 0.2,
+                        "rationale": "보유 개별주",
+                        "source_urls": [source_url],
+                    },
+                    {
+                        "symbol": "AAPL",
+                        "market": "NASD",
+                        "currency": "USD",
+                        "target_weight": 0.1,
+                        "rationale": "개별주",
+                        "source_urls": [source_url],
+                    },
+                ],
+            },
+        }
+        self.client._request_json = Mock(
+            return_value={
+                "model": "qwen3:8b",
+                "message": {"role": "assistant", "content": json.dumps(result)},
+            }
+        )
+        snapshot = self._portfolio_request_snapshot(source_url)
+
+        with self.assertRaisesRegex(OllamaApiError, "개별주 목표 비중"):
+            self.client.analyze_snapshot(
+                snapshot,
+                user_request=request,
+                proposal_required=True,
+            )
+
     def test_risk_feedback_is_sent_for_revised_proposal(self):
         result = {
             "decision": "hold",
@@ -393,6 +537,58 @@ class OllamaClientTests(unittest.TestCase):
         analysis_input = json.loads(payload["messages"][1]["content"])
         self.assertEqual(feedback, analysis_input["risk_feedback"])
         self.assertIn("같은 위반을 반복하지 말고", payload["messages"][0]["content"])
+
+    @staticmethod
+    def _portfolio_request_snapshot(source_url):
+        return {
+            "positions": [
+                {
+                    "pdno": "SPY",
+                    "prdt_name": "SPDR S&P 500 ETF",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "market_data": {"source_url": source_url},
+                },
+                {
+                    "pdno": "SGOV",
+                    "prdt_name": "iShares 0-3 Month Treasury Bond ETF",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "market_data": {"source_url": source_url},
+                },
+                {
+                    "pdno": "005930",
+                    "prdt_name": "삼성전자",
+                    "hldg_qty": "1",
+                    "eligible_for_proposal": True,
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {"source_url": source_url},
+                },
+                {
+                    "pdno": "AAPL",
+                    "prdt_name": "Apple",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                    "market": "NASD",
+                    "currency": "USD",
+                    "market_data": {"source_url": source_url},
+                },
+                {
+                    "pdno": "MSFT",
+                    "prdt_name": "Microsoft",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                    "market": "NASD",
+                    "currency": "USD",
+                    "market_data": {"source_url": source_url},
+                },
+            ]
+        }
 
     def test_missing_output_text_is_rejected(self):
         with self.assertRaisesRegex(OllamaApiError, "분석 텍스트"):

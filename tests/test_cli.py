@@ -414,6 +414,45 @@ poll_interval_seconds = 30
             retry = ollama_client.return_value.analyze_snapshot.call_args_list[1]
             self.assertEqual("invalid_analysis_response", retry.kwargs["format_feedback"][0]["code"])
 
+    def test_user_request_constraint_violation_is_sent_back_for_retry(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            store = SnapshotStore(Path(temporary_directory) / "analysis.db")
+            store.save_balance({"positions": [], "summary": []}, "paper")
+            analysis = {
+                "response_id": "fixed",
+                "model": "qwen3:8b",
+                "result": {"decision": "review", "proposal": {"status": "proposed"}},
+            }
+            with (
+                patch(
+                    "make_me_rich.cli.OllamaSettings.from_env",
+                    return_value=OllamaSettings(),
+                ),
+                patch("make_me_rich.cli.OllamaClient") as ollama_client,
+            ):
+                ollama_client.return_value.analyze_snapshot.side_effect = [
+                    OllamaApiError("S&P 500 목표 비중이 요청과 다릅니다."),
+                    analysis,
+                ]
+                _save_analysis(
+                    store,
+                    store.latest(),
+                    Path(".env"),
+                    120,
+                    user_request=self.USER_PORTFOLIO_REQUEST,
+                    require_proposal=True,
+                )
+
+            retry = ollama_client.return_value.analyze_snapshot.call_args_list[1]
+            self.assertEqual(
+                "S&P 500 목표 비중이 요청과 다릅니다.",
+                retry.kwargs["format_feedback"][0]["message"],
+            )
+            self.assertEqual(
+                self.USER_PORTFOLIO_REQUEST,
+                retry.kwargs["user_request"],
+            )
+
     def test_invalid_analysis_response_retries_until_fifth_attempt(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             store = SnapshotStore(Path(temporary_directory) / "analysis.db")

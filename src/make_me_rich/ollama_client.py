@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import json
+import math
 import os
 import re
 import shutil
@@ -207,6 +208,7 @@ class OllamaClient:
             response_schema["properties"]["proposal"]["properties"]["allocations"][
                 "minItems"
             ] = 1
+        user_request_constraints = self._parse_user_request_constraints(user_request)
         analysis_input = {
             "analysis_mode": analysis_mode,
             "account_snapshot": self._compact_account_snapshot(
@@ -216,9 +218,7 @@ class OllamaClient:
             "risk_constraints": risk_constraints,
             "risk_feedback": risk_feedback,
             "user_request": user_request,
-            "user_request_constraints": self._parse_user_request_constraints(
-                user_request
-            ),
+            "user_request_constraints": user_request_constraints,
             "format_feedback": format_feedback,
             "proposal_required": proposal_required,
             "planning_goal": (
@@ -264,8 +264,11 @@ class OllamaClient:
             "user_request and user_request_constraints as constraints for that request. "
             "If user_request_constraints includes target_buckets, choose eligible input "
             "symbols that best match each bucket and keep every listed target_weight. "
+            "If target_bucket_weight_sum is 1, cash_weight must be 0. "
             "If it includes max_individual_stock_weight, every ordinary stock allocation "
-            "must be at or below that weight. If the user asks to hold a "
+            "must be at or below that weight. If it includes minimum_individual_stock_count, "
+            "include at least that many distinct ordinary stock symbols. Never duplicate "
+            "an allocation symbol. If the user asks to hold a "
             "cash-like share through an ETF or another security, represent it once as an "
             "allocation, not again as cash_weight. Before responding, verify that all "
             "allocation weights plus cash_weight equal exactly 1. If proposal_required "
@@ -302,7 +305,11 @@ class OllamaClient:
             raise OllamaApiError("Ollama가 유효한 분석 JSON을 반환하지 않았습니다.") from exc
         self._normalize_proposal_instruments(result, allowed_positions)
         self._validate_analysis_result(
-            result, snapshot, research_context, proposal_required
+            result,
+            snapshot,
+            research_context,
+            proposal_required,
+            user_request_constraints,
         )
         response_id = response.get("created_at") or response.get("model")
         return {"response_id": response_id, "model": self.settings.model, "result": result}
@@ -330,9 +337,24 @@ class OllamaClient:
         constraints: dict[str, Any] = {}
         if target_buckets:
             constraints["target_buckets"] = target_buckets
+            constraints["target_bucket_weight_sum"] = sum(
+                item["target_weight"] for item in target_buckets
+            )
         individual_cap = OllamaClient._individual_stock_cap(text)
         if individual_cap is not None:
             constraints["max_individual_stock_weight"] = individual_cap
+            individual_target = next(
+                (
+                    item["target_weight"]
+                    for item in target_buckets
+                    if item["bucket"] == "individual_stocks"
+                ),
+                None,
+            )
+            if individual_target is not None and individual_cap > 0:
+                constraints["minimum_individual_stock_count"] = math.ceil(
+                    individual_target / individual_cap
+                )
         if (
             "현재 가지고" in text
             or "현재 보유" in text
@@ -466,6 +488,7 @@ class OllamaClient:
         snapshot: dict[str, Any] | None = None,
         research_context: dict[str, Any] | None = None,
         proposal_required: bool = False,
+        user_request_constraints: dict[str, Any] | None = None,
     ) -> None:
         if not isinstance(result, dict):
             raise OllamaApiError("Ollama 분석 결과가 객체가 아닙니다.")
@@ -509,6 +532,11 @@ class OllamaClient:
             if result["decision"] != "review":
                 raise OllamaApiError("목표 포트폴리오 제안은 review 판단이어야 합니다.")
         OllamaClient._validate_proposal(proposal, snapshot or {}, research_context)
+        OllamaClient._validate_user_request_constraints(
+            proposal,
+            snapshot or {},
+            user_request_constraints or {},
+        )
 
     @staticmethod
     def _validate_proposal(
@@ -596,6 +624,110 @@ class OllamaClient:
 
         if abs(total_weight - 1.0) > 0.0001:
             raise OllamaApiError("목표 비중과 현금 비중의 합이 100%가 아닙니다.")
+
+    @staticmethod
+    def _validate_user_request_constraints(
+        proposal: Any,
+        snapshot: dict[str, Any],
+        constraints: dict[str, Any],
+    ) -> None:
+        if (
+            not constraints
+            or not isinstance(proposal, dict)
+            or proposal.get("status") != "proposed"
+        ):
+            return
+        allocations = proposal.get("allocations") or []
+        positions = {
+            str(position.get("pdno") or ""): position
+            for position in snapshot.get("positions") or []
+        }
+        bucket_weights: dict[str, float] = {}
+        allocation_buckets: dict[str, str] = {}
+        for allocation in allocations:
+            if not isinstance(allocation, dict):
+                continue
+            symbol = str(allocation.get("symbol") or "")
+            bucket = OllamaClient._allocation_bucket(
+                symbol,
+                positions.get(symbol, {}),
+            )
+            allocation_buckets[symbol] = bucket
+            bucket_weights[bucket] = bucket_weights.get(bucket, 0.0) + float(
+                allocation.get("target_weight") or 0
+            )
+
+        for target in constraints.get("target_buckets") or []:
+            bucket = str(target.get("bucket") or "")
+            target_weight = target.get("target_weight")
+            if (
+                isinstance(target_weight, bool)
+                or not isinstance(target_weight, (int, float))
+                or not bucket
+            ):
+                continue
+            actual = bucket_weights.get(bucket, 0.0)
+            if abs(actual - float(target_weight)) > 0.0001:
+                raise OllamaApiError(
+                    f"{OllamaClient._bucket_label(bucket)} 목표 비중이 요청과 다릅니다: "
+                    f"요청 {float(target_weight):.2%}, 제안 {actual:.2%}"
+                )
+
+        cap = constraints.get("max_individual_stock_weight")
+        if not isinstance(cap, bool) and isinstance(cap, (int, float)):
+            for allocation in allocations:
+                symbol = str(allocation.get("symbol") or "")
+                if allocation_buckets.get(symbol) != "individual_stocks":
+                    continue
+                weight = float(allocation.get("target_weight") or 0)
+                if weight > float(cap) + 0.0001:
+                    raise OllamaApiError(
+                        f"{symbol} 개별주 목표 비중 {weight:.2%}가 요청 한도 "
+                        f"{float(cap):.2%}를 초과합니다."
+                    )
+
+        include_bucket = constraints.get("include_current_holdings_in_bucket")
+        if include_bucket:
+            held_symbols = {
+                str(position.get("pdno") or "")
+                for position in snapshot.get("positions") or []
+                if float(position.get("hldg_qty") or 0) != 0
+            }
+            missing = sorted(
+                symbol
+                for symbol in held_symbols
+                if allocation_buckets.get(symbol) != include_bucket
+            )
+            if missing:
+                raise OllamaApiError(
+                    "현재 보유 종목이 요청한 자산군에 포함되지 않았습니다: "
+                    + ", ".join(missing)
+                )
+
+    @staticmethod
+    def _allocation_bucket(symbol: str, position: dict[str, Any]) -> str:
+        name = str(position.get("prdt_name") or symbol).lower()
+        normalized_symbol = symbol.upper()
+        if normalized_symbol == "SPY" or "s&p 500" in name or "s&p500" in name:
+            return "s_and_p_500"
+        if (
+            normalized_symbol == "SGOV"
+            or "0-3 month" in name
+            or "treasury" in name
+            or "short-term bond" in name
+            or "short term bond" in name
+            or "단기채" in name
+        ):
+            return "short_term_bond_etf"
+        return "other_etf" if "etf" in name else "individual_stocks"
+
+    @staticmethod
+    def _bucket_label(bucket: str) -> str:
+        return {
+            "s_and_p_500": "S&P 500",
+            "short_term_bond_etf": "단기채 ETF",
+            "individual_stocks": "개별주",
+        }.get(bucket, bucket)
 
     @staticmethod
     def _extract_output_text(response: dict[str, Any]) -> str:
