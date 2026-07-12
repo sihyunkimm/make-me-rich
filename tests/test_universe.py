@@ -45,7 +45,11 @@ currency = "USD"
         instruments = load_universe(Path("config/universe.toml"))
         symbols = {item["symbol"] for item in instruments}
 
-        self.assertTrue({"005930", "000660", "AAPL", "MSFT", "NVDA"}.issubset(symbols))
+        self.assertTrue(
+            {"005930", "000660", "AAPL", "MSFT", "NVDA", "SPY", "SGOV"}.issubset(
+                symbols
+            )
+        )
 
     def test_missing_default_config_uses_basic_universe(self):
         with patch.object(Path, "exists", return_value=False):
