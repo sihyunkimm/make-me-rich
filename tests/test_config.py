@@ -36,7 +36,8 @@ class OllamaSettingsTests(unittest.TestCase):
         self.assertEqual("http://127.0.0.1:11434", settings.base_url)
         self.assertEqual("qwen3:8b", settings.model)
         self.assertEqual(180, settings.timeout_seconds)
-        self.assertEqual(8192, settings.context_length)
+        self.assertEqual(16384, settings.context_length)
+        self.assertEqual(2048, settings.output_tokens)
 
     def test_remote_ollama_url_is_rejected(self):
         with patch.dict(
@@ -46,6 +47,20 @@ class OllamaSettingsTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ConfigError, "로컬 HTTP"):
                 OllamaSettings.from_env(Path("missing-test.env"))
+
+    def test_ollama_context_and_output_tokens_can_be_overridden(self):
+        with patch.dict(
+            os.environ,
+            {
+                "OLLAMA_CONTEXT_LENGTH": "32768",
+                "OLLAMA_OUTPUT_TOKENS": "4096",
+            },
+            clear=True,
+        ):
+            settings = OllamaSettings.from_env(Path("missing-test.env"))
+
+        self.assertEqual(32768, settings.context_length)
+        self.assertEqual(4096, settings.output_tokens)
 
 
 if __name__ == "__main__":

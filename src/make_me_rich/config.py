@@ -88,7 +88,8 @@ class OllamaSettings:
     base_url: str = "http://127.0.0.1:11434"
     model: str = "qwen3:8b"
     timeout_seconds: int = 180
-    context_length: int = 8192
+    context_length: int = 16384
+    output_tokens: int = 2048
 
     @classmethod
     def from_env(cls, dotenv_path: Path | None = None) -> "OllamaSettings":
@@ -100,7 +101,8 @@ class OllamaSettings:
                 ).strip().rstrip("/"),
                 model=os.getenv("OLLAMA_MODEL", "qwen3:8b").strip(),
                 timeout_seconds=int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "180")),
-                context_length=int(os.getenv("OLLAMA_CONTEXT_LENGTH", "8192")),
+                context_length=int(os.getenv("OLLAMA_CONTEXT_LENGTH", "16384")),
+                output_tokens=int(os.getenv("OLLAMA_OUTPUT_TOKENS", "2048")),
             )
         except ValueError as exc:
             raise ConfigError("Ollama 숫자 설정이 올바르지 않습니다.") from exc
@@ -121,3 +123,5 @@ class OllamaSettings:
             raise ConfigError("OLLAMA_TIMEOUT_SECONDS는 1 이상이어야 합니다.")
         if self.context_length < 2048:
             raise ConfigError("OLLAMA_CONTEXT_LENGTH는 2048 이상이어야 합니다.")
+        if self.output_tokens < 256:
+            raise ConfigError("OLLAMA_OUTPUT_TOKENS는 256 이상이어야 합니다.")

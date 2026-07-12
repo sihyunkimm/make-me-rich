@@ -294,7 +294,7 @@ class OllamaClient:
                 "options": {
                     "temperature": 0,
                     "num_ctx": self.settings.context_length,
-                    "num_predict": 1536,
+                    "num_predict": self.settings.output_tokens,
                 },
             }
         )
