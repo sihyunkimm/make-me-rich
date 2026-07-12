@@ -6,6 +6,7 @@ from make_me_rich.execution import (
     build_order_draft,
     build_order_risk_plan,
     is_order_submission_open,
+    split_orders_by_submission_session,
 )
 
 
@@ -201,6 +202,23 @@ class OrderDraftTests(unittest.TestCase):
 
         self.assertTrue(is_order_submission_open(order, open_time))
         self.assertFalse(is_order_submission_open(order, closed_time))
+
+    def test_mixed_market_orders_wait_for_each_market_session(self):
+        orders = [
+            {"id": 1, "market": "KRX", "symbol": "005930"},
+            {"id": 2, "market": "NASD", "symbol": "AAPL"},
+        ]
+        korea_regular_hours = datetime(
+            2026, 7, 7, 10, 0, tzinfo=timezone(timedelta(hours=9))
+        )
+
+        ready, waiting = split_orders_by_submission_session(
+            orders,
+            korea_regular_hours,
+        )
+
+        self.assertEqual([1], [order["id"] for order in ready])
+        self.assertEqual([2], [order["id"] for order in waiting])
 
     def test_missing_quote_is_rejected(self):
         snapshot = {

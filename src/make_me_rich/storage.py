@@ -349,6 +349,35 @@ class SnapshotStore:
             ).fetchone()
         return self._row_to_snapshot(row) if row else None
 
+    def update_snapshot_positions(
+        self,
+        snapshot_id: int,
+        positions: list[dict[str, Any]],
+        *,
+        reason: str,
+    ) -> None:
+        self.initialize()
+        timestamp = datetime.now(timezone.utc)
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE account_snapshots
+                SET positions_json = ?
+                WHERE id = ?
+                """,
+                (json.dumps(positions, ensure_ascii=False), snapshot_id),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError(f"계좌 스냅샷을 찾을 수 없습니다: {snapshot_id}")
+            self._insert_audit_event(
+                connection,
+                "account_snapshot.positions_updated",
+                "account_snapshot",
+                snapshot_id,
+                {"reason": reason, "position_count": len(positions)},
+                timestamp,
+            )
+
     def history(self, limit: int = 20) -> list[dict[str, Any]]:
         self.initialize()
         safe_limit = max(1, min(limit, 100))

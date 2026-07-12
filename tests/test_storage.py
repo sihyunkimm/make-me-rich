@@ -100,6 +100,40 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual(snapshot, self.store.get_snapshot(snapshot_id))
         self.assertIsNone(self.store.get_snapshot(snapshot_id + 1))
 
+    def test_update_snapshot_positions_keeps_snapshot_identity(self):
+        snapshot_id = self.store.save_balance(
+            {
+                "positions": [
+                    {
+                        "pdno": "005930",
+                        "prdt_name": "삼성전자",
+                        "hldg_qty": "1",
+                        "market_data": {"price": "70000"},
+                    }
+                ],
+                "summary": [{"tot_evlu_amt": "1000000"}],
+            },
+            "paper",
+        )
+        snapshot = self.store.latest()
+        snapshot["positions"][0]["market_data"] = {
+            "price": "71000",
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+        self.store.update_snapshot_positions(
+            snapshot_id,
+            snapshot["positions"],
+            reason="proposal_market_data_refresh",
+        )
+
+        updated = self.store.get_snapshot(snapshot_id)
+        self.assertEqual(snapshot_id, updated["id"])
+        self.assertEqual("71000", updated["positions"][0]["market_data"]["price"])
+        latest_event = self.store.audit_history(1)[0]
+        self.assertEqual("account_snapshot.positions_updated", latest_event["event_type"])
+        self.assertEqual("proposal_market_data_refresh", latest_event["payload"]["reason"])
+
     def test_empty_positions_are_reported_as_full_cash_allocation(self):
         self.store.save_balance(
             {

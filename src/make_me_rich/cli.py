@@ -307,6 +307,50 @@ def _reusable_failed_snapshot(
     return snapshot
 
 
+def _refresh_proposal_market_context(
+    store: SnapshotStore,
+    client: KisClient,
+    snapshot: dict[str, Any],
+    proposal: dict[str, Any],
+) -> dict[str, Any]:
+    symbols = {
+        str(allocation.get("symbol") or "")
+        for allocation in proposal.get("allocations") or []
+        if str(allocation.get("symbol") or "")
+    }
+    symbols.update(
+        str(position.get("pdno") or "")
+        for position in snapshot.get("positions") or []
+        if float(position.get("hldg_qty") or 0) != 0
+    )
+    if not symbols:
+        return snapshot
+
+    selected_positions = [
+        position
+        for position in snapshot.get("positions") or []
+        if str(position.get("pdno") or "") in symbols
+    ]
+    if not selected_positions:
+        return snapshot
+
+    _add_market_context(client, selected_positions)
+    stored_context = store.latest_research_context()
+    _add_fx_valuation(
+        selected_positions,
+        stored_context["content"] if stored_context else None,
+    )
+    store.update_snapshot_positions(
+        snapshot["id"],
+        snapshot["positions"],
+        reason="proposal_market_data_refresh",
+    )
+    refreshed = store.get_snapshot(snapshot["id"])
+    if not refreshed:
+        raise OllamaApiError("시세를 갱신한 계좌 스냅샷을 읽을 수 없습니다.")
+    return refreshed
+
+
 def _run_shadow(args: argparse.Namespace, user_request: str = "") -> None:
     store = SnapshotStore(args.db)
     snapshot = _reusable_failed_snapshot(store, args.max_snapshot_age_minutes)
@@ -347,6 +391,16 @@ def _run_shadow(args: argparse.Namespace, user_request: str = "") -> None:
             proposal = analysis["result"].get("proposal", {})
             if proposal.get("status") != "proposed":
                 break
+            store.update_operation(
+                operation_id, "enriching_market_data", snapshot_id=snapshot["id"]
+            )
+            settings = KisSettings.from_env(args.env_file)
+            snapshot = _refresh_proposal_market_context(
+                store,
+                KisClient(settings),
+                snapshot,
+                proposal,
+            )
             store.update_operation(operation_id, "risk_checking")
             _save_proposal_risk_evaluation(
                 store,
@@ -467,6 +521,15 @@ def _run_shadow_with_fresh_snapshot(
             proposal = analysis["result"].get("proposal", {})
             if proposal.get("status") != "proposed":
                 break
+            store.update_operation(
+                operation_id, "enriching_market_data", snapshot_id=snapshot_id
+            )
+            snapshot = _refresh_proposal_market_context(
+                store,
+                client,
+                snapshot,
+                proposal,
+            )
             store.update_operation(operation_id, "risk_checking")
             _save_proposal_risk_evaluation(
                 store,

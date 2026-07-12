@@ -12,6 +12,7 @@ from make_me_rich.cli import (
     _execution_state,
     _needs_initial_portfolio_run,
     _run_automated_cycle,
+    _run_shadow,
     _save_proposal_risk_evaluation,
     _save_analysis,
     main,
@@ -22,6 +23,11 @@ from make_me_rich.storage import SnapshotStore
 
 
 class CliTests(unittest.TestCase):
+    USER_PORTFOLIO_REQUEST = (
+        "s&p 500 50퍼센트, 단기채 etf 20퍼센트, 적당한 개별주 30퍼센트로 구성하고, "
+        "현재 가지고있는 종목은 개별에 포함, 개별주 30퍼센트 중 각 개별주 는 최대 비중을 10퍼센트로"
+    )
+
     def test_automated_cycle_records_no_proposal_after_planning(self):
         store = Mock()
         store.start_operation.return_value = 14
@@ -935,6 +941,218 @@ allow_ai_policy_changes = false
             feedback = ollama_client.return_value.analyze_snapshot.call_args_list[1].args[3]
             self.assertTrue(any("한도를 초과" in item["message"] for item in feedback))
             self.assertTrue(SnapshotStore(database).latest_risk_evaluation()["passed"])
+
+    def test_shadow_run_refreshes_proposed_symbols_before_risk_check(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            database = root / "shadow.db"
+            risk_policy = root / "risk.toml"
+            risk_policy.write_text(
+                """
+version = 1
+
+[portfolio]
+max_position_weight = 1.00
+max_country_weight = 1.00
+max_currency_weight = 1.00
+min_cash_weight = 0.00
+
+[trading]
+max_orders_per_trading_day = 10
+max_daily_turnover = 1.00
+allow_market_orders = false
+require_fresh_quote = true
+max_quote_age_seconds = 30
+
+[loss_limits]
+max_daily_loss = 0.05
+max_drawdown = 0.20
+
+[automation]
+default_mode = "shadow"
+require_source_attribution = true
+require_risk_approval = true
+allow_ai_policy_changes = false
+""".strip(),
+                encoding="utf-8",
+            )
+            proposal = {
+                "status": "proposed",
+                "cash_weight": 0.0,
+                "allocations": [
+                    {
+                        "symbol": "SPY",
+                        "market": "AMEX",
+                        "currency": "USD",
+                        "target_weight": 0.5,
+                        "rationale": "S&P 500 비중",
+                        "source_urls": ["https://apiportal.koreainvestment.com/"],
+                    },
+                    {
+                        "symbol": "SGOV",
+                        "market": "AMEX",
+                        "currency": "USD",
+                        "target_weight": 0.2,
+                        "rationale": "단기채 ETF 비중",
+                        "source_urls": ["https://apiportal.koreainvestment.com/"],
+                    },
+                    {
+                        "symbol": "005930",
+                        "market": "KRX",
+                        "currency": "KRW",
+                        "target_weight": 0.1,
+                        "rationale": "현재 보유 개별주",
+                        "source_urls": ["https://apiportal.koreainvestment.com/"],
+                    },
+                    {
+                        "symbol": "AAPL",
+                        "market": "NASD",
+                        "currency": "USD",
+                        "target_weight": 0.1,
+                        "rationale": "개별주 분산",
+                        "source_urls": ["https://apiportal.koreainvestment.com/"],
+                    },
+                    {
+                        "symbol": "MSFT",
+                        "market": "NASD",
+                        "currency": "USD",
+                        "target_weight": 0.1,
+                        "rationale": "개별주 분산",
+                        "source_urls": ["https://apiportal.koreainvestment.com/"],
+                    },
+                ],
+            }
+            analysis = {
+                "response_id": "requested-plan",
+                "model": "qwen3:8b",
+                "result": {
+                    "decision": "review",
+                    "summary": "요청한 비중으로 구성했습니다.",
+                    "confidence": 0.8,
+                    "observations": [],
+                    "risks": [],
+                    "data_gaps": [],
+                    "proposal": proposal,
+                },
+            }
+            positions = [
+                {
+                    "pdno": "005930",
+                    "prdt_name": "삼성전자",
+                    "hldg_qty": "1",
+                    "evlu_amt": "100000",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "scope": "domestic",
+                    "eligible_for_proposal": True,
+                },
+                {
+                    "pdno": "SPY",
+                    "prdt_name": "SPDR S&P 500 ETF",
+                    "hldg_qty": "0",
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "scope": "candidate",
+                    "eligible_for_proposal": True,
+                },
+                {
+                    "pdno": "SGOV",
+                    "prdt_name": "iShares 0-3 Month Treasury Bond ETF",
+                    "hldg_qty": "0",
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "scope": "candidate",
+                    "eligible_for_proposal": True,
+                },
+                {
+                    "pdno": "AAPL",
+                    "prdt_name": "Apple",
+                    "hldg_qty": "0",
+                    "market": "NASD",
+                    "currency": "USD",
+                    "scope": "candidate",
+                    "eligible_for_proposal": True,
+                },
+                {
+                    "pdno": "MSFT",
+                    "prdt_name": "Microsoft",
+                    "hldg_qty": "0",
+                    "market": "NASD",
+                    "currency": "USD",
+                    "scope": "candidate",
+                    "eligible_for_proposal": True,
+                },
+            ]
+            stale_time = datetime.now(timezone.utc) - timedelta(minutes=5)
+            calls = []
+
+            def add_market_context(_client, refreshed_positions):
+                calls.append([position["pdno"] for position in refreshed_positions])
+                captured_at = (
+                    stale_time.isoformat()
+                    if len(calls) == 1
+                    else datetime.now(timezone.utc).isoformat()
+                )
+                for position in refreshed_positions:
+                    position["market_data"] = {
+                        "source": "KIS Open API",
+                        "source_url": "https://apiportal.koreainvestment.com/",
+                        "captured_at": captured_at,
+                        "price": "100000" if position["currency"] == "KRW" else "100",
+                    }
+
+            args = Mock(
+                db=database,
+                env_file=Path(".env"),
+                risk_policy=risk_policy,
+                universe_config=root / "missing-universe.toml",
+                official_research_config=root / "missing-official.toml",
+                max_snapshot_age_minutes=30,
+                max_context_age_minutes=120,
+            )
+            with (
+                patch(
+                    "make_me_rich.cli.KisSettings.from_env",
+                    return_value=KisSettings("paper", "key", "secret", "12345678"),
+                ),
+                patch("make_me_rich.cli.KisClient"),
+                patch("make_me_rich.cli.ensure_ollama_running"),
+                patch(
+                    "make_me_rich.cli._collect_snapshot",
+                    return_value={
+                        "positions": positions,
+                        "summary": [{"tot_evlu_amt": "10000000"}],
+                    },
+                ),
+                patch(
+                    "make_me_rich.cli._add_market_context",
+                    side_effect=add_market_context,
+                ),
+                patch(
+                    "make_me_rich.cli.OllamaSettings.from_env",
+                    return_value=OllamaSettings(),
+                ),
+                patch("make_me_rich.cli.OllamaClient") as ollama_client,
+            ):
+                ollama_client.return_value.analyze_snapshot.return_value = analysis
+                _run_shadow(args, user_request=self.USER_PORTFOLIO_REQUEST)
+
+            store = SnapshotStore(database)
+            self.assertEqual(
+                self.USER_PORTFOLIO_REQUEST,
+                ollama_client.return_value.analyze_snapshot.call_args.kwargs[
+                    "user_request"
+                ],
+            )
+            self.assertEqual(2, len(calls))
+            self.assertEqual(
+                {"005930", "SPY", "SGOV", "AAPL", "MSFT"},
+                set(calls[1]),
+            )
+            evaluation = store.latest_risk_evaluation()
+            self.assertTrue(evaluation["passed"])
+            self.assertEqual(1, store.latest_analysis()["snapshot_id"])
+            self.assertEqual(1, evaluation["plan"]["snapshot_id"])
 
     def test_shadow_run_records_ollama_start_failure(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
