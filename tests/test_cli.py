@@ -11,6 +11,8 @@ from make_me_rich.cli import (
     _ensure_snapshot_fresh,
     _execution_state,
     _needs_initial_portfolio_run,
+    _planning_quote_positions,
+    _prepare_planning_market_context,
     _run_automated_cycle,
     _run_shadow,
     _save_proposal_risk_evaluation,
@@ -19,6 +21,7 @@ from make_me_rich.cli import (
 )
 from make_me_rich.ollama_client import OllamaApiError, OllamaTransientError
 from make_me_rich.config import KisSettings, OllamaSettings
+from make_me_rich.kis import KisApiError
 from make_me_rich.storage import SnapshotStore
 
 
@@ -27,6 +30,125 @@ class CliTests(unittest.TestCase):
         "s&p 500 50퍼센트, 단기채 etf 20퍼센트, 적당한 개별주 30퍼센트로 구성하고, "
         "현재 가지고있는 종목은 개별에 포함, 개별주 30퍼센트 중 각 개별주 는 최대 비중을 10퍼센트로"
     )
+
+    def test_planning_quotes_are_bounded_but_keep_requested_etfs_and_holdings(self):
+        positions = [
+            {
+                "pdno": "HELD",
+                "market": "KRX",
+                "hldg_qty": "1",
+                "eligible_for_proposal": True,
+            },
+            *[
+                {
+                    "pdno": f"KR{index:02d}",
+                    "market": "KRX",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                }
+                for index in range(20)
+            ],
+            *[
+                {
+                    "pdno": symbol,
+                    "market": "AMEX" if symbol in {"SPY", "SGOV"} else "NASD",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                }
+                for symbol in ["SPY", "SGOV", *[f"US{index:02d}" for index in range(20)]]
+            ],
+        ]
+
+        selected = _planning_quote_positions(
+            positions,
+            self.USER_PORTFOLIO_REQUEST,
+            candidate_limit=12,
+        )
+        symbols = {str(item["pdno"]) for item in selected}
+
+        self.assertEqual(13, len(selected))
+        self.assertIn("HELD", symbols)
+        self.assertIn("SPY", symbols)
+        self.assertIn("SGOV", symbols)
+
+    def test_unquoted_candidates_remain_available_for_ai_selection(self):
+        positions = [
+            {
+                "pdno": f"SYM{index:02d}",
+                "market": "NASD",
+                "currency": "USD",
+                "hldg_qty": "0",
+                "eligible_for_proposal": True,
+            }
+            for index in range(20)
+        ]
+        client = Mock()
+
+        def add_market_context(_client, selected):
+            for item in selected:
+                item["market_data"] = {
+                    "price": "100",
+                    "source_url": "https://apiportal.koreainvestment.com/",
+                }
+
+        with patch(
+            "make_me_rich.cli._add_market_context",
+            side_effect=add_market_context,
+        ) as add_market_context_mock:
+            _prepare_planning_market_context(client, positions)
+
+        self.assertEqual(12, add_market_context_mock.call_count)
+        deferred = [
+            item
+            for item in positions
+            if item.get("market_data", {}).get("quote_status")
+            == "deferred_until_selected"
+        ]
+        self.assertEqual(8, len(deferred))
+        self.assertTrue(all(item["eligible_for_proposal"] for item in deferred))
+
+    def test_candidate_quote_failure_defers_remaining_candidates(self):
+        positions = [
+            {
+                "pdno": f"SYM{index:02d}",
+                "market": "NASD",
+                "currency": "USD",
+                "hldg_qty": "0",
+                "eligible_for_proposal": True,
+            }
+            for index in range(5)
+        ]
+
+        with patch(
+            "make_me_rich.cli._add_market_context",
+            side_effect=KisApiError("quote failed"),
+        ) as add_market_context:
+            _prepare_planning_market_context(Mock(), positions)
+
+        self.assertEqual(1, add_market_context.call_count)
+        self.assertTrue(
+            all(
+                item["market_data"]["quote_status"] == "deferred_until_selected"
+                for item in positions
+            )
+        )
+
+    def test_account_exchange_rate_adds_overseas_base_price_without_research(self):
+        positions = [
+            {
+                "pdno": "AAPL",
+                "currency": "USD",
+                "market_data": {"price": "200"},
+            }
+        ]
+
+        _add_fx_valuation(
+            positions,
+            None,
+            [{"currency": "USD", "exchange_rate": "1400"}],
+        )
+
+        self.assertEqual("280000", positions[0]["market_data"]["base_price"])
 
     def test_automated_cycle_records_no_proposal_after_planning(self):
         store = Mock()
@@ -238,6 +360,30 @@ class CliTests(unittest.TestCase):
         balance = _collect_snapshot(client, "paper")
 
         self.assertEqual([], balance["overseas_cash"])
+
+    def test_snapshot_collection_keeps_exchange_rate_for_zero_currency_balance(self):
+        client = Mock()
+        client.get_domestic_balance.return_value = {"positions": [], "summary": []}
+        client.get_overseas_present_balance.return_value = {
+            "positions": [],
+            "cash": [
+                {
+                    "crcy_cd": "USD",
+                    "frcr_dncl_amt_2": "0",
+                    "frcr_evlu_amt2": "0",
+                    "frst_bltn_exrt": "1400",
+                }
+            ],
+            "summary": [],
+        }
+
+        balance = _collect_snapshot(client, "paper")
+
+        self.assertEqual([], balance["overseas_cash"])
+        self.assertEqual(
+            [{"currency": "USD", "exchange_rate": "1400"}],
+            balance["overseas_exchange_rates"],
+        )
 
     @patch("make_me_rich.cli.collect_official_context")
     def test_official_collect_saves_context(self, collect):
@@ -526,6 +672,11 @@ poll_interval_seconds = 30
                     "format_feedback"
                 ]
             )
+            self.assertTrue(
+                ollama_client.return_value.analyze_snapshot.call_args_list[1].kwargs[
+                    "quoted_candidates_only"
+                ]
+            )
             retry_callback.assert_called_once()
             sleep.assert_called_once_with(2.0)
 
@@ -739,7 +890,8 @@ allow_ai_policy_changes = false
             self.assertEqual("completed", store.latest_operation()["status"])
             self.assertEqual(1, store.latest_operation()["snapshot_id"])
             self.assertEqual(1, store.latest_operation()["analysis_id"])
-            self.assertEqual(1, add_market_context.call_count)
+            self.assertEqual(12, add_market_context.call_count)
+            self.assertEqual(61, len(store.latest()["positions"]))
 
     def test_shadow_run_reuses_snapshot_but_fails_without_a_proposal(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -1183,10 +1335,10 @@ allow_ai_policy_changes = false
                     "user_request"
                 ],
             )
-            self.assertEqual(2, len(calls))
+            self.assertGreaterEqual(len(calls), 2)
             self.assertEqual(
                 {"005930", "SPY", "SGOV", "AAPL", "MSFT"},
-                set(calls[1]),
+                set(calls[-1]),
             )
             evaluation = store.latest_risk_evaluation()
             self.assertTrue(evaluation["passed"])

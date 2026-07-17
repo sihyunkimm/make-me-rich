@@ -112,6 +112,54 @@ class OllamaClientTests(unittest.TestCase):
         )
         self.assertIn("the task is not complete", payload["messages"][0]["content"])
 
+    def test_timeout_retry_scope_keeps_only_quoted_candidates(self):
+        result = {
+            "decision": "hold",
+            "summary": "hold",
+            "confidence": 0.5,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": self.empty_proposal(),
+        }
+        self.client._request_json = Mock(
+            return_value={
+                "model": "qwen3:8b",
+                "message": {"role": "assistant", "content": json.dumps(result)},
+            }
+        )
+        snapshot = {
+            "positions": [
+                {
+                    "pdno": "SPY",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "market_data": {"price": "600"},
+                },
+                {
+                    "pdno": "AAPL",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                    "market": "NASD",
+                    "currency": "USD",
+                    "market_data": {
+                        "quote_status": "deferred_until_selected",
+                    },
+                },
+            ]
+        }
+
+        self.client.analyze_snapshot(snapshot, quoted_candidates_only=True)
+
+        payload = self.client._request_json.call_args.args[0]
+        analysis_input = json.loads(payload["messages"][1]["content"])
+        columns = analysis_input["account_snapshot"]["position_columns"]
+        rows = analysis_input["account_snapshot"]["position_rows"]
+        self.assertEqual("quoted_retry", analysis_input["candidate_scope"])
+        self.assertEqual(["SPY"], [row[columns.index("symbol")] for row in rows])
+
     def test_user_request_constraints_are_structured_for_model(self):
         result = {
             "decision": "hold",
@@ -304,6 +352,37 @@ class OllamaClientTests(unittest.TestCase):
 
         self.assertEqual("AMEX", result["proposal"]["allocations"][0]["market"])
         self.assertEqual("USD", result["proposal"]["allocations"][0]["currency"])
+
+    def test_missing_sources_are_normalized_from_candidate_metadata(self):
+        result = {
+            "proposal": {
+                "allocations": [
+                    {
+                        "symbol": "SPY",
+                        "market": "AMEX",
+                        "currency": "USD",
+                        "source_urls": [],
+                    }
+                ]
+            }
+        }
+        source_url = "https://apiportal.koreainvestment.com/"
+
+        self.client._normalize_proposal_instruments(
+            result,
+            {
+                "SPY": {
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "market_data": {"source_url": source_url},
+                }
+            },
+        )
+
+        self.assertEqual(
+            [source_url],
+            result["proposal"]["allocations"][0]["source_urls"],
+        )
 
     def test_required_plan_schema_disallows_hold_and_empty_allocations(self):
         source_url = "https://apiportal.koreainvestment.com/"

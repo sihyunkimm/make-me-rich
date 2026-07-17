@@ -125,8 +125,17 @@ def _add_market_context(client: KisClient, positions: list[dict[str, Any]]) -> N
 def _add_fx_valuation(
     positions: list[dict[str, Any]],
     research_context: dict[str, Any] | None,
+    overseas_cash: list[dict[str, Any]] | None = None,
 ) -> None:
     rates = {}
+    for item in overseas_cash or []:
+        currency = str(item.get("currency") or "")
+        try:
+            value = Decimal(str(item.get("exchange_rate")))
+        except (InvalidOperation, ValueError):
+            continue
+        if currency and value > 0:
+            rates[currency] = (value, Decimal("1"), None)
     for item in (research_context or {}).get("items") or []:
         data = item.get("data") or {}
         if item.get("category") != "fx" or data.get("base_currency") != "KRW":
@@ -165,6 +174,105 @@ def _add_fx_valuation(
 
 ANALYSIS_FORMAT_ATTEMPTS = 5
 ANALYSIS_TRANSPORT_ATTEMPTS = 2
+PLANNING_QUOTE_CANDIDATE_LIMIT = 12
+KIS_MARKET_DATA_SOURCE_URL = "https://apiportal.koreainvestment.com/"
+
+
+def _planning_quote_positions(
+    positions: list[dict[str, Any]],
+    user_request: str = "",
+    *,
+    candidate_limit: int = PLANNING_QUOTE_CANDIDATE_LIMIT,
+) -> list[dict[str, Any]]:
+    held = [
+        position
+        for position in positions
+        if float(position.get("hldg_qty") or 0) != 0
+    ]
+    candidates = [
+        position
+        for position in positions
+        if position.get("eligible_for_proposal") is True
+        and float(position.get("hldg_qty") or 0) == 0
+    ]
+    constraints = OllamaClient._parse_user_request_constraints(user_request)
+    requested_buckets = {
+        str(item.get("bucket") or "")
+        for item in constraints.get("target_buckets") or []
+    }
+    priority_symbols = []
+    if "s_and_p_500" in requested_buckets:
+        priority_symbols.append("SPY")
+    if "short_term_bond_etf" in requested_buckets:
+        priority_symbols.append("SGOV")
+
+    selected: list[dict[str, Any]] = []
+    selected_symbols = {
+        str(position.get("pdno") or "")
+        for position in held
+    }
+    by_symbol = {
+        str(position.get("pdno") or ""): position
+        for position in candidates
+    }
+    for symbol in priority_symbols:
+        position = by_symbol.get(symbol)
+        if position and symbol not in selected_symbols:
+            selected.append(position)
+            selected_symbols.add(symbol)
+
+    domestic = [item for item in candidates if item.get("market") == "KRX"]
+    overseas = [item for item in candidates if item.get("market") != "KRX"]
+    for index in range(max(len(domestic), len(overseas))):
+        for pool in (domestic, overseas):
+            if index >= len(pool) or len(selected) >= candidate_limit:
+                continue
+            position = pool[index]
+            symbol = str(position.get("pdno") or "")
+            if symbol and symbol not in selected_symbols:
+                selected.append(position)
+                selected_symbols.add(symbol)
+        if len(selected) >= candidate_limit:
+            break
+    return [*held, *selected]
+
+
+def _prepare_planning_market_context(
+    client: KisClient,
+    positions: list[dict[str, Any]],
+    user_request: str = "",
+) -> None:
+    quoted = _planning_quote_positions(positions, user_request)
+    held = [
+        position
+        for position in quoted
+        if float(position.get("hldg_qty") or 0) != 0
+    ]
+    candidates = [position for position in quoted if position not in held]
+    if held:
+        _add_market_context(client, held)
+    for position in candidates:
+        try:
+            _add_market_context(client, [position])
+        except KisApiError:
+            break
+    quoted_symbols = {
+        str(position.get("pdno") or "")
+        for position in quoted
+        if isinstance(position.get("market_data"), dict)
+        and position["market_data"].get("price") not in (None, "")
+    }
+    captured_at = datetime.now(timezone.utc).isoformat()
+    for position in positions:
+        symbol = str(position.get("pdno") or "")
+        if symbol in quoted_symbols or position.get("eligible_for_proposal") is not True:
+            continue
+        position["market_data"] = {
+            "source": "KIS Open API candidate universe",
+            "source_url": KIS_MARKET_DATA_SOURCE_URL,
+            "captured_at": captured_at,
+            "quote_status": "deferred_until_selected",
+        }
 
 
 def _save_analysis(
@@ -203,14 +311,19 @@ def _save_analysis(
     transport_attempt = 0
     while True:
         try:
+            analysis_arguments = {
+                "user_request": user_request,
+                "format_feedback": format_feedback,
+                "proposal_required": require_proposal,
+            }
+            if transport_attempt:
+                analysis_arguments["quoted_candidates_only"] = True
             analysis = client.analyze_snapshot(
                 snapshot,
                 research_context,
                 risk_constraints,
                 risk_feedback,
-                user_request=user_request,
-                format_feedback=format_feedback,
-                proposal_required=require_proposal,
+                **analysis_arguments,
             )
             proposal = analysis.get("result", {}).get("proposal", {})
             if require_proposal and proposal.get("status") != "proposed":
@@ -334,11 +447,22 @@ def _refresh_proposal_market_context(
     if not selected_positions:
         return snapshot
 
+    exchange_rates = list(snapshot.get("overseas_currencies") or [])
+    for position in selected_positions:
+        market_data = position.get("market_data") or {}
+        if market_data.get("fx_rate") and position.get("currency"):
+            exchange_rates.append(
+                {
+                    "currency": position["currency"],
+                    "exchange_rate": market_data["fx_rate"],
+                }
+            )
     _add_market_context(client, selected_positions)
     stored_context = store.latest_research_context()
     _add_fx_valuation(
         selected_positions,
         stored_context["content"] if stored_context else None,
+        exchange_rates,
     )
     store.update_snapshot_positions(
         snapshot["id"],
@@ -480,11 +604,18 @@ def _run_shadow_with_fresh_snapshot(
                 balance["positions"], load_universe(args.universe_config)
             )
         store.update_operation(operation_id, "enriching_market_data")
-        _add_market_context(client, balance["positions"])
+        _prepare_planning_market_context(
+            client,
+            balance["positions"],
+            user_request,
+        )
         stored_context = store.latest_research_context()
         _add_fx_valuation(
             balance["positions"],
             stored_context["content"] if stored_context else None,
+            balance.get("overseas_exchange_rates")
+            or balance.get("overseas_cash")
+            or [],
         )
         snapshot_id = store.save_balance(balance, settings.environment)
 

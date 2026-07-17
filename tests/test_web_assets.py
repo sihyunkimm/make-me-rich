@@ -20,7 +20,6 @@ class WebAssetTests(unittest.TestCase):
         for element_id in (
             "allocation-chart",
             "asset-trend-chart",
-            "run-analysis",
             "build-order-plan",
             "ai-plan-request",
             "approve-portfolio-change",
@@ -30,6 +29,11 @@ class WebAssetTests(unittest.TestCase):
             "sync-feedback",
         ):
             self.assertEqual(1, self.html.count(f'id="{element_id}"'))
+
+    def test_planning_workflow_precedes_charts_in_visual_grid(self):
+        styles = (WEB_ROOT / "styles.css").read_text(encoding="utf-8")
+        self.assertIn('"risk action action"\n    "allocation trend trend"', styles)
+        self.assertIn('"risk"\n      "action"\n      "allocation"', styles)
 
     def test_html_ids_are_unique_and_connected_to_script(self):
         ids = re.findall(r'id="([^"]+)"', self.html)
@@ -41,7 +45,6 @@ class WebAssetTests(unittest.TestCase):
             "trend-summary",
             "total-profit-loss",
             "profit-rate",
-            "run-analysis",
             "build-order-plan",
             "approve-portfolio-change",
             "overseas-currency-details",
@@ -50,15 +53,6 @@ class WebAssetTests(unittest.TestCase):
             "sync-feedback",
         ):
             self.assertIn(f'querySelector("#{element_id}")', self.script)
-
-    def test_analysis_button_uses_read_only_shadow_run_endpoint(self):
-        self.assertIn('fetch("/api/operations/shadow-run"', self.script)
-        handler = self.script[
-            self.script.index('elements.runAnalysis.addEventListener("click"'):
-            self.script.index("let resizeFrame")
-        ]
-        self.assertNotIn("/api/approvals", handler)
-        self.assertNotIn("/api/execution-approvals", handler)
 
     def test_portfolio_change_uses_one_combined_approval_endpoint(self):
         self.assertIn('fetch("/api/portfolio-changes/approve"', self.script)
@@ -69,7 +63,7 @@ class WebAssetTests(unittest.TestCase):
     def test_order_plan_button_uses_preview_endpoint(self):
         self.assertIn('fetch("/api/order-plans/preview"', self.script)
         self.assertIn('elements.buildOrderPlan.dataset.action = "refresh"', self.script)
-        self.assertIn('"새 주문 계획"', self.script)
+        self.assertIn('"계획 생성"', self.script)
         self.assertIn('fetch("/api/operations/shadow-run"', self.script)
         self.assertNotIn("이전 KIS 계좌총액", self.script)
 
@@ -139,7 +133,8 @@ class WebAssetTests(unittest.TestCase):
         ]
         self.assertIn('fetch("/api/operations/shadow-run"', handler)
         self.assertIn("user_request: elements.aiPlanRequest.value.trim()", handler)
-        self.assertIn('showAccountAction("새 주문 계획 · Ollama 확인 중"', handler)
+        self.assertIn('showAccountAction("계획 생성 · Ollama 확인 중"', handler)
+        self.assertIn("await saveRiskPolicy(riskPolicyValues)", handler)
         self.assertNotIn('fetch("/api/account/sync"', handler)
         self.assertIn("starting_ollama", self.script)
         self.assertIn("revising_analysis", self.script)
@@ -153,6 +148,7 @@ class WebAssetTests(unittest.TestCase):
         self.assertIn('elements.operationStatus.textContent = "검토 필요"', self.script)
         self.assertIn("risk,\n      analysis,", self.script)
         self.assertIn("friendlyOperationError", self.script)
+        self.assertIn("계획 생성 완료 · 환전 필요", self.script)
         self.assertNotIn("config/schedule.toml 파일이 필요합니다", self.script)
 
     def test_operation_history_names_completed_work(self):

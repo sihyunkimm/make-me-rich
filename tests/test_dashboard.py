@@ -764,6 +764,31 @@ class DashboardHandlerTests(unittest.TestCase):
 
 
 class DashboardServerTests(unittest.TestCase):
+    def test_stale_running_operation_is_recovered(self):
+        server = DashboardServer.__new__(DashboardServer)
+        server.store = Mock()
+        server.store.operation_history.return_value = [
+            {
+                "id": 12,
+                "status": "running",
+                "started_at": (
+                    datetime.now(timezone.utc) - timedelta(minutes=31)
+                ).isoformat(),
+            },
+            {
+                "id": 13,
+                "status": "running",
+                "started_at": datetime.now(timezone.utc).isoformat(),
+            },
+        ]
+
+        server._recover_stale_operations()
+
+        server.store.fail_operation.assert_called_once_with(
+            12,
+            "이전 계획 생성이 중단되어 새 계획을 만들 수 있도록 정리했습니다.",
+        )
+
     def test_start_shadow_run_prevents_overlapping_threads(self):
         started = Event()
         release = Event()

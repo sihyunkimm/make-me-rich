@@ -189,8 +189,8 @@ main { padding-bottom: 48px; }
   display: grid;
   grid-template-columns: minmax(260px, 0.85fr) minmax(320px, 1fr) minmax(360px, 1fr);
   grid-template-areas:
-    "allocation trend risk"
-    "action action action";
+    "risk action action"
+    "allocation trend trend";
   align-items: start;
   gap: 16px;
 }
@@ -578,9 +578,8 @@ th:first-child, td:first-child { text-align: left; }
   .home-grid {
     grid-template-columns: minmax(260px, 0.9fr) minmax(360px, 1.1fr);
     grid-template-areas:
-      "allocation trend"
-      "risk risk"
-      "action action";
+      "risk action"
+      "allocation trend";
   }
   .risk-policy-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .action-panel .proposal-allocations li { grid-template-columns: 0.7fr 0.8fr 0.55fr 2.4fr 0.7fr; }
@@ -613,10 +612,10 @@ th:first-child, td:first-child { text-align: left; }
     width: calc(100% - 36px);
     grid-template-columns: 1fr;
     grid-template-areas:
-      "allocation"
-      "trend"
       "risk"
-      "action";
+      "action"
+      "allocation"
+      "trend";
   }
   .dashboard-panel canvas { height: 210px; }
   .trend-panel canvas { height: 230px; }

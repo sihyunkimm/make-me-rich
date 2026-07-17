@@ -74,6 +74,19 @@ def normalize_overseas_cash(cash: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def normalize_overseas_exchange_rates(
+    cash: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    return [
+        {
+            "currency": item.get("crcy_cd"),
+            "exchange_rate": item.get("frst_bltn_exrt"),
+        }
+        for item in cash
+        if item.get("crcy_cd") and _nonzero(item.get("frst_bltn_exrt"))
+    ]
+
+
 def _nonzero(value: object) -> bool:
     try:
         return Decimal(str(value or "0")) != 0
@@ -135,4 +148,7 @@ def collect_account_snapshot(client: KisClient, environment: str) -> dict[str, A
         "summary": domestic["summary"],
         "overseas_summary": overseas_present["summary"],
         "overseas_cash": normalize_overseas_cash(overseas_present["cash"]),
+        "overseas_exchange_rates": normalize_overseas_exchange_rates(
+            overseas_present["cash"]
+        ),
     }

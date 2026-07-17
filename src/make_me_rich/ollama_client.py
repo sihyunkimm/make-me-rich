@@ -173,6 +173,7 @@ class OllamaClient:
         user_request: str = "",
         format_feedback: list[dict[str, str]] | None = None,
         proposal_required: bool = False,
+        quoted_candidates_only: bool = False,
     ) -> dict[str, Any]:
         held_positions = [
             position
@@ -184,6 +185,15 @@ class OllamaClient:
             for position in snapshot.get("positions") or []
             if position.get("eligible_for_proposal") is True
         ]
+        if quoted_candidates_only:
+            quoted_candidates = [
+                position
+                for position in eligible_candidates
+                if (position.get("market_data") or {}).get("quote_status")
+                != "deferred_until_selected"
+            ]
+            if quoted_candidates:
+                eligible_candidates = quoted_candidates
         analysis_mode = (
             "initial_portfolio"
             if not held_positions and eligible_candidates
@@ -221,6 +231,9 @@ class OllamaClient:
             "user_request_constraints": user_request_constraints,
             "format_feedback": format_feedback,
             "proposal_required": proposal_required,
+            "candidate_scope": (
+                "quoted_retry" if quoted_candidates_only else "full_universe"
+            ),
             "planning_goal": (
                 "추가 요구사항이 없으면 투자 성향, 리스크 한도, 허용 후보의 시세를 "
                 "기준으로 분산된 목표 포트폴리오를 스스로 구성한다."
@@ -258,6 +271,8 @@ class OllamaClient:
             "response schema enum. Copy market and currency from the same row; do not "
             "infer or change them. Use only URLs listed in market_data_sources or the "
             "research context as source_urls. "
+            "A quote_status of deferred_until_selected means the symbol is still eligible; "
+            "its live quote will be fetched automatically if selected. "
             "Never put cash, deposits, settlement products, or any symbol outside that "
             "list in allocations; express uninvested money through cash_weight instead. "
             "Treat percentages, asset-class shares, and per-position maximums stated in "
@@ -432,6 +447,7 @@ class OllamaClient:
                     str(market_data.get("price") or ""),
                     str(market_data.get("change_rate") or ""),
                     source_indexes.get(source_url),
+                    str(market_data.get("quote_status") or "current"),
                 ]
             )
         return {
@@ -458,6 +474,7 @@ class OllamaClient:
                 "current_price",
                 "change_rate",
                 "source_index",
+                "quote_status",
             ],
             "position_rows": rows,
             "market_data_sources": source_urls,
@@ -481,6 +498,14 @@ class OllamaClient:
                 continue
             allocation["market"] = str(position.get("market") or "")
             allocation["currency"] = str(position.get("currency") or "")
+            source_url = str(position.get("market_data", {}).get("source_url") or "")
+            source_urls = allocation.get("source_urls")
+            if source_url and (
+                not isinstance(source_urls, list)
+                or not source_urls
+                or any(not isinstance(url, str) for url in source_urls)
+            ):
+                allocation["source_urls"] = [source_url]
 
     @staticmethod
     def _validate_analysis_result(

@@ -68,7 +68,6 @@ const elements = {
   automationIntervalValue: document.querySelector("#automation-interval-value"),
   automationIntervalUnit: document.querySelector("#automation-interval-unit"),
   automationStatus: document.querySelector("#automation-status"),
-  runAnalysis: document.querySelector("#run-analysis"),
   ordersEnabled: document.querySelector("#orders-enabled"),
   orderControlLabel: document.querySelector("#order-control-label"),
 };
@@ -381,8 +380,10 @@ async function saveRiskPolicy(values = riskPolicyValues) {
     riskPolicyValues = result.values || {};
     renderRiskPolicy(result);
     setRiskPolicyStatus(`저장됨 · ${actionTime()}`, "saved");
+    return true;
   } catch (error) {
     setRiskPolicyStatus(friendlyOperationError(error.message), "error");
+    return false;
   }
 }
 
@@ -695,16 +696,12 @@ function renderOperations(latest, history, risk, analysis) {
     elements.operationStatus.textContent = "실행 없음";
     elements.operationStatus.className = "decision";
     elements.operationSummary.textContent = "저장된 자동 운용 실행이 없습니다.";
-    elements.runAnalysis.disabled = false;
-    elements.runAnalysis.textContent = "AI 분석 실행";
     elements.syncAccount.disabled = false;
     return;
   }
 
   const running = latest.status === "running";
   elements.syncAccount.disabled = running;
-  elements.runAnalysis.disabled = running;
-  elements.runAnalysis.textContent = running ? "AI 분석 실행 중" : "AI 분석 실행";
   if (running && !operationPollTimer) {
     operationPollTimer = window.setTimeout(() => {
       operationPollTimer = null;
@@ -938,7 +935,7 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
   const currentOrderPlan = currentApproval && orderPlan?.approval_id === currentApproval.id
     ? orderPlan
     : null;
-  elements.buildOrderPlan.textContent = workflowRunning ? "준비 중" : "새 주문 계획";
+  elements.buildOrderPlan.textContent = workflowRunning ? "생성 중" : "계획 생성";
   if (!analysis || proposal?.status !== "proposed") {
     elements.approvalStatus.textContent = !analysis
       ? "승인할 목표 포트폴리오 제안이 없습니다."
@@ -1449,12 +1446,26 @@ async function loadDashboard() {
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || "주문 계획을 계산하지 못했어요.");
         renderOrderPlan(result, null, latest);
-        showAccountAction(
-          `새 주문 계획 준비 완료 · ${actionTime()}`,
-          "success",
-          "plan",
-        );
-        elements.approvalStatus.textContent = "새 주문 계획 미리보기가 준비됐습니다. 내용을 확인한 뒤 승인할 수 있습니다.";
+        const previewBlockers = result.plan?.blockers || [];
+        if (result.status === "BLOCKED") {
+          elements.approvePortfolioChange.disabled = true;
+          const exchangeRequired = Boolean(result.plan?.requires_foreign_exchange);
+          showAccountAction(
+            exchangeRequired ? "계획 생성 완료 · 환전 필요" : "계획 생성 완료 · 승인 전 확인 필요",
+            "error",
+            "plan",
+          );
+          elements.approvalStatus.textContent = exchangeRequired
+            ? "해외 매수에 필요한 통화가 부족합니다. 표시된 금액을 KIS에서 환전한 뒤 계좌 동기화와 계획 생성을 다시 진행해 주세요."
+            : `승인 전 해결이 필요합니다. ${previewBlockers.join(" · ")}`;
+        } else {
+          showAccountAction(
+            `계획 생성 완료 · ${actionTime()}`,
+            "success",
+            "plan",
+          );
+          elements.approvalStatus.textContent = "계획 미리보기가 준비됐습니다. 내용을 확인한 뒤 승인할 수 있습니다.";
+        }
       } else {
         showAccountAction(
           "분석 완료 · 지금은 필요한 주문이 없어요",
@@ -1482,38 +1493,19 @@ async function loadDashboard() {
         window.setTimeout(loadDashboard, 1500);
       } else {
         showAccountAction(
-          "진행 상태를 불러오지 못했어요. 새 주문 계획을 다시 눌러 주세요.",
+          "진행 상태를 불러오지 못했어요. 계획 생성을 다시 눌러 주세요.",
           "error",
           "plan",
         );
         planWorkflowRequested = false;
         planWorkflowRetryCount = 0;
-        elements.buildOrderPlan.textContent = "새 주문 계획";
+        elements.buildOrderPlan.textContent = "계획 생성";
         elements.buildOrderPlan.disabled = false;
       }
     }
     return false;
   }
 }
-elements.runAnalysis.addEventListener("click", async () => {
-  elements.runAnalysis.disabled = true;
-  elements.runAnalysis.textContent = "AI 분석 시작 중";
-  elements.operationSummary.textContent = "KIS 조회와 AI 분석을 시작하고 있습니다.";
-  try {
-    const response = await fetch("/api/operations/shadow-run", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: "{}",
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "AI 분석을 시작하지 못했습니다.");
-    window.setTimeout(loadDashboard, 300);
-  } catch (error) {
-    elements.operationSummary.textContent = friendlyOperationError(error.message);
-    elements.runAnalysis.disabled = false;
-    elements.runAnalysis.textContent = "AI 분석 실행";
-  }
-});
 let resizeFrame = null;
 window.addEventListener("resize", () => {
   if (resizeFrame) window.cancelAnimationFrame(resizeFrame);
@@ -1617,19 +1609,23 @@ elements.riskAppetite.addEventListener("change", async () => {
 });
 elements.buildOrderPlan.addEventListener("click", async () => {
   elements.buildOrderPlan.disabled = true;
-  elements.buildOrderPlan.textContent = "준비 중";
-  showAccountAction("새 주문 계획 · Ollama 확인 중", "working", "ollama");
+  elements.buildOrderPlan.textContent = "생성 중";
+  showAccountAction("계획 생성 · 설정 저장 중", "working", "ollama");
   try {
+    window.clearTimeout(riskPolicySaveTimer);
+    const policySaved = await saveRiskPolicy(riskPolicyValues);
+    if (!policySaved) throw new Error("계획 변수를 저장하지 못했습니다.");
+    showAccountAction("계획 생성 · Ollama 확인 중", "working", "ollama");
     const response = await fetch("/api/operations/shadow-run", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ user_request: elements.aiPlanRequest.value.trim() }),
     });
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "새 주문 계획 준비를 시작하지 못했어요.");
+    if (!response.ok) throw new Error(result.error || "계획 생성을 시작하지 못했어요.");
     planWorkflowRequested = true;
     planWorkflowRetryCount = 0;
-    elements.approvalStatus.textContent = "Ollama와 최신 계좌를 확인한 뒤 새 주문 계획을 준비하고 있어요.";
+    elements.approvalStatus.textContent = "Ollama와 최신 계좌를 확인해 계획을 생성하고 있어요.";
     window.setTimeout(loadDashboard, 300);
   } catch (error) {
     const message = friendlyOperationError(error.message);
@@ -1637,7 +1633,7 @@ elements.buildOrderPlan.addEventListener("click", async () => {
     showAccountAction(message, "error", "ollama");
     planWorkflowRequested = false;
     planWorkflowRetryCount = 0;
-    elements.buildOrderPlan.textContent = "새 주문 계획";
+    elements.buildOrderPlan.textContent = "계획 생성";
     elements.buildOrderPlan.disabled = false;
   }
 });

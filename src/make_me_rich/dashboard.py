@@ -28,6 +28,7 @@ from make_me_rich.storage import SnapshotStore
 
 WEB_ROOT = Path(__file__).parent / "web"
 APPROVAL_SNAPSHOT_MAX_AGE_MINUTES = 30
+STALE_OPERATION_MAX_AGE_MINUTES = 30
 
 EDITABLE_RISK_POLICY_FIELDS = {
     "max_position_weight": ("portfolio", "max_position_weight"),
@@ -109,6 +110,27 @@ class DashboardServer(ThreadingHTTPServer):
         self.shadow_runner = shadow_runner
         self._shadow_lock = Lock()
         self._shadow_active = False
+        self._recover_stale_operations()
+
+    def _recover_stale_operations(self) -> None:
+        now = datetime.now(timezone.utc)
+        for operation in self.store.operation_history(100):
+            if operation.get("status") != "running":
+                continue
+            try:
+                started_at = datetime.fromisoformat(
+                    str(operation["started_at"])
+                ).astimezone(timezone.utc)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if now - started_at <= timedelta(
+                minutes=STALE_OPERATION_MAX_AGE_MINUTES
+            ):
+                continue
+            self.store.fail_operation(
+                int(operation["id"]),
+                "이전 계획 생성이 중단되어 새 계획을 만들 수 있도록 정리했습니다.",
+            )
 
     def start_shadow_run(self, user_request: str = "") -> bool:
         with self._shadow_lock:
