@@ -27,6 +27,7 @@ from make_me_rich.storage import SnapshotStore
 
 
 WEB_ROOT = Path(__file__).parent / "web"
+APPROVAL_SNAPSHOT_MAX_AGE_MINUTES = 30
 
 EDITABLE_RISK_POLICY_FIELDS = {
     "max_position_weight": ("portfolio", "max_position_weight"),
@@ -65,6 +66,29 @@ INVESTMENT_APPETITE_PRESETS = {
         "max_drawdown": 0.20,
     },
 }
+
+
+def _foreign_exchange_required_message(draft: dict[str, object]) -> str:
+    actions = draft.get("foreign_exchange_actions") or []
+    if isinstance(actions, list) and actions:
+        currencies = []
+        for action in actions:
+            if not isinstance(action, dict):
+                continue
+            to_currency = str(action.get("to_currency") or "").upper()
+            amount = str(action.get("amount") or "")
+            if to_currency and amount:
+                currencies.append(f"{to_currency} {amount}")
+        if currencies:
+            return (
+                "해외 통화가 부족해 승인할 수 없습니다. "
+                f"KIS에서 {' · '.join(currencies)} 환전 후 계좌 동기화와 "
+                "새 주문 계획을 진행해 주세요."
+            )
+    return (
+        "해외 통화가 부족해 승인할 수 없습니다. "
+        "KIS에서 필요한 통화를 환전한 뒤 계좌 동기화와 새 주문 계획을 진행해 주세요."
+    )
 
 
 class DashboardServer(ThreadingHTTPServer):
@@ -559,6 +583,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         draft, snapshot, plan, risk, proposal = self._build_order_draft_for_analysis(
             analysis_id
         )
+        if draft.get("requires_foreign_exchange"):
+            raise ValueError(_foreign_exchange_required_message(draft))
         approval = self.server.store.approve_proposal(
             analysis_id, risk["id"], snapshot["id"], proposal
         )
@@ -646,7 +672,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             captured_at = datetime.fromisoformat(str(snapshot["captured_at"])).astimezone(
                 timezone.utc
             )
-            if now - captured_at > timedelta(minutes=30):
+            if now - captured_at > timedelta(minutes=APPROVAL_SNAPSHOT_MAX_AGE_MINUTES):
                 raise ValueError(
                     "계좌 정보가 오래되어 안전하게 승인할 수 없어요. "
                     "최신 잔고를 확인한 뒤 새 주문 계획을 만들어 주세요."

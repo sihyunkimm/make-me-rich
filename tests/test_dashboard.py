@@ -490,6 +490,36 @@ class DashboardHandlerTests(unittest.TestCase):
             reference_snapshot,
         )
 
+    def test_approval_rejects_foreign_exchange_before_saving_proposal(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        proposal = {
+            "status": "proposed",
+            "allocations": [{"symbol": "AAPL", "target_weight": 0.1}],
+        }
+        draft = {
+            "status": "BLOCKED",
+            "requires_foreign_exchange": True,
+            "foreign_exchange_actions": [
+                {
+                    "from_currency": "KRW",
+                    "to_currency": "USD",
+                    "amount": "100",
+                    "reason": "foreign_buy_shortfall",
+                }
+            ],
+        }
+        handler._build_order_draft_for_analysis = Mock(
+            return_value=(draft, {"id": 4}, {}, {"id": 9}, proposal)
+        )
+
+        with self.assertRaisesRegex(ValueError, "USD 100.*환전"):
+            handler._approve_latest_proposal(7)
+
+        handler.server.store.approve_proposal.assert_not_called()
+        handler.server.store.save_order_plan.assert_not_called()
+        handler.server.store.save_risk_evaluation.assert_not_called()
+
     def test_execution_approval_requires_matching_order_plan_risk(self):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.server = Mock()
