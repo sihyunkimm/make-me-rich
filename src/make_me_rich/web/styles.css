@@ -202,6 +202,21 @@ main { padding-bottom: 48px; }
   border-radius: 6px;
 }
 
+.dashboard-panel > *,
+.dashboard-panel :is(p, li, span, strong, a) {
+  min-width: 0;
+}
+
+.dashboard-panel :is(p, li, span, strong, a),
+.operation-history li,
+.analysis-history li,
+.order-history li,
+.research-items li,
+.audit-history li,
+.history li {
+  overflow-wrap: anywhere;
+}
+
 .panel-heading {
   min-height: 58px;
   padding: 12px 14px;
@@ -327,7 +342,7 @@ main { padding-bottom: 48px; }
 .ai-request-control { margin-top: 12px; display: grid; gap: 6px; color: #334139; font-size: 0.76rem; }
 .ai-request-control span { font-weight: 700; }
 .ai-request-control small { margin-left: 4px; color: var(--muted); font-weight: 400; }
-.ai-request-control textarea { width: 100%; min-height: 54px; resize: vertical; }
+.ai-request-control textarea { width: 100%; max-width: 100%; min-height: 54px; resize: vertical; }
 .risk-policy-panel .panel-heading { align-items: flex-start; }
 .risk-policy-panel #risk-policy-status { max-width: 140px; text-align: right; line-height: 1.35; }
 .risk-policy-panel #risk-policy-status[data-state="saving"] { color: var(--amber); }
@@ -361,9 +376,9 @@ main { padding-bottom: 48px; }
   min-width: 0;
   padding: 9px 10px;
   display: grid;
-  grid-template-columns: minmax(96px, 0.8fr) minmax(120px, 1fr) 76px;
+  grid-template-columns: minmax(76px, 0.8fr) minmax(64px, 1fr) 70px;
   align-items: center;
-  gap: 9px;
+  gap: 7px;
   background: #f7f9f7;
   border: 1px solid #e2e7e3;
   border-radius: 8px;
@@ -581,7 +596,7 @@ th:first-child, td:first-child { text-align: left; }
       "risk action"
       "allocation trend";
   }
-  .risk-policy-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .risk-policy-controls { grid-template-columns: 1fr; }
   .action-panel .proposal-allocations li { grid-template-columns: 0.7fr 0.8fr 0.55fr 2.4fr 0.7fr; }
   .action-panel .proposal-allocations li > span:nth-child(4),
   .action-panel .proposal-sources { grid-column: auto; }
@@ -590,6 +605,10 @@ th:first-child, td:first-child { text-align: left; }
   .action-panel .order-plan-orders li span:nth-child(4),
   .action-panel .order-plan-orders li span:nth-child(5) { grid-column: auto; text-align: right; }
   .action-panel .order-plan-orders li span:nth-child(6) { grid-column: 2 / -1; text-align: right; }
+  .proposal-approval { align-items: stretch; flex-direction: column; }
+  .proposal-approval p { max-width: none; text-align: left; }
+  .proposal-approval .workflow-feedback { width: 100%; max-width: none; flex-basis: auto; }
+  .approval-buttons { justify-content: flex-end; }
 }
 
 @media (max-width: 680px) {
@@ -645,11 +664,10 @@ th:first-child, td:first-child { text-align: left; }
   .risk-appetite-control { align-items: stretch; flex-direction: column; }
   .risk-policy-control { grid-template-columns: 1fr; gap: 5px; }
   .risk-policy-control .percent-input { justify-content: flex-end; }
-  .proposal-approval { align-items: stretch; flex-direction: column; }
-  .proposal-approval p { text-align: left; }
-  .proposal-approval .workflow-feedback { width: 100%; max-width: none; flex-basis: auto; }
   .approval-buttons { justify-content: stretch; }
   .approval-buttons button { flex: 1; }
+  .automation-settings { align-items: stretch; flex-wrap: wrap; }
+  .automation-settings #automation-status { width: 100%; margin-left: 0; text-align: left; }
   .analysis-history li { grid-template-columns: 1fr auto auto; gap: 7px 12px; }
   .analysis-history li > span:last-child { grid-column: 1 / -1; }
   .risk-result { flex-direction: column; gap: 8px; }

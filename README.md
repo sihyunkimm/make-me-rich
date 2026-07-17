@@ -46,13 +46,14 @@ AI는 시장 데이터, 뉴스, 공시, 환율, 컨센서스와 계좌 상태를
 
 ## 원클릭 실행과 테스트
 
-Windows에서는 루트 폴더의 배치 파일을 더블클릭해 바로 실행할 수 있습니다.
+루트 폴더의 운영체제별 런처는 `.venv`가 없으면 자동으로 만들고, 로컬 대시보드·주문 감시·자동 운용을 함께 시작한 뒤 브라우저를 엽니다. 대시보드는 `http://127.0.0.1:8765/`에서 열립니다.
 
-- `start_make_me_rich.bat`: 평소에 실행할 유일한 파일입니다. `.venv`가 없으면 자동으로 만들고, 로컬 대시보드·주문 감시·자동 운용을 함께 시작한 뒤 브라우저를 엽니다. 대시보드는 `http://127.0.0.1:8765/`에서 열립니다.
+- Windows: `start_make_me_rich.bat`를 더블클릭하거나 명령 프롬프트에서 실행합니다.
+- Linux: 최초 한 번 `chmod +x start_make_me_rich.sh`를 실행한 뒤 `./start_make_me_rich.sh`를 실행합니다.
 
-백신 오탐을 줄이기 위해 런처는 PowerShell 우회 실행이나 숨김 실행을 사용하지 않습니다. 브라우저 자동 열기는 로컬 포트가 준비될 때까지 기다리는 작은 Python 헬퍼(`scripts/windows/open_dashboard.py`)가 담당합니다.
+백신 오탐을 줄이기 위해 Windows 런처는 PowerShell 우회 실행이나 숨김 실행을 사용하지 않습니다. 브라우저 자동 열기는 로컬 포트가 준비될 때까지 기다리는 공통 Python 헬퍼(`scripts/open_dashboard.py`)가 담당합니다.
 
-다른 포트로 실행하려면 명령 프롬프트에서 예를 들어 `set MMR_PORT=8770`을 지정한 뒤 `start_make_me_rich.bat`를 실행하세요.
+다른 포트는 Windows에서 `set MMR_PORT=8770`, Linux에서 `MMR_PORT=8770 ./start_make_me_rich.sh`로 지정할 수 있습니다.
 
 ```powershell
 Copy-Item .env.example .env
@@ -66,7 +67,7 @@ python scripts/kis_check.py overseas-balance --exchange NASD --currency USD
 
 해외 잔고는 KIS 거래소 코드와 거래 통화를 지정합니다. 미국 모의투자는 `NASD`, `NYSE`, `AMEX`를 각각 조회해야 합니다.
 
-평소에는 `start_make_me_rich.bat` 하나만 실행하면 됩니다. 화면과 백그라운드 워커가 함께 시작되며, 창을 닫을 때까지 주문 감시와 자동 운용을 계속합니다.
+평소에는 운영체제에 맞는 루트 런처 하나만 실행하면 됩니다. 화면과 백그라운드 워커가 함께 시작되며, 창을 닫거나 `Ctrl+C`를 누를 때까지 주문 감시와 자동 운용을 계속합니다.
 
 ## 계좌 스냅샷과 관리 페이지
 
@@ -113,7 +114,7 @@ python scripts/kis_check.py analyze
 python scripts/kis_check.py paper-submit
 ```
 
-24시간 운용은 `start_make_me_rich.bat` 창을 켜 둔 채로 사용하세요. 주문 감시는 계좌 스냅샷을 반복 저장하지 않고, 체결 대조와 승인된 주문 제출만 반복합니다. 국내·해외 주문이 함께 승인되어 있어도 현재 정규장인 시장의 주문만 제출하고, 닫힌 시장의 주문은 `RISK_APPROVED` 상태로 대기시킵니다.
+24시간 운용은 루트 런처를 실행한 터미널을 켜 둔 채로 사용하세요. 주문 감시는 계좌 스냅샷을 반복 저장하지 않고, 체결 대조와 승인된 주문 제출만 반복합니다. 국내·해외 주문이 함께 승인되어 있어도 현재 정규장인 시장의 주문만 제출하고, 닫힌 시장의 주문은 `RISK_APPROVED` 상태로 대기시킵니다.
 
 ```powershell
 python scripts/kis_check.py monitor

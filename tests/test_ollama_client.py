@@ -80,6 +80,53 @@ class OllamaClientTests(unittest.TestCase):
         self.assertEqual("hold", analysis["result"]["decision"])
         self.assertEqual("2026-07-04T00:00:00Z", analysis["response_id"])
 
+    def test_single_json_code_fence_is_tolerated(self):
+        result = {
+            "decision": "hold",
+            "summary": "시장 데이터가 없습니다.",
+            "confidence": 0.9,
+            "observations": [],
+            "risks": [],
+            "data_gaps": ["시장 데이터"],
+            "proposal": self.empty_proposal(),
+        }
+        self.client._request_json = Mock(
+            return_value={
+                "model": "qwen3:8b",
+                "message": {
+                    "role": "assistant",
+                    "content": f"```json\n{json.dumps(result)}\n```",
+                },
+            }
+        )
+
+        analysis = self.client.analyze_snapshot({"id": 1, "positions": []})
+
+        self.assertEqual("hold", analysis["result"]["decision"])
+
+    def test_prose_around_json_is_still_rejected(self):
+        result = {
+            "decision": "hold",
+            "summary": "시장 데이터가 없습니다.",
+            "confidence": 0.9,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": self.empty_proposal(),
+        }
+        self.client._request_json = Mock(
+            return_value={
+                "model": "qwen3:8b",
+                "message": {
+                    "role": "assistant",
+                    "content": f"결과입니다. {json.dumps(result)}",
+                },
+            }
+        )
+
+        with self.assertRaisesRegex(OllamaApiError, "유효한 분석 JSON"):
+            self.client.analyze_snapshot({"id": 1, "positions": []})
+
     def test_user_request_is_sent_with_analysis_input(self):
         result = {
             "decision": "hold",
@@ -104,6 +151,7 @@ class OllamaClientTests(unittest.TestCase):
         payload = self.client._request_json.call_args.args[0]
         analysis_input = json.loads(payload["messages"][1]["content"])
         self.assertEqual("keep more cash", analysis_input["user_request"])
+        self.assertEqual("user_defined", analysis_input["request_mode"])
         self.assertFalse(analysis_input["proposal_required"])
         self.assertNotIn("user_request_guidance", analysis_input)
         self.assertIn(
@@ -439,6 +487,22 @@ class OllamaClientTests(unittest.TestCase):
         analysis_input = json.loads(payload["messages"][1]["content"])
         self.assertTrue(analysis_input["proposal_required"])
         self.assertIn("스스로 구성", analysis_input["planning_goal"])
+        self.assertEqual("default", analysis_input["request_mode"])
+        self.assertIn("사용자 추가 요청 없음", analysis_input["user_request"])
+        self.assertIn("JSON object only", analysis_input["output_contract"]["response_type"])
+        self.assertEqual(
+            [
+                "decision",
+                "summary",
+                "confidence",
+                "observations",
+                "risks",
+                "data_gaps",
+                "proposal",
+            ],
+            analysis_input["output_contract"]["required_top_level_keys"],
+        )
+        self.assertIn("Markdown 코드 블록", payload["messages"][0]["content"])
 
     def test_user_request_bucket_weights_are_validated(self):
         source_url = "https://apiportal.koreainvestment.com/"

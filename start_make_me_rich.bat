@@ -10,7 +10,7 @@ call "scripts\windows\ensure_venv.bat"
 if errorlevel 1 goto failed
 
 set "PYTHONPATH=src"
-start "Make Me Rich browser opener" ".venv\Scripts\python.exe" scripts\windows\open_dashboard.py "%MMR_HOST%" "%MMR_PORT%"
+start "Make Me Rich browser opener" ".venv\Scripts\python.exe" scripts\open_dashboard.py "%MMR_HOST%" "%MMR_PORT%"
 
 echo.
 echo Starting Make Me Rich.

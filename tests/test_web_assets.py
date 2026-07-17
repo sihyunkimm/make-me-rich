@@ -35,6 +35,21 @@ class WebAssetTests(unittest.TestCase):
         self.assertIn('"risk action action"\n    "allocation trend trend"', styles)
         self.assertIn('"risk"\n      "action"\n      "allocation"', styles)
 
+    def test_dashboard_panels_contain_long_dynamic_content(self):
+        styles = (WEB_ROOT / "styles.css").read_text(encoding="utf-8")
+        self.assertIn(".dashboard-panel > *", styles)
+        self.assertIn("overflow-wrap: anywhere", styles)
+        responsive = styles[styles.index("@media (max-width: 1180px)") :]
+        self.assertIn(
+            ".proposal-approval { align-items: stretch; flex-direction: column; }",
+            responsive,
+        )
+        self.assertIn(
+            ".proposal-approval .workflow-feedback { width: 100%; max-width: none; flex-basis: auto; }",
+            responsive,
+        )
+        self.assertIn(".risk-policy-controls { grid-template-columns: 1fr; }", responsive)
+
     def test_html_ids_are_unique_and_connected_to_script(self):
         ids = re.findall(r'id="([^"]+)"', self.html)
         self.assertEqual(len(ids), len(set(ids)))

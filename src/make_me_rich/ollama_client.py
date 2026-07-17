@@ -218,7 +218,15 @@ class OllamaClient:
             response_schema["properties"]["proposal"]["properties"]["allocations"][
                 "minItems"
             ] = 1
-        user_request_constraints = self._parse_user_request_constraints(user_request)
+        normalized_user_request = str(user_request or "").strip()
+        request_mode = "user_defined" if normalized_user_request else "default"
+        effective_user_request = normalized_user_request or (
+            "사용자 추가 요청 없음. risk_constraints와 허용 후보만 사용해 실행 가능한 "
+            "분산 목표 포트폴리오를 스스로 구성한다."
+        )
+        user_request_constraints = self._parse_user_request_constraints(
+            normalized_user_request
+        )
         analysis_input = {
             "analysis_mode": analysis_mode,
             "account_snapshot": self._compact_account_snapshot(
@@ -227,7 +235,8 @@ class OllamaClient:
             "research_context": research_context,
             "risk_constraints": risk_constraints,
             "risk_feedback": risk_feedback,
-            "user_request": user_request,
+            "request_mode": request_mode,
+            "user_request": effective_user_request,
             "user_request_constraints": user_request_constraints,
             "format_feedback": format_feedback,
             "proposal_required": proposal_required,
@@ -240,8 +249,32 @@ class OllamaClient:
                 if proposal_required
                 else None
             ),
+            "output_contract": {
+                "response_type": "JSON object only; no markdown or prose outside JSON",
+                "required_top_level_keys": [
+                    "decision",
+                    "summary",
+                    "confidence",
+                    "observations",
+                    "risks",
+                    "data_gaps",
+                    "proposal",
+                ],
+                "when_proposal_required": (
+                    "decision must be review, proposal.status must be proposed, and "
+                    "proposal.allocations must contain at least one item"
+                ),
+                "final_checks": [
+                    "copy symbol, market, and currency from the same input row",
+                    "use only input source URLs",
+                    "make allocation target_weight plus cash_weight equal exactly 1",
+                    "return every required key even when its array is empty",
+                ],
+            },
         }
         instructions = (
+                    "응답은 제공된 format JSON schema를 만족하는 JSON 객체 하나만 반환한다. "
+                    "Markdown 코드 블록이나 JSON 밖의 설명을 절대 추가하지 않는다. "
                     "당신은 읽기 전용 포트폴리오 리스크 분석가다. 제공된 계좌 스냅샷만 사용한다. "
                     "자료에 없는 시장 상황, 뉴스, 가격 전망을 만들지 않는다. 주문이나 매수·매도 지시를 "
                     "생성하지 않는다. proposal_required가 false인 분석에서는 hold 또는 review 중 하나를 "
@@ -263,7 +296,8 @@ class OllamaClient:
                     "결과는 한국어로 작성한다."
         )
         instructions += (
-            " Respect user_request only when it does not conflict with account data, "
+            " Treat request_mode=default as a complete planning request, not as a missing "
+            "instruction. Respect user_request only when it does not conflict with account data, "
             "research context, or risk constraints. If format_feedback is present, "
             "correct the listed error and return the complete JSON response again. "
             "account_snapshot.position_columns describes each compact position row. "
@@ -290,7 +324,8 @@ class OllamaClient:
             "is true, the task is not complete until proposal.status is proposed and "
             "allocations contains a valid target portfolio. Available KIS quotes are "
             "sufficient for a basic allocation proposal; report remaining data gaps "
-            "without replacing the proposal with status none. 사용자의 추가 요구사항이 비어 있어도 "
+            "without replacing the proposal with status none. Follow output_contract as a final "
+            "checklist before responding. request_mode가 default이면 추가 질문이나 요청 거절 없이 "
             "planning_goal과 risk_constraints를 기준으로 스스로 종목과 비중을 선택한다."
         )
         response = self._request_json(
@@ -315,7 +350,7 @@ class OllamaClient:
         )
         text = self._extract_output_text(response)
         try:
-            result = json.loads(text)
+            result = self._decode_analysis_json(text)
         except json.JSONDecodeError as exc:
             raise OllamaApiError("Ollama가 유효한 분석 JSON을 반환하지 않았습니다.") from exc
         self._normalize_proposal_instruments(result, allowed_positions)
@@ -328,6 +363,16 @@ class OllamaClient:
         )
         response_id = response.get("created_at") or response.get("model")
         return {"response_id": response_id, "model": self.settings.model, "result": result}
+
+    @staticmethod
+    def _decode_analysis_json(text: str) -> Any:
+        stripped = text.strip()
+        fenced = re.fullmatch(
+            r"```(?:json)?\s*(.*?)\s*```",
+            stripped,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        return json.loads(fenced.group(1) if fenced else stripped)
 
     @staticmethod
     def _parse_user_request_constraints(user_request: str) -> dict[str, Any]:
