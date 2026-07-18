@@ -287,7 +287,8 @@ class OllamaClient:
                     "연구 항목은 source가 명시된 내용만 근거로 사용하고 사실과 요약을 구분한다. "
                     "충분한 근거가 있을 때만 현재 보유 종목 또는 eligible_for_proposal이 true인 "
                     "후보 종목에 한정한 목표 비중을 proposal로 제안한다. 입력에 없는 종목을 추가하지 "
-                    "않으며 각 제안은 입력에 있는 source URL을 근거로 포함한다. "
+                    "않는다. risk_constraints.require_source_attribution이 true이면 각 제안은 "
+                    "입력에 있는 source URL을 근거로 포함한다. "
                     "제안이 없으면 proposal.status를 none, allocations를 빈 배열로 작성한다. "
                     "risk_feedback이 있으면 이전 제안이 사전 검사에서 막힌 이유다. 같은 위반을 반복하지 말고 "
                     "risk_constraints 안에서 목표 비중과 현금 비중을 수정한 새 제안을 작성한다. "
@@ -305,6 +306,8 @@ class OllamaClient:
             "response schema enum. Copy market and currency from the same row; do not "
             "infer or change them. Use only URLs listed in market_data_sources or the "
             "research context as source_urls. "
+            "When risk_constraints.require_source_attribution is true, every allocation "
+            "must include at least one verified source URL. "
             "A quote_status of deferred_until_selected means the symbol is still eligible; "
             "its live quote will be fetched automatically if selected. "
             "Never put cash, deposits, settlement products, or any symbol outside that "
@@ -360,6 +363,9 @@ class OllamaClient:
             research_context,
             proposal_required,
             user_request_constraints,
+            require_source_attribution=bool(
+                (risk_constraints or {}).get("require_source_attribution", True)
+            ),
         )
         response_id = response.get("created_at") or response.get("model")
         return {"response_id": response_id, "model": self.settings.model, "result": result}
@@ -559,6 +565,7 @@ class OllamaClient:
         research_context: dict[str, Any] | None = None,
         proposal_required: bool = False,
         user_request_constraints: dict[str, Any] | None = None,
+        require_source_attribution: bool = True,
     ) -> None:
         if not isinstance(result, dict):
             raise OllamaApiError("Ollama 분석 결과가 객체가 아닙니다.")
@@ -601,7 +608,12 @@ class OllamaClient:
         if isinstance(proposal, dict) and proposal.get("status") == "proposed":
             if result["decision"] != "review":
                 raise OllamaApiError("목표 포트폴리오 제안은 review 판단이어야 합니다.")
-        OllamaClient._validate_proposal(proposal, snapshot or {}, research_context)
+        OllamaClient._validate_proposal(
+            proposal,
+            snapshot or {},
+            research_context,
+            require_source_attribution=require_source_attribution,
+        )
         OllamaClient._validate_user_request_constraints(
             proposal,
             snapshot or {},
@@ -613,6 +625,8 @@ class OllamaClient:
         proposal: Any,
         snapshot: dict[str, Any],
         research_context: dict[str, Any] | None,
+        *,
+        require_source_attribution: bool = True,
     ) -> None:
         if not isinstance(proposal, dict) or proposal.get("status") not in {
             "none",
@@ -680,14 +694,12 @@ class OllamaClient:
                 raise OllamaApiError(f"{symbol} 시장 또는 통화가 계좌 정보와 다릅니다.")
             if not isinstance(allocation.get("rationale"), str):
                 raise OllamaApiError(f"{symbol} 제안 근거가 올바르지 않습니다.")
-            if (
-                not isinstance(source_urls, list)
-                or not source_urls
-                or any(
-                    not isinstance(url, str) or url not in allowed_sources
-                    for url in source_urls
-                )
+            if not isinstance(source_urls, list) or any(
+                not isinstance(url, str) or url not in allowed_sources
+                for url in source_urls
             ):
+                raise OllamaApiError(f"{symbol} 제안에 확인되지 않은 출처가 있습니다.")
+            if require_source_attribution and not source_urls:
                 raise OllamaApiError(f"{symbol} 제안에 확인되지 않은 출처가 있습니다.")
             symbols.add(symbol)
             total_weight += float(weight)

@@ -21,7 +21,10 @@ def cancel_orders_from_previous_run(
         )
 
     cancel_requested = []
-    for order in store.orders_in_states(("SUBMITTED", "PARTIALLY_FILLED")):
+    active_orders = store.orders_in_states(("SUBMITTED", "PARTIALLY_FILLED"))
+    skipped_live_orders = active_orders if environment != "paper" else []
+    orders_to_cancel = [] if skipped_live_orders else active_orders
+    for order in orders_to_cancel:
         client.cancel_order(order)
         cancel_requested.append(
             store.transition_order(
@@ -33,6 +36,8 @@ def cancel_orders_from_previous_run(
         "reconciliation": reconciliation,
         "discarded_order_count": len(discarded),
         "cancel_requested_order_count": len(cancel_requested),
+        "skipped_live_order_count": len(skipped_live_orders),
         "discarded_orders": discarded,
         "cancel_requested_orders": cancel_requested,
+        "skipped_live_orders": skipped_live_orders,
     }

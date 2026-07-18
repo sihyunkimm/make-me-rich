@@ -51,9 +51,37 @@ class OrderCleanupTests(unittest.TestCase):
             ),
             self.assertRaisesRegex(RuntimeError, "취소 실패"),
         ):
-            cancel_orders_from_previous_run(store, client, "live")
+            cancel_orders_from_previous_run(store, client, "paper")
 
         store.transition_order.assert_not_called()
+
+    def test_live_environment_never_requests_broker_cancellation(self):
+        store = Mock()
+        store.quarantine_stale_submitting_orders.return_value = []
+        submitted = {
+            "id": 2,
+            "state": "SUBMITTED",
+            "submitted_at": "2026-07-18T14:00:00+00:00",
+            "symbol": "AAPL",
+            "market": "NASD",
+        }
+        store.orders_in_state.return_value = []
+        store.orders_in_states.side_effect = [[submitted], [submitted]]
+        client = Mock()
+        client.get_order_history.return_value = []
+
+        with patch(
+            "make_me_rich.reconciliation.datetime"
+        ) as mocked_datetime:
+            mocked_datetime.now.return_value = datetime(
+                2026, 7, 18, 15, 0, tzinfo=timezone.utc
+            )
+            mocked_datetime.fromisoformat.side_effect = datetime.fromisoformat
+            result = cancel_orders_from_previous_run(store, client, "live")
+
+        client.cancel_order.assert_not_called()
+        store.transition_order.assert_not_called()
+        self.assertEqual(1, result["skipped_live_order_count"])
 
     def test_previous_session_order_is_expired_without_cancel_request(self):
         old_order = {

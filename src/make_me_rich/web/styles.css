@@ -379,6 +379,7 @@ main { padding-bottom: 48px; }
   border: 1px solid #e2e7e3;
   border-radius: 8px;
 }
+.risk-policy-control.integer { grid-template-columns: minmax(120px, 1fr) 82px; }
 .risk-policy-control label { color: #334139; font-size: 0.72rem; line-height: 1.35; }
 .risk-policy-control input[type="range"] { width: 100%; accent-color: var(--green); }
 .risk-policy-control .percent-input {
@@ -401,6 +402,21 @@ main { padding-bottom: 48px; }
   font-size: 0.74rem;
   text-align: right;
 }
+.risk-policy-toggle {
+  min-height: 36px;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #334139;
+  font-size: 0.72rem;
+}
+.risk-policy-toggle input { accent-color: var(--green); }
+.fixed-constraints { margin: 0 14px 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.fixed-constraints h3 { margin: 0 0 8px; font-size: 0.76rem; }
+.fixed-constraints dl { margin: 0; display: grid; grid-template-columns: minmax(82px, auto) 1fr; gap: 5px 10px; font-size: 0.7rem; line-height: 1.4; }
+.fixed-constraints dt { color: var(--muted); }
+.fixed-constraints dd { min-width: 0; margin: 0; color: #334139; overflow-wrap: anywhere; }
 .proposal-approval {
   margin-top: 12px;
   padding-top: 14px;

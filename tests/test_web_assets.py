@@ -27,6 +27,7 @@ class WebAssetTests(unittest.TestCase):
             "account-action-feedback",
             "plan-workflow-steps",
             "sync-feedback",
+            "fixed-constraint-list",
         ):
             self.assertEqual(1, self.html.count(f'id="{element_id}"'))
 
@@ -66,8 +67,35 @@ class WebAssetTests(unittest.TestCase):
             "account-action-feedback",
             "plan-workflow-steps",
             "sync-feedback",
+            "fixed-constraint-list",
         ):
             self.assertIn(f'querySelector("#{element_id}")', self.script)
+
+    def test_all_enforced_risk_settings_are_visible(self):
+        for key in (
+            "max_position_weight",
+            "max_country_weight",
+            "max_currency_weight",
+            "min_cash_weight",
+            "max_daily_turnover",
+            "max_daily_loss",
+            "max_drawdown",
+            "max_orders_per_trading_day",
+            "max_quote_age_seconds",
+            "require_fresh_quote",
+            "require_source_attribution",
+        ):
+            self.assertIn(f'key: "{key}"', self.script)
+        self.assertIn("고정 실행 조건", self.html)
+        self.assertIn("fixed_constraints", self.script)
+        self.assertNotRegex(
+            self.script,
+            r'max_orders_per_trading_day[^\n]+max:',
+        )
+        self.assertNotRegex(
+            self.script,
+            r'max_quote_age_seconds[^\n]+max:',
+        )
 
     def test_portfolio_change_uses_one_combined_approval_endpoint(self):
         self.assertIn('fetch("/api/portfolio-changes/approve"', self.script)

@@ -29,6 +29,11 @@ def submit_ready_orders(
     *,
     strict: bool = False,
 ) -> dict[str, Any]:
+    if environment != "paper":
+        message = "실계좌 주문은 지원하지 않아 제출을 건너뜁니다."
+        if strict:
+            raise KisApiError(message)
+        return _skipped(message)
 
     control = store.order_submission_control()
     if not control["orders_enabled"]:

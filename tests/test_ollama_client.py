@@ -877,6 +877,45 @@ class OllamaClientTests(unittest.TestCase):
             {"items": [{"source": {"url": "https://example.com/filing"}}]},
         )
 
+    def test_source_attribution_policy_can_be_disabled(self):
+        result = {
+            "decision": "review",
+            "summary": "출처 없이 비중만 검토합니다.",
+            "confidence": 0.5,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": {
+                "status": "proposed",
+                "cash_weight": 0.9,
+                "allocations": [
+                    {
+                        "symbol": "005930",
+                        "market": "KRX",
+                        "currency": "KRW",
+                        "target_weight": 0.1,
+                        "rationale": "사용자 정책에 따른 비중",
+                        "source_urls": [],
+                    }
+                ],
+            },
+        }
+
+        self.client._validate_analysis_result(
+            result,
+            {
+                "positions": [
+                    {
+                        "pdno": "005930",
+                        "hldg_qty": "1",
+                        "market": "KRX",
+                        "currency": "KRW",
+                    }
+                ]
+            },
+            require_source_attribution=False,
+        )
+
     def test_rejects_proposal_for_unknown_symbol(self):
         result = {
             "decision": "review",

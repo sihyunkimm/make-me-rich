@@ -85,15 +85,15 @@ class MonitorTests(unittest.TestCase):
         store.save_balance.assert_called_once_with(balance, "paper")
         store.complete_operation.assert_called_once_with(4, snapshot_id=8)
 
-    def test_live_cycle_reconciles_then_submits_ready_orders(self):
+    def test_live_cycle_passes_environment_to_submission_guard(self):
         store = Mock()
         store.orders_in_states.return_value = [{"state": "RISK_APPROVED"}]
         store.start_operation.return_value = 4
         client = Mock()
         submission = {
             "submitted_orders": [],
-            "waiting_orders": [{"market": "NASD"}],
-            "skipped_reason": None,
+            "waiting_orders": [],
+            "skipped_reason": "실계좌 주문은 지원하지 않아 제출을 건너뜁니다.",
         }
         with (
             patch(

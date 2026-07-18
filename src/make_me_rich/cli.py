@@ -951,6 +951,11 @@ def _run_application(args: argparse.Namespace) -> None:
             f"미제출 취소 {cleanup['discarded_order_count']}건 · "
             f"KIS 취소 요청 {cleanup['cancel_requested_order_count']}건"
         )
+    if cleanup["skipped_live_order_count"]:
+        print(
+            "실계좌 읽기 전용 모드: 활성 주문 "
+            f"{cleanup['skipped_live_order_count']}건의 취소 요청을 건너뜁니다."
+        )
     server = create_dashboard_server(
         args.db,
         args.host,

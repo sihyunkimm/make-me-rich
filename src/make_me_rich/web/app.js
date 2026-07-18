@@ -29,6 +29,7 @@ const elements = {
   riskAppetite: document.querySelector("#risk-appetite"),
   riskPolicyStatus: document.querySelector("#risk-policy-status"),
   riskPolicyControls: document.querySelector("#risk-policy-controls"),
+  fixedConstraintList: document.querySelector("#fixed-constraint-list"),
   analysisMeta: document.querySelector("#analysis-meta"),
   analysisDecision: document.querySelector("#analysis-decision"),
   analysisSummary: document.querySelector("#analysis-summary"),
@@ -153,11 +154,19 @@ let riskPolicyValues = {};
 let riskPolicyAppetite = "default";
 let riskPolicySaveTimer = null;
 const riskPolicyFields = [
-  { key: "max_position_weight", label: "한 종목 최대", min: 0, max: 100, step: 0.5 },
-  { key: "max_country_weight", label: "한 국가 최대", min: 0, max: 100, step: 1 },
-  { key: "max_currency_weight", label: "한 통화 최대", min: 0, max: 100, step: 1 },
-  { key: "min_cash_weight", label: "최소 현금", min: 0, max: 100, step: 0.5 },
-  { key: "max_daily_turnover", label: "하루 매매 한도", min: 0, max: 100, step: 1 },
+  { key: "max_position_weight", label: "한 종목 최대", type: "ratio", min: 0, max: 100, step: 0.5, unit: "%" },
+  { key: "max_country_weight", label: "한 국가 최대", type: "ratio", min: 0, max: 100, step: 1, unit: "%" },
+  { key: "max_currency_weight", label: "한 통화 최대", type: "ratio", min: 0, max: 100, step: 1, unit: "%" },
+  { key: "min_cash_weight", label: "최소 현금", type: "ratio", min: 0, max: 100, step: 0.5, unit: "%" },
+  { key: "max_daily_turnover", label: "하루 매매 한도", type: "ratio", min: 0, max: 100, step: 1, unit: "%" },
+  { key: "max_daily_loss", label: "하루 손실 한도", type: "ratio", min: 0, max: 100, step: 0.5, unit: "%" },
+  { key: "max_drawdown", label: "최대 낙폭", type: "ratio", min: 0, max: 100, step: 0.5, unit: "%" },
+  { key: "max_orders_per_trading_day", label: "하루 주문 수", type: "integer", min: 0, step: 1, unit: "건" },
+  { key: "max_quote_age_seconds", label: "시세 최대 나이", type: "integer", min: 1, step: 1, unit: "초" },
+];
+const riskPolicyToggles = [
+  { key: "require_fresh_quote", label: "최신 시세 필수" },
+  { key: "require_source_attribution", label: "제안 근거 출처 필수" },
 ];
 
 function prepareCanvas(canvas) {
@@ -401,7 +410,9 @@ function renderRiskPolicy(policy) {
   }
   elements.riskPolicyControls.replaceChildren();
   for (const field of riskPolicyFields) {
-    const value = percentFromRatio(riskPolicyValues[field.key]);
+    const value = field.type === "ratio"
+      ? percentFromRatio(riskPolicyValues[field.key])
+      : Number(riskPolicyValues[field.key] || 0);
     const row = document.createElement("div");
     row.className = "risk-policy-control";
 
@@ -409,41 +420,75 @@ function renderRiskPolicy(policy) {
     label.htmlFor = `risk-policy-${field.key}`;
     label.textContent = field.label;
 
-    const range = document.createElement("input");
-    range.id = `risk-policy-${field.key}`;
-    range.type = "range";
-    range.min = String(field.min);
-    range.max = String(field.max);
-    range.step = String(field.step);
-    range.value = String(value);
+    const range = field.type === "ratio" ? document.createElement("input") : null;
+    if (range) {
+      range.id = `risk-policy-${field.key}`;
+      range.type = "range";
+      range.min = String(field.min);
+      range.max = String(field.max);
+      range.step = String(field.step);
+      range.value = String(value);
+    } else {
+      row.classList.add("integer");
+    }
 
     const numberWrap = document.createElement("div");
     numberWrap.className = "percent-input";
     const input = document.createElement("input");
     input.type = "number";
+    if (!range) input.id = `risk-policy-${field.key}`;
     input.min = String(field.min);
-    input.max = String(field.max);
+    if (field.max !== undefined) input.max = String(field.max);
     input.step = String(field.step);
     input.value = String(value);
     const suffix = document.createElement("span");
-    suffix.textContent = "%";
+    suffix.textContent = field.unit;
     numberWrap.append(input, suffix);
 
     const update = (rawValue) => {
-      const numeric = Math.min(field.max, Math.max(field.min, Number(rawValue || 0)));
-      range.value = String(numeric);
+      const minimum = Math.max(field.min, Number(rawValue || 0));
+      const numeric = field.max === undefined ? minimum : Math.min(field.max, minimum);
+      if (range) range.value = String(numeric);
       input.value = String(numeric);
-      riskPolicyValues[field.key] = ratioFromPercent(numeric);
+      riskPolicyValues[field.key] = field.type === "ratio"
+        ? ratioFromPercent(numeric)
+        : Math.round(numeric);
       scheduleRiskPolicySave();
     };
-    range.addEventListener("input", () => update(range.value));
+    if (range) range.addEventListener("input", () => update(range.value));
     input.addEventListener("change", () => update(input.value));
     input.addEventListener("keydown", (event) => {
       if (event.key === "Enter") input.blur();
     });
 
-    row.append(label, range, numberWrap);
+    row.append(label);
+    if (range) row.append(range);
+    row.append(numberWrap);
     elements.riskPolicyControls.append(row);
+  }
+  for (const field of riskPolicyToggles) {
+    const label = document.createElement("label");
+    label.className = "risk-policy-toggle";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = Boolean(riskPolicyValues[field.key]);
+    input.addEventListener("change", () => {
+      riskPolicyValues[field.key] = input.checked;
+      scheduleRiskPolicySave();
+    });
+    const text = document.createElement("span");
+    text.textContent = field.label;
+    label.append(input, text);
+    elements.riskPolicyControls.append(label);
+  }
+
+  elements.fixedConstraintList.replaceChildren();
+  for (const constraint of policy?.fixed_constraints || []) {
+    const term = document.createElement("dt");
+    term.textContent = constraint.label || "조건";
+    const detail = document.createElement("dd");
+    detail.textContent = constraint.value || "-";
+    elements.fixedConstraintList.append(term, detail);
   }
 }
 

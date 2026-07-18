@@ -38,7 +38,7 @@ allow_ai_policy_changes = false
 
 
 class DashboardHandlerTests(unittest.TestCase):
-    def test_risk_policy_payload_returns_editable_ratios(self):
+    def test_risk_policy_payload_exposes_every_enforced_policy(self):
         with TemporaryDirectory() as temporary_directory:
             policy_path = Path(temporary_directory) / "risk.toml"
             policy_path.write_text(RISK_POLICY_TEXT, encoding="utf-8")
@@ -49,7 +49,16 @@ class DashboardHandlerTests(unittest.TestCase):
             payload = handler._risk_policy_payload()
 
         self.assertEqual(0.10, payload["values"]["max_position_weight"])
-        self.assertNotIn("max_daily_loss", payload["values"])
+        self.assertEqual(0.02, payload["values"]["max_daily_loss"])
+        self.assertEqual(0.10, payload["values"]["max_drawdown"])
+        self.assertEqual(10, payload["values"]["max_orders_per_trading_day"])
+        self.assertEqual(30, payload["values"]["max_quote_age_seconds"])
+        self.assertTrue(payload["values"]["require_fresh_quote"])
+        self.assertTrue(payload["values"]["require_source_attribution"])
+        self.assertIn(
+            {"label": "주문 환경", "value": "KIS 모의투자만"},
+            payload["fixed_constraints"],
+        )
         self.assertEqual("default", payload["investment_appetite"])
 
     def test_update_risk_policy_persists_ratio_changes(self):
@@ -64,6 +73,10 @@ class DashboardHandlerTests(unittest.TestCase):
                 {
                     "values": {
                         "max_position_weight": 0.12,
+                        "max_orders_per_trading_day": 15,
+                        "max_quote_age_seconds": 90,
+                        "require_fresh_quote": False,
+                        "require_source_attribution": False,
                     }
                 }
             )
@@ -71,6 +84,10 @@ class DashboardHandlerTests(unittest.TestCase):
             policy = RiskPolicy.from_toml(policy_path)
             self.assertEqual(0.12, policy.max_position_weight)
             self.assertEqual(0.02, policy.max_daily_loss)
+            self.assertEqual(15, policy.max_orders_per_trading_day)
+            self.assertEqual(90, policy.max_quote_age_seconds)
+            self.assertFalse(policy.require_fresh_quote)
+            self.assertFalse(policy.require_source_attribution)
             self.assertEqual(0.12, payload["values"]["max_position_weight"])
 
     def test_update_risk_policy_applies_investment_appetite_preset(self):

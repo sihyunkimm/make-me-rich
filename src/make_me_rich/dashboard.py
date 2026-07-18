@@ -31,11 +31,17 @@ APPROVAL_SNAPSHOT_MAX_AGE_MINUTES = 30
 STALE_OPERATION_MAX_AGE_MINUTES = 30
 
 EDITABLE_RISK_POLICY_FIELDS = {
-    "max_position_weight": ("portfolio", "max_position_weight"),
-    "max_country_weight": ("portfolio", "max_country_weight"),
-    "max_currency_weight": ("portfolio", "max_currency_weight"),
-    "min_cash_weight": ("portfolio", "min_cash_weight"),
-    "max_daily_turnover": ("trading", "max_daily_turnover"),
+    "max_position_weight": "ratio",
+    "max_country_weight": "ratio",
+    "max_currency_weight": "ratio",
+    "min_cash_weight": "ratio",
+    "max_daily_turnover": "ratio",
+    "max_daily_loss": "ratio",
+    "max_drawdown": "ratio",
+    "max_orders_per_trading_day": "integer",
+    "max_quote_age_seconds": "integer",
+    "require_fresh_quote": "boolean",
+    "require_source_attribution": "boolean",
 }
 
 INVESTMENT_APPETITE_PRESETS = {
@@ -441,6 +447,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 key: getattr(policy, key)
                 for key in EDITABLE_RISK_POLICY_FIELDS
             },
+            "fixed_constraints": [
+                {
+                    "label": "제안 종목",
+                    "value": "현재 보유 종목과 설정·내장 기본 후보군",
+                },
+                {"label": "주문 환경", "value": "KIS 모의투자만"},
+                {"label": "주문 방식", "value": "지정가, 정수 수량"},
+                {
+                    "label": "승인 계좌정보",
+                    "value": f"{APPROVAL_SNAPSHOT_MAX_AGE_MINUTES}분 이내, 구성 동일",
+                },
+                {"label": "제출 시간", "value": "시장별 평일 정규장"},
+                {"label": "중복 방지", "value": "진행·미확정 주문이 있으면 새 승인 차단"},
+                {"label": "승인 전 검사", "value": "제안과 주문 계획 리스크 검사 필수"},
+                {"label": "AI 권한", "value": "리스크 정책 변경 불가"},
+            ],
         }
 
     def _update_risk_policy(self, payload: dict[str, object]) -> dict[str, object]:
@@ -453,36 +475,41 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         policy = RiskPolicy.from_toml(self.server.risk_policy)
         current = {
-            "max_position_weight": policy.max_position_weight,
-            "max_country_weight": policy.max_country_weight,
-            "max_currency_weight": policy.max_currency_weight,
-            "min_cash_weight": policy.min_cash_weight,
-            "max_daily_turnover": policy.max_daily_turnover,
-            "max_daily_loss": policy.max_daily_loss,
-            "max_drawdown": policy.max_drawdown,
+            key: getattr(policy, key)
+            for key in EDITABLE_RISK_POLICY_FIELDS
         }
         if payload.get("investment_appetite"):
             current.update(INVESTMENT_APPETITE_PRESETS[investment_appetite])
         for key, value in values.items():
             if key not in EDITABLE_RISK_POLICY_FIELDS:
                 raise ValueError(f"변경할 수 없는 리스크 설정입니다: {key}")
-            if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise ValueError(f"{key} 값은 숫자여야 합니다.")
-            current[key] = float(value)
+            value_type = EDITABLE_RISK_POLICY_FIELDS[key]
+            if value_type == "boolean":
+                if not isinstance(value, bool):
+                    raise ValueError(f"{key} 값은 true 또는 false여야 합니다.")
+                current[key] = value
+            elif value_type == "integer":
+                if isinstance(value, bool) or not isinstance(value, int):
+                    raise ValueError(f"{key} 값은 정수여야 합니다.")
+                current[key] = value
+            else:
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise ValueError(f"{key} 값은 숫자여야 합니다.")
+                current[key] = float(value)
 
         updated = RiskPolicy(
             max_position_weight=current["max_position_weight"],
             max_country_weight=current["max_country_weight"],
             max_currency_weight=current["max_currency_weight"],
             min_cash_weight=current["min_cash_weight"],
-            max_orders_per_trading_day=policy.max_orders_per_trading_day,
+            max_orders_per_trading_day=current["max_orders_per_trading_day"],
             max_daily_turnover=current["max_daily_turnover"],
             allow_market_orders=policy.allow_market_orders,
-            require_fresh_quote=policy.require_fresh_quote,
-            max_quote_age_seconds=policy.max_quote_age_seconds,
+            require_fresh_quote=current["require_fresh_quote"],
+            max_quote_age_seconds=current["max_quote_age_seconds"],
             max_daily_loss=current["max_daily_loss"],
             max_drawdown=current["max_drawdown"],
-            require_source_attribution=policy.require_source_attribution,
+            require_source_attribution=current["require_source_attribution"],
             allow_ai_policy_changes=policy.allow_ai_policy_changes,
         )
         updated.validate()
