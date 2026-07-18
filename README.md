@@ -110,7 +110,7 @@ python scripts/kis_check.py analyze
 
 제출 도중 프로세스가 중단되어 `SUBMITTING` 상태가 5분 이상 지속되면 다음 체결 대조에서 `UNKNOWN`으로 격리합니다. `SUBMITTING` 또는 `UNKNOWN` 주문이 남아 있는 동안에는 중복 주문 위험을 막기 위해 추가 실행 승인과 제출을 거부합니다.
 
-통합 앱을 다시 시작하면 이전 실행에서 증권사로 전송되지 않은 `RISK_APPROVED` 주문은 로컬에서 취소합니다. 이미 접수된 `SUBMITTED` 또는 `PARTIALLY_FILLED` 주문은 먼저 최신 체결을 대조한 뒤 KIS 취소 API를 호출하고 `CANCEL_REQUESTED`로 기록합니다. 취소와 체결이 경합할 수 있으므로 로컬 행을 임의 삭제하지 않으며, 이후 주문내역 조회에서 `CANCELED` 또는 `FILLED`가 확인될 때까지 새 포트폴리오 승인을 차단합니다.
+통합 앱을 다시 시작하면 이전 실행에서 증권사로 전송되지 않은 `RISK_APPROVED` 주문은 로컬에서 취소합니다. 이미 접수된 `SUBMITTED` 또는 `PARTIALLY_FILLED` 주문은 먼저 최신 체결을 대조합니다. 해당 시장의 정규장이 끝난 DAY 주문은 체결 수량을 보존하고 남은 미체결 수량을 로컬 `CANCELED`로 종결하며 KIS 취소 API를 다시 호출하지 않습니다. 아직 같은 거래 세션에 활성 상태인 주문만 KIS 취소 API를 호출하고 `CANCEL_REQUESTED`로 기록합니다. 취소와 체결이 경합할 수 있으므로 로컬 행을 임의 삭제하지 않으며, 이후 주문내역 조회에서 `CANCELED` 또는 `FILLED`가 확인될 때까지 새 포트폴리오 승인을 차단합니다.
 
 ```powershell
 python scripts/kis_check.py paper-submit

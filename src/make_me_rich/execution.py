@@ -249,6 +249,33 @@ def is_order_submission_open(
     return session["open"] <= current_time.time() < session["close"]
 
 
+def is_order_submission_expired(
+    order: dict[str, Any],
+    now: datetime | None = None,
+) -> bool:
+    session = MARKET_SUBMISSION_SESSIONS.get(
+        str(order.get("market") or "").upper()
+    )
+    submitted_at = order.get("submitted_at")
+    if not session or not submitted_at:
+        return False
+
+    try:
+        submitted_time = datetime.fromisoformat(str(submitted_at))
+    except ValueError:
+        return False
+    if submitted_time.tzinfo is None:
+        submitted_time = submitted_time.replace(tzinfo=timezone.utc)
+
+    timezone_name = str(session["timezone"])
+    submitted_date = _market_local_time(timezone_name, submitted_time).date()
+    current_time = _market_local_time(timezone_name, now)
+    return submitted_date < current_time.date() or (
+        submitted_date == current_time.date()
+        and current_time.time() >= session["close"]
+    )
+
+
 def split_orders_by_submission_session(
     orders: list[dict[str, Any]],
     now: datetime | None = None,

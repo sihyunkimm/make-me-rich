@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from make_me_rich.execution import is_order_submission_expired
 from make_me_rich.kis import KisClient
 from make_me_rich.storage import SnapshotStore
 
@@ -40,6 +41,7 @@ def reconcile_paper_orders(
             "quarantined_orders": quarantined,
             "active_order_count": 0,
             "matched_order_count": 0,
+            "expired_order_count": 0,
             "updates": [],
         }
 
@@ -64,6 +66,8 @@ def reconcile_paper_orders(
         )
 
     updates = []
+    matched_order_count = 0
+    expired_order_count = 0
     for order in orders:
         candidates = [
             execution
@@ -72,12 +76,29 @@ def reconcile_paper_orders(
             == normalized_order_number(order.get("broker_order_number"))
             and str(execution.get("symbol") or "").upper() == order["symbol"].upper()
         ]
-        if not candidates:
+        expired = is_order_submission_expired(order, current_time)
+        if candidates:
+            matched_order_count += 1
+            execution = max(
+                candidates, key=lambda item: int(item.get("filled_quantity") or 0)
+            )
+            filled_quantity = int(execution.get("filled_quantity") or 0)
+            average_fill_price = str(execution.get("average_fill_price") or "0")
+            new_state = execution_state(execution, order["quantity"])
+        elif expired:
+            filled_quantity = int(order.get("filled_quantity") or 0)
+            average_fill_price = str(order.get("average_fill_price") or "0")
+            new_state = order["state"]
+        else:
             continue
-        execution = max(
-            candidates, key=lambda item: int(item.get("filled_quantity") or 0)
-        )
-        new_state = execution_state(execution, order["quantity"])
+
+        if expired and new_state in {
+            "SUBMITTED",
+            "PARTIALLY_FILLED",
+            "CANCEL_REQUESTED",
+        }:
+            new_state = "CANCELED"
+            expired_order_count += 1
         if order["state"] == "CANCEL_REQUESTED" and new_state in {
             "SUBMITTED",
             "PARTIALLY_FILLED",
@@ -88,13 +109,14 @@ def reconcile_paper_orders(
                 order["id"],
                 order["state"],
                 new_state,
-                filled_quantity=int(execution.get("filled_quantity") or 0),
-                average_fill_price=str(execution.get("average_fill_price") or "0"),
+                filled_quantity=filled_quantity,
+                average_fill_price=average_fill_price,
             )
         )
     return {
         "quarantined_orders": quarantined,
         "active_order_count": len(orders),
-        "matched_order_count": len(updates),
+        "matched_order_count": matched_order_count,
+        "expired_order_count": expired_order_count,
         "updates": updates,
     }
