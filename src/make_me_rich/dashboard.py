@@ -455,6 +455,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 {"label": "주문 환경", "value": "KIS 모의투자만"},
                 {"label": "주문 방식", "value": "지정가, 정수 수량"},
                 {
+                    "label": "자동 주문 시장",
+                    "value": "KRX, NASDAQ, NYSE, AMEX",
+                },
+                {
+                    "label": "환전",
+                    "value": "자동 환전 미지원, 외화 부족 시 승인 차단",
+                },
+                {
                     "label": "승인 계좌정보",
                     "value": f"{APPROVAL_SNAPSHOT_MAX_AGE_MINUTES}분 이내, 구성 동일",
                 },

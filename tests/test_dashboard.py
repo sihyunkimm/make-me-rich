@@ -59,6 +59,14 @@ class DashboardHandlerTests(unittest.TestCase):
             {"label": "주문 환경", "value": "KIS 모의투자만"},
             payload["fixed_constraints"],
         )
+        self.assertIn(
+            {"label": "자동 주문 시장", "value": "KRX, NASDAQ, NYSE, AMEX"},
+            payload["fixed_constraints"],
+        )
+        self.assertIn(
+            {"label": "환전", "value": "자동 환전 미지원, 외화 부족 시 승인 차단"},
+            payload["fixed_constraints"],
+        )
         self.assertEqual("default", payload["investment_appetite"])
 
     def test_update_risk_policy_persists_ratio_changes(self):
