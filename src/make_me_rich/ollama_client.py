@@ -227,15 +227,6 @@ class OllamaClient:
         user_request_constraints = self._parse_user_request_constraints(
             normalized_user_request
         )
-        if not user_request_constraints.get("allow_holding_reduction"):
-            user_request_constraints["preserve_current_holdings"] = True
-            user_request_constraints["minimum_holding_weights"] = (
-                self._minimum_holding_weights(
-                    held_positions,
-                    snapshot.get("total_evaluation_amount"),
-                    risk_constraints,
-                )
-            )
         analysis_input = {
             "analysis_mode": analysis_mode,
             "account_snapshot": self._compact_account_snapshot(
@@ -277,7 +268,6 @@ class OllamaClient:
                     "copy symbol, market, and currency from the same input row",
                     "use only input source URLs",
                     "make allocation target_weight plus cash_weight equal exactly 1",
-                    "keep every minimum_holding_weights symbol at or above its minimum",
                     "return every required key even when its array is empty",
                 ],
             },
@@ -315,9 +305,6 @@ class OllamaClient:
             "response schema enum. Copy market and currency from the same row; do not "
             "infer or change them. Use only URLs listed in market_data_sources or the "
             "research context as source_urls. "
-            "When preserve_current_holdings is true, every minimum_holding_weights "
-            "symbol must appear in allocations at or above minimum_target_weight. "
-            "Never reduce those holdings merely to increase an already large cash allocation. "
             "A quote_status of deferred_until_selected means the symbol is still eligible; "
             "its live quote will be fetched automatically if selected. "
             "Never put cash, deposits, settlement products, or any symbol outside that "
@@ -408,14 +395,6 @@ class OllamaClient:
                 target_buckets.append({"bucket": bucket, "target_weight": weight})
 
         constraints: dict[str, Any] = {}
-        if re.search(
-            r"(?:매도|전량\s*(?:정리|처분)|리밸런싱?|"
-            r"(?:보유|종목|주식).{0,20}?(?:줄|축소|낮)|"
-            r"sell|reduce\s+(?:the\s+)?(?:holding|position)|trim)",
-            text,
-            re.IGNORECASE,
-        ):
-            constraints["allow_holding_reduction"] = True
         if target_buckets:
             constraints["target_buckets"] = target_buckets
             constraints["target_bucket_weight_sum"] = sum(
@@ -444,45 +423,6 @@ class OllamaClient:
         ) and ("개별" in text or "individual" in text):
             constraints["include_current_holdings_in_bucket"] = "individual_stocks"
         return constraints
-
-    @staticmethod
-    def _minimum_holding_weights(
-        held_positions: list[dict[str, Any]],
-        total_evaluation_amount: object,
-        risk_constraints: dict[str, Any] | None,
-    ) -> list[dict[str, Any]]:
-        try:
-            total = float(total_evaluation_amount or 0)
-        except (TypeError, ValueError):
-            total = 0.0
-        if total <= 0:
-            return []
-        maximum = (risk_constraints or {}).get("max_position_weight")
-        maximum_weight = (
-            float(maximum)
-            if not isinstance(maximum, bool) and isinstance(maximum, (int, float))
-            else None
-        )
-        minimums = []
-        for position in held_positions:
-            symbol = str(position.get("pdno") or "")
-            try:
-                evaluation = float(
-                    position.get("krw_evaluation_amount")
-                    or position.get("evlu_amt")
-                    or 0
-                )
-            except (TypeError, ValueError):
-                continue
-            weight = evaluation / total
-            if not symbol or weight <= 0:
-                continue
-            if maximum_weight is not None and weight > maximum_weight + 0.0001:
-                continue
-            minimums.append(
-                {"symbol": symbol, "minimum_target_weight": round(weight, 8)}
-            )
-        return minimums
 
     @staticmethod
     def _weight_near_keywords(
@@ -768,23 +708,6 @@ class OllamaClient:
         ):
             return
         allocations = proposal.get("allocations") or []
-        allocation_weights = {
-            str(allocation.get("symbol") or ""): float(
-                allocation.get("target_weight") or 0
-            )
-            for allocation in allocations
-            if isinstance(allocation, dict)
-        }
-        for minimum in constraints.get("minimum_holding_weights") or []:
-            symbol = str(minimum.get("symbol") or "")
-            minimum_weight = float(minimum.get("minimum_target_weight") or 0)
-            actual_weight = allocation_weights.get(symbol)
-            if actual_weight is None or actual_weight + 0.0001 < minimum_weight:
-                actual_label = "제외됨" if actual_weight is None else f"{actual_weight:.2%}"
-                raise OllamaApiError(
-                    f"보유 종목 {symbol}의 목표 비중이 현재 비중보다 낮습니다: "
-                    f"최소 {minimum_weight:.2%}, 제안 {actual_label}"
-                )
         positions = {
             str(position.get("pdno") or ""): position
             for position in snapshot.get("positions") or []
