@@ -51,7 +51,7 @@ AI는 시장 데이터, 뉴스, 공시, 환율, 컨센서스와 계좌 상태를
 - Windows: `start_make_me_rich.bat`를 더블클릭하거나 명령 프롬프트에서 실행합니다.
 - Linux: 최초 한 번 `chmod +x start_make_me_rich.sh`를 실행한 뒤 `./start_make_me_rich.sh`를 실행합니다.
 
-백신 오탐을 줄이기 위해 Windows 런처는 PowerShell 우회 실행이나 숨김 실행을 사용하지 않습니다. 브라우저 자동 열기는 로컬 포트가 준비될 때까지 기다리는 공통 Python 헬퍼(`scripts/open_dashboard.py`)가 담당합니다.
+백신 오탐을 줄이기 위해 Windows 런처는 PowerShell 우회 실행이나 숨김 실행을 사용하지 않습니다. 공통 런처(`scripts/launch_app.py`)는 앱을 메인 작업으로 실행하고 브라우저 열기만 독립된 데몬 스레드에서 처리합니다. 브라우저 열기가 실패해도 대시보드와 백그라운드 작업은 계속되며, 자동 열기를 사용하지 않으려면 `MMR_OPEN_BROWSER=0`을 설정할 수 있습니다.
 
 다른 포트는 Windows에서 `set MMR_PORT=8770`, Linux에서 `MMR_PORT=8770 ./start_make_me_rich.sh`로 지정할 수 있습니다.
 

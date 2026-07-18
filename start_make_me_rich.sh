@@ -25,16 +25,6 @@ fi
 
 export PYTHONPATH="$ROOT_DIR/src${PYTHONPATH:+:$PYTHONPATH}"
 
-"$VENV_PYTHON" scripts/open_dashboard.py "$MMR_HOST" "$MMR_PORT" &
-OPENER_PID=$!
-
-cleanup() {
-  if kill -0 "$OPENER_PID" 2>/dev/null; then
-    kill "$OPENER_PID" 2>/dev/null || true
-  fi
-}
-trap cleanup EXIT HUP INT TERM
-
 echo
 echo "Starting Make Me Rich."
 echo "Dashboard and automated order worker start together in this one program."
@@ -44,4 +34,4 @@ echo
 echo "Press Ctrl+C to stop dashboard, order monitoring, and automation."
 echo
 
-"$VENV_PYTHON" scripts/kis_check.py run --host "$MMR_HOST" --port "$MMR_PORT"
+"$VENV_PYTHON" scripts/launch_app.py run --host "$MMR_HOST" --port "$MMR_PORT"

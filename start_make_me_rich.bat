@@ -10,7 +10,6 @@ call "scripts\windows\ensure_venv.bat"
 if errorlevel 1 goto failed
 
 set "PYTHONPATH=src"
-start "Make Me Rich browser opener" ".venv\Scripts\python.exe" scripts\open_dashboard.py "%MMR_HOST%" "%MMR_PORT%"
 
 echo.
 echo Starting Make Me Rich.
@@ -20,7 +19,7 @@ echo http://%MMR_HOST%:%MMR_PORT%/
 echo.
 echo Close this window to stop dashboard, order monitoring, and automation.
 echo.
-".venv\Scripts\python.exe" scripts\kis_check.py run --host "%MMR_HOST%" --port "%MMR_PORT%"
+".venv\Scripts\python.exe" scripts\launch_app.py run --host "%MMR_HOST%" --port "%MMR_PORT%"
 goto finished
 
 :failed
