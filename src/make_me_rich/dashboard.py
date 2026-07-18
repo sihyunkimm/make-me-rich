@@ -36,10 +36,8 @@ EDITABLE_RISK_POLICY_FIELDS = {
     "max_currency_weight": "ratio",
     "min_cash_weight": "ratio",
     "max_daily_turnover": "ratio",
-    "max_daily_loss": "ratio",
-    "max_drawdown": "ratio",
     "max_orders_per_trading_day": "integer",
-    "max_quote_age_seconds": "integer",
+    "max_quote_age_minutes": "integer",
     "require_fresh_quote": "boolean",
     "require_source_attribution": "boolean",
 }
@@ -51,8 +49,6 @@ INVESTMENT_APPETITE_PRESETS = {
         "max_currency_weight": 0.70,
         "min_cash_weight": 0.15,
         "max_daily_turnover": 0.10,
-        "max_daily_loss": 0.02,
-        "max_drawdown": 0.08,
     },
     "default": {
         "max_position_weight": 0.15,
@@ -60,8 +56,6 @@ INVESTMENT_APPETITE_PRESETS = {
         "max_currency_weight": 0.80,
         "min_cash_weight": 0.05,
         "max_daily_turnover": 0.20,
-        "max_daily_loss": 0.03,
-        "max_drawdown": 0.12,
     },
     "aggressive": {
         "max_position_weight": 0.30,
@@ -69,8 +63,6 @@ INVESTMENT_APPETITE_PRESETS = {
         "max_currency_weight": 1.00,
         "min_cash_weight": 0.00,
         "max_daily_turnover": 0.50,
-        "max_daily_loss": 0.05,
-        "max_drawdown": 0.20,
     },
 }
 
@@ -514,9 +506,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             max_daily_turnover=current["max_daily_turnover"],
             allow_market_orders=policy.allow_market_orders,
             require_fresh_quote=current["require_fresh_quote"],
-            max_quote_age_seconds=current["max_quote_age_seconds"],
-            max_daily_loss=current["max_daily_loss"],
-            max_drawdown=current["max_drawdown"],
+            max_quote_age_minutes=current["max_quote_age_minutes"],
             require_source_attribution=current["require_source_attribution"],
             allow_ai_policy_changes=policy.allow_ai_policy_changes,
         )
@@ -550,11 +540,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 f"max_daily_turnover = {policy.max_daily_turnover:.4f}",
                 f"allow_market_orders = {str(policy.allow_market_orders).lower()}",
                 f"require_fresh_quote = {str(policy.require_fresh_quote).lower()}",
-                f"max_quote_age_seconds = {policy.max_quote_age_seconds}",
-                "",
-                "[loss_limits]",
-                f"max_daily_loss = {policy.max_daily_loss:.4f}",
-                f"max_drawdown = {policy.max_drawdown:.4f}",
+                f"max_quote_age_minutes = {policy.max_quote_age_minutes}",
                 "",
                 "[automation]",
                 'default_mode = "shadow"',
@@ -620,7 +606,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 proposal_plan,
                 {"id": None, "approval_id": None, "plan": draft},
                 snapshot.get("total_evaluation_amount"),
-                self.server.store.portfolio_risk_metrics(),
+                self.server.store.trading_activity_metrics(),
             )
             policy = RiskPolicy.from_toml(self.server.risk_policy)
             violations = [
@@ -680,7 +666,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 proposal_plan,
                 order_plan,
                 snapshot.get("total_evaluation_amount"),
-                self.server.store.portfolio_risk_metrics(),
+                self.server.store.trading_activity_metrics(),
             )
             violations = [
                 {"code": item.code, "message": item.message}

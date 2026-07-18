@@ -159,10 +159,8 @@ const riskPolicyFields = [
   { key: "max_currency_weight", label: "한 통화 최대", type: "ratio", min: 0, max: 100, step: 1, unit: "%" },
   { key: "min_cash_weight", label: "최소 현금", type: "ratio", min: 0, max: 100, step: 0.5, unit: "%" },
   { key: "max_daily_turnover", label: "하루 매매 한도", type: "ratio", min: 0, max: 100, step: 1, unit: "%" },
-  { key: "max_daily_loss", label: "하루 손실 한도", type: "ratio", min: 0, max: 100, step: 0.5, unit: "%" },
-  { key: "max_drawdown", label: "최대 낙폭", type: "ratio", min: 0, max: 100, step: 0.5, unit: "%" },
   { key: "max_orders_per_trading_day", label: "하루 주문 수", type: "integer", min: 0, step: 1, unit: "건" },
-  { key: "max_quote_age_seconds", label: "시세 최대 나이", type: "integer", min: 1, step: 1, unit: "초" },
+  { key: "max_quote_age_minutes", label: "시세 최대 나이", type: "integer", min: 1, step: 1, unit: "분" },
 ];
 const riskPolicyToggles = [
   { key: "require_fresh_quote", label: "최신 시세 필수" },

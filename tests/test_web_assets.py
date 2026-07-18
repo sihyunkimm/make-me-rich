@@ -78,10 +78,8 @@ class WebAssetTests(unittest.TestCase):
             "max_currency_weight",
             "min_cash_weight",
             "max_daily_turnover",
-            "max_daily_loss",
-            "max_drawdown",
             "max_orders_per_trading_day",
-            "max_quote_age_seconds",
+            "max_quote_age_minutes",
             "require_fresh_quote",
             "require_source_attribution",
         ):
@@ -94,8 +92,12 @@ class WebAssetTests(unittest.TestCase):
         )
         self.assertNotRegex(
             self.script,
-            r'max_quote_age_seconds[^\n]+max:',
+            r'max_quote_age_minutes[^\n]+max:',
         )
+        self.assertNotIn("max_daily_loss", self.script)
+        self.assertNotIn("max_drawdown", self.script)
+        self.assertNotIn("max_quote_age_seconds", self.script)
+        self.assertIn('unit: "분"', self.script)
 
     def test_portfolio_change_uses_one_combined_approval_endpoint(self):
         self.assertIn('fetch("/api/portfolio-changes/approve"', self.script)

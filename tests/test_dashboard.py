@@ -23,11 +23,7 @@ max_orders_per_trading_day = 10
 max_daily_turnover = 0.20
 allow_market_orders = false
 require_fresh_quote = true
-max_quote_age_seconds = 30
-
-[loss_limits]
-max_daily_loss = 0.02
-max_drawdown = 0.10
+max_quote_age_minutes = 10
 
 [automation]
 default_mode = "shadow"
@@ -49,10 +45,10 @@ class DashboardHandlerTests(unittest.TestCase):
             payload = handler._risk_policy_payload()
 
         self.assertEqual(0.10, payload["values"]["max_position_weight"])
-        self.assertEqual(0.02, payload["values"]["max_daily_loss"])
-        self.assertEqual(0.10, payload["values"]["max_drawdown"])
         self.assertEqual(10, payload["values"]["max_orders_per_trading_day"])
-        self.assertEqual(30, payload["values"]["max_quote_age_seconds"])
+        self.assertEqual(10, payload["values"]["max_quote_age_minutes"])
+        self.assertNotIn("max_daily_loss", payload["values"])
+        self.assertNotIn("max_drawdown", payload["values"])
         self.assertTrue(payload["values"]["require_fresh_quote"])
         self.assertTrue(payload["values"]["require_source_attribution"])
         self.assertIn(
@@ -82,7 +78,7 @@ class DashboardHandlerTests(unittest.TestCase):
                     "values": {
                         "max_position_weight": 0.12,
                         "max_orders_per_trading_day": 15,
-                        "max_quote_age_seconds": 90,
+                        "max_quote_age_minutes": 20,
                         "require_fresh_quote": False,
                         "require_source_attribution": False,
                     }
@@ -91,12 +87,16 @@ class DashboardHandlerTests(unittest.TestCase):
 
             policy = RiskPolicy.from_toml(policy_path)
             self.assertEqual(0.12, policy.max_position_weight)
-            self.assertEqual(0.02, policy.max_daily_loss)
             self.assertEqual(15, policy.max_orders_per_trading_day)
-            self.assertEqual(90, policy.max_quote_age_seconds)
+            self.assertEqual(20, policy.max_quote_age_minutes)
             self.assertFalse(policy.require_fresh_quote)
             self.assertFalse(policy.require_source_attribution)
             self.assertEqual(0.12, payload["values"]["max_position_weight"])
+            written_policy = policy_path.read_text(encoding="utf-8")
+            self.assertNotIn("[loss_limits]", written_policy)
+            self.assertNotIn("max_daily_loss", written_policy)
+            self.assertNotIn("max_drawdown", written_policy)
+            self.assertNotIn("max_quote_age_seconds", written_policy)
 
     def test_update_risk_policy_applies_investment_appetite_preset(self):
         with TemporaryDirectory() as temporary_directory:
@@ -113,7 +113,6 @@ class DashboardHandlerTests(unittest.TestCase):
             policy = RiskPolicy.from_toml(policy_path)
             self.assertEqual(0.30, policy.max_position_weight)
             self.assertEqual(0.00, policy.min_cash_weight)
-            self.assertEqual(0.20, policy.max_drawdown)
             self.assertEqual("aggressive", payload["investment_appetite"])
 
     def test_stale_account_state_uses_actionable_message(self):
@@ -129,9 +128,7 @@ class DashboardHandlerTests(unittest.TestCase):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.server = Mock()
         handler.server.risk_policy = Path("config/risk-policy.example.toml")
-        handler.server.store.portfolio_risk_metrics.return_value = {
-            "daily_loss": 0.0,
-            "drawdown": 0.0,
+        handler.server.store.trading_activity_metrics.return_value = {
             "approved_order_count": 0,
             "approved_turnover_notional": 0.0,
         }
@@ -658,9 +655,7 @@ class DashboardHandlerTests(unittest.TestCase):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.server = Mock()
         handler.server.risk_policy = Path("config/risk-policy.example.toml")
-        handler.server.store.portfolio_risk_metrics.return_value = {
-            "daily_loss": 0.0,
-            "drawdown": 0.0,
+        handler.server.store.trading_activity_metrics.return_value = {
             "approved_order_count": 0,
             "approved_turnover_notional": 0.0,
         }
@@ -672,7 +667,7 @@ class DashboardHandlerTests(unittest.TestCase):
                     "country": "KR",
                     "currency": "KRW",
                     "target_weight": 0.1,
-                    "quote_age_seconds": 5,
+                    "quote_age_minutes": 0.1,
                 }
             ],
             "cash_weight": 0.9,
@@ -702,6 +697,8 @@ class DashboardHandlerTests(unittest.TestCase):
         args = handler.server.store.save_risk_evaluation.call_args.args
         self.assertEqual(64, len(args[0]))
         self.assertEqual("order_plan", args[1]["evaluation_scope"])
+        self.assertNotIn("daily_loss", args[1])
+        self.assertNotIn("drawdown", args[1])
         self.assertEqual([], args[2])
 
     def test_approval_rejects_risk_check_for_another_analysis(self):

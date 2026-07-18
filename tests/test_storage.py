@@ -398,9 +398,13 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual(order_plan["id"], approval["order_plan_id"])
         self.assertEqual(approval, self.store.latest_execution_approval())
         self.assertEqual("order_execution.approved", self.store.audit_history()[0]["event_type"])
-        metrics = self.store.portfolio_risk_metrics()
+        metrics = self.store.trading_activity_metrics()
         self.assertEqual(1, metrics["approved_order_count"])
         self.assertEqual(20000.0, metrics["approved_turnover_notional"])
+        self.assertEqual(
+            {"approved_order_count", "approved_turnover_notional"},
+            set(metrics),
+        )
         saved_order = self.store.order_history()[0]
         self.assertEqual("RISK_APPROVED", saved_order["state"])
         self.assertEqual("005930", saved_order["symbol"])
@@ -478,24 +482,6 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual("00123", cancel_requested["broker_order_org_number"])
         self.assertIsNotNone(cancel_requested["cancellation_requested_at"])
         self.assertEqual(1, self.store.open_order_count())
-
-    def test_portfolio_risk_metrics_measure_daily_loss_and_drawdown(self):
-        first = datetime(2026, 7, 3, 0, 0, tzinfo=timezone.utc)
-        self.store.save_balance(
-            {"positions": [], "summary": [{"tot_evlu_amt": "1000000"}]},
-            "paper",
-            captured_at=first,
-        )
-        self.store.save_balance(
-            {"positions": [], "summary": [{"tot_evlu_amt": "950000"}]},
-            "paper",
-            captured_at=first + timedelta(hours=1),
-        )
-
-        metrics = self.store.portfolio_risk_metrics(first + timedelta(hours=1))
-
-        self.assertEqual(0.05, metrics["daily_loss"])
-        self.assertEqual(0.05, metrics["drawdown"])
 
     def test_order_submission_control_defaults_enabled_and_records_changes(self):
         self.assertTrue(self.store.order_submission_control()["orders_enabled"])

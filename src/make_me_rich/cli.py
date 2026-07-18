@@ -304,6 +304,8 @@ def _save_analysis(
             "min_cash_weight": policy.min_cash_weight,
             "max_daily_turnover": policy.max_daily_turnover,
             "max_orders_per_trading_day": policy.max_orders_per_trading_day,
+            "require_fresh_quote": policy.require_fresh_quote,
+            "max_quote_age_minutes": policy.max_quote_age_minutes,
             "require_source_attribution": policy.require_source_attribution,
         }
     client = OllamaClient(ollama_settings)

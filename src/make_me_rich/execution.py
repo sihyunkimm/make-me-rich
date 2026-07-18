@@ -351,8 +351,6 @@ def build_order_risk_plan(
             (notional + _decimal(metrics.get("approved_turnover_notional", 0), "기승인 회전금액"))
             / total
         ),
-        "daily_loss": metrics["daily_loss"],
-        "drawdown": metrics["drawdown"],
         "contains_market_order": any(
             order.get("order_type") == "MARKET" for order in orders
         ),

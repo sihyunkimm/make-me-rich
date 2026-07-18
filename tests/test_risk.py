@@ -23,10 +23,7 @@ max_orders_per_trading_day = 10
 max_daily_turnover = 0.20
 allow_market_orders = false
 require_fresh_quote = true
-max_quote_age_seconds = 30
-[loss_limits]
-max_daily_loss = 0.02
-max_drawdown = 0.10
+max_quote_age_minutes = 10
 [automation]
 require_source_attribution = true
 allow_ai_policy_changes = false
@@ -41,14 +38,12 @@ def valid_plan():
                 "country": "KR",
                 "currency": "KRW",
                 "target_weight": 0.1,
-                "quote_age_seconds": 5,
+                "quote_age_minutes": 0.1,
             }
         ],
         "cash_weight": 0.9,
         "order_count": 1,
         "turnover": 0.1,
-        "daily_loss": 0,
-        "drawdown": 0,
         "contains_market_order": False,
         "all_sources_attributed": True,
         "ai_policy_changed": False,
@@ -70,7 +65,7 @@ class RiskEngineTests(unittest.TestCase):
     def test_multiple_policy_violations_are_reported(self):
         plan = valid_plan()
         plan["allocations"][0]["target_weight"] = 0.9
-        plan["allocations"][0]["quote_age_seconds"] = 60
+        plan["allocations"][0]["quote_age_minutes"] = 11
         plan["cash_weight"] = 0.1
         plan["contains_market_order"] = True
 
@@ -140,7 +135,7 @@ class RiskEngineTests(unittest.TestCase):
         self.assertEqual("proposal", plan["evaluation_scope"])
         self.assertEqual("KR", plan["allocations"][0]["country"])
         self.assertEqual("KRW", plan["allocations"][0]["currency"])
-        self.assertEqual(5, plan["allocations"][0]["quote_age_seconds"])
+        self.assertAlmostEqual(5 / 60, plan["allocations"][0]["quote_age_minutes"])
 
     def test_missing_quote_is_stale_in_proposal_plan(self):
         snapshot = {

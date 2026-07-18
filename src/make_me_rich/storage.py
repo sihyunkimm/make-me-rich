@@ -982,20 +982,12 @@ class SnapshotStore:
             ).fetchone()
         return self._row_to_execution_approval(row) if row else None
 
-    def portfolio_risk_metrics(
+    def trading_activity_metrics(
         self,
         now: datetime | None = None,
     ) -> dict[str, float]:
         self.initialize()
         with self._connect() as connection:
-            rows = connection.execute(
-                """
-                SELECT captured_at, total_evaluation_amount,
-                       overseas_details_json, positions_json
-                FROM account_snapshots
-                ORDER BY captured_at ASC, id ASC
-                """
-            ).fetchall()
             approval_rows = connection.execute(
                 """
                 SELECT execution_approvals.approved_at, order_plans.plan_json
@@ -1005,40 +997,9 @@ class SnapshotStore:
                 WHERE execution_approvals.status = 'APPROVED'
                 """
             ).fetchall()
-        if not rows:
-            return {
-                "daily_loss": 0.0,
-                "drawdown": 0.0,
-                "approved_order_count": 0,
-                "approved_turnover_notional": 0.0,
-            }
-
-        values = [
-            (
-                datetime.fromisoformat(row["captured_at"]).astimezone(timezone.utc),
-                Decimal(str(row["total_evaluation_amount"]))
-                + Decimal(
-                    SnapshotStore._verified_overseas_amount(
-                        json.loads(row["overseas_details_json"]),
-                        json.loads(row["positions_json"]),
-                    )
-                    if row["overseas_details_json"]
-                    else "0"
-                ),
-            )
-            for row in rows
-        ]
         korea_time = timezone(timedelta(hours=9))
-        current_time = (now or values[-1][0]).astimezone(korea_time)
+        current_time = (now or datetime.now(timezone.utc)).astimezone(korea_time)
         trading_date = current_time.date()
-        today_values = [
-            value
-            for captured_at, value in values
-            if captured_at.astimezone(korea_time).date() == trading_date
-        ]
-        latest = values[-1][1]
-        day_start = today_values[0] if today_values else latest
-        peak = max(value for _, value in values)
         approved_orders = [
             order
             for row in approval_rows
@@ -1047,8 +1008,6 @@ class SnapshotStore:
             for order in (json.loads(row["plan_json"]).get("orders") or [])
         ]
         return {
-            "daily_loss": self._loss_ratio(day_start, latest),
-            "drawdown": self._loss_ratio(peak, latest),
             "approved_order_count": len(approved_orders),
             "approved_turnover_notional": float(
                 sum(
@@ -1382,12 +1341,6 @@ class SnapshotStore:
             "submission_started_at": row["submission_started_at"],
             "cancellation_requested_at": row["cancellation_requested_at"],
         }
-
-    @staticmethod
-    def _loss_ratio(reference: Decimal, current: Decimal) -> float:
-        if reference <= 0 or current >= reference:
-            return 0.0
-        return float((reference - current) / reference)
 
     @staticmethod
     def _insert_audit_event(

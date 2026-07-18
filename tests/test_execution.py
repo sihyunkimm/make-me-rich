@@ -275,8 +275,6 @@ class OrderDraftTests(unittest.TestCase):
             order_plan,
             "1000000",
             {
-                "daily_loss": 0.01,
-                "drawdown": 0.02,
                 "approved_order_count": 2,
                 "approved_turnover_notional": 100000,
             },
@@ -286,6 +284,8 @@ class OrderDraftTests(unittest.TestCase):
         self.assertEqual(8, plan["order_plan_id"])
         self.assertEqual(3, plan["order_count"])
         self.assertEqual(0.3, plan["turnover"])
+        self.assertNotIn("daily_loss", plan)
+        self.assertNotIn("drawdown", plan)
         self.assertFalse(plan["contains_market_order"])
 
     def test_draft_is_blocked_when_target_requires_no_orders(self):

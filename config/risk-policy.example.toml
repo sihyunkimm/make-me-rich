@@ -11,11 +11,7 @@ max_orders_per_trading_day = 10
 max_daily_turnover = 0.20
 allow_market_orders = false
 require_fresh_quote = true
-max_quote_age_seconds = 30
-
-[loss_limits]
-max_daily_loss = 0.02
-max_drawdown = 0.10
+max_quote_age_minutes = 10
 
 [automation]
 default_mode = "shadow"

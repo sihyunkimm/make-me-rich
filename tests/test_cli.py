@@ -699,10 +699,7 @@ max_orders_per_trading_day = 10
 max_daily_turnover = 0.20
 allow_market_orders = false
 require_fresh_quote = true
-max_quote_age_seconds = 30
-[loss_limits]
-max_daily_loss = 0.02
-max_drawdown = 0.10
+max_quote_age_minutes = 10
 [automation]
 require_source_attribution = true
 allow_ai_policy_changes = false
@@ -734,6 +731,7 @@ allow_ai_policy_changes = false
             constraints = ollama_client.return_value.analyze_snapshot.call_args.args[2]
             self.assertEqual(0.10, constraints["max_position_weight"])
             self.assertEqual(0.20, constraints["max_daily_turnover"])
+            self.assertEqual(10, constraints["max_quote_age_minutes"])
             self.assertTrue(constraints["require_source_attribution"])
 
     def test_empty_account_without_candidates_needs_initial_portfolio_run(self):
@@ -1004,11 +1002,7 @@ max_orders_per_trading_day = 10
 max_daily_turnover = 0.20
 allow_market_orders = false
 require_fresh_quote = true
-max_quote_age_seconds = 30
-
-[loss_limits]
-max_daily_loss = 0.02
-max_drawdown = 0.10
+max_quote_age_minutes = 10
 
 [automation]
 default_mode = "shadow"
@@ -1153,11 +1147,7 @@ max_orders_per_trading_day = 10
 max_daily_turnover = 1.00
 allow_market_orders = false
 require_fresh_quote = true
-max_quote_age_seconds = 30
-
-[loss_limits]
-max_daily_loss = 0.05
-max_drawdown = 0.20
+max_quote_age_minutes = 10
 
 [automation]
 default_mode = "shadow"
