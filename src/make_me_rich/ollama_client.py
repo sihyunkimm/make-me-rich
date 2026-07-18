@@ -312,6 +312,9 @@ class OllamaClient:
             "its live quote will be fetched automatically if selected. "
             "Never put cash, deposits, settlement products, or any symbol outside that "
             "list in allocations; express uninvested money through cash_weight instead. "
+            "For request_mode=default, choose cash_weight first at or above "
+            "risk_constraints.min_cash_weight, then distribute exactly (1 - cash_weight) "
+            "across allocations. Do not add cash_weight on top of allocations totaling 1. "
             "Treat percentages, asset-class shares, and per-position maximums stated in "
             "user_request and user_request_constraints as constraints for that request. "
             "If user_request_constraints includes target_buckets, choose eligible input "
@@ -357,6 +360,8 @@ class OllamaClient:
         except json.JSONDecodeError as exc:
             raise OllamaApiError("Ollama가 유효한 분석 JSON을 반환하지 않았습니다.") from exc
         self._normalize_proposal_instruments(result, allowed_positions)
+        if request_mode == "default":
+            self._normalize_default_proposal_weights(result, risk_constraints or {})
         self._validate_analysis_result(
             result,
             snapshot,
@@ -557,6 +562,61 @@ class OllamaClient:
                 or any(not isinstance(url, str) for url in source_urls)
             ):
                 allocation["source_urls"] = [source_url]
+
+    @staticmethod
+    def _normalize_default_proposal_weights(
+        result: Any, risk_constraints: dict[str, Any]
+    ) -> None:
+        if not isinstance(result, dict):
+            return
+        proposal = result.get("proposal")
+        if not isinstance(proposal, dict) or proposal.get("status") != "proposed":
+            return
+        allocations = proposal.get("allocations")
+        cash_weight = proposal.get("cash_weight")
+        if (
+            not isinstance(allocations, list)
+            or not allocations
+            or isinstance(cash_weight, bool)
+            or not isinstance(cash_weight, (int, float))
+            or not 0 <= cash_weight < 1
+        ):
+            return
+
+        weights = []
+        for allocation in allocations:
+            weight = allocation.get("target_weight") if isinstance(allocation, dict) else None
+            if (
+                isinstance(weight, bool)
+                or not isinstance(weight, (int, float))
+                or not 0 <= weight <= 1
+            ):
+                return
+            weights.append(float(weight))
+        allocation_total = math.fsum(weights)
+        if allocation_total <= 0 or math.isclose(
+            allocation_total + float(cash_weight), 1.0, abs_tol=0.0001
+        ):
+            return
+
+        minimum_cash = risk_constraints.get("min_cash_weight", 0)
+        if (
+            isinstance(minimum_cash, bool)
+            or not isinstance(minimum_cash, (int, float))
+            or not 0 <= minimum_cash < 1
+        ):
+            minimum_cash = 0
+        normalized_cash = max(float(cash_weight), float(minimum_cash))
+        investable_weight = 1.0 - normalized_cash
+        normalized_total = 0.0
+        for index, (allocation, weight) in enumerate(zip(allocations, weights)):
+            if index == len(allocations) - 1:
+                normalized_weight = investable_weight - normalized_total
+            else:
+                normalized_weight = investable_weight * weight / allocation_total
+                normalized_total += normalized_weight
+            allocation["target_weight"] = normalized_weight
+        proposal["cash_weight"] = normalized_cash
 
     @staticmethod
     def _validate_analysis_result(

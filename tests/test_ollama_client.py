@@ -571,6 +571,130 @@ class OllamaClientTests(unittest.TestCase):
         self.assertNotIn("minimum_holding_weights", analysis_input)
         self.assertNotIn("minimum_holding_weights", payload["messages"][0]["content"])
 
+    def test_default_plan_normalizes_weights_and_reserves_minimum_cash(self):
+        source_url = "https://apiportal.koreainvestment.com/"
+        result = {
+            "decision": "review",
+            "summary": "기본 분산 계획",
+            "confidence": 0.7,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": {
+                "status": "proposed",
+                "cash_weight": 0.1,
+                "allocations": [
+                    {
+                        "symbol": "SPY",
+                        "market": "AMEX",
+                        "currency": "USD",
+                        "target_weight": 0.4,
+                        "rationale": "분산 투자",
+                        "source_urls": [source_url],
+                    },
+                    {
+                        "symbol": "AAPL",
+                        "market": "NASD",
+                        "currency": "USD",
+                        "target_weight": 0.4,
+                        "rationale": "개별주 투자",
+                        "source_urls": [source_url],
+                    },
+                ],
+            },
+        }
+        self.client._request_json = Mock(
+            return_value={
+                "model": "qwen3:8b",
+                "message": {"role": "assistant", "content": json.dumps(result)},
+            }
+        )
+        snapshot = {
+            "positions": [
+                {
+                    "pdno": symbol,
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                    "market": market,
+                    "currency": "USD",
+                    "market_data": {"source_url": source_url},
+                }
+                for symbol, market in (("SPY", "AMEX"), ("AAPL", "NASD"))
+            ]
+        }
+
+        analysis = self.client.analyze_snapshot(
+            snapshot,
+            risk_constraints={"min_cash_weight": 0.15},
+            proposal_required=True,
+        )
+
+        proposal = analysis["result"]["proposal"]
+        self.assertAlmostEqual(0.15, proposal["cash_weight"])
+        self.assertEqual(
+            [0.425, 0.425],
+            [round(item["target_weight"], 3) for item in proposal["allocations"]],
+        )
+        self.assertAlmostEqual(
+            1.0,
+            proposal["cash_weight"]
+            + sum(item["target_weight"] for item in proposal["allocations"]),
+        )
+        instructions = self.client._request_json.call_args.args[0]["messages"][0][
+            "content"
+        ]
+        self.assertIn("choose cash_weight first", instructions)
+
+    def test_user_defined_plan_does_not_normalize_invalid_total(self):
+        source_url = "https://apiportal.koreainvestment.com/"
+        result = {
+            "decision": "review",
+            "summary": "사용자 요청 계획",
+            "confidence": 0.7,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": {
+                "status": "proposed",
+                "cash_weight": 0.2,
+                "allocations": [
+                    {
+                        "symbol": "SPY",
+                        "market": "AMEX",
+                        "currency": "USD",
+                        "target_weight": 0.7,
+                        "rationale": "사용자 요청",
+                        "source_urls": [source_url],
+                    }
+                ],
+            },
+        }
+        self.client._request_json = Mock(
+            return_value={
+                "model": "qwen3:8b",
+                "message": {"role": "assistant", "content": json.dumps(result)},
+            }
+        )
+        snapshot = {
+            "positions": [
+                {
+                    "pdno": "SPY",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "market_data": {"source_url": source_url},
+                }
+            ]
+        }
+
+        with self.assertRaisesRegex(OllamaApiError, "합이 100%"):
+            self.client.analyze_snapshot(
+                snapshot,
+                user_request="SPY 중심으로 구성",
+                proposal_required=True,
+            )
+
     def test_user_request_bucket_weights_are_validated(self):
         source_url = "https://apiportal.koreainvestment.com/"
         request = (
