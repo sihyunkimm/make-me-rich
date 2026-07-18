@@ -357,7 +357,7 @@ class DashboardHandlerTests(unittest.TestCase):
 
         handler._send_json.assert_called_once_with({"orders_enabled": False})
 
-    def test_reconcile_orders_uses_paper_kis_client(self):
+    def test_reconcile_orders_uses_configured_kis_environment(self):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.server = Mock()
         handler.server.env_file = Path(".env")
@@ -370,7 +370,7 @@ class DashboardHandlerTests(unittest.TestCase):
         with (
             patch(
                 "make_me_rich.dashboard.KisSettings.from_env",
-                return_value=KisSettings("paper", "key", "secret", "12345678"),
+                return_value=KisSettings("live", "key", "secret", "12345678"),
             ),
             patch("make_me_rich.dashboard.KisClient") as client,
             patch(

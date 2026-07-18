@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Make Me Rich</title>
-  <link rel="stylesheet" href="/styles.css?v=22">
+  <link rel="stylesheet" href="/styles.css?v=24">
 </head>
 <body>
   <header class="topbar">
@@ -23,55 +23,43 @@
 
   <main>
     <section class="metrics" aria-label="계좌 요약">
-      <article class="metric asset-summary">
-        <div class="asset-summary-heading">
-          <div>
-            <span>총 자산</span>
-            <strong id="total-value">-</strong>
-            <small class="asset-data-status">
-              <i id="status-dot" class="status-dot"></i>
-              <b id="status-label">데이터 확인 중</b>
-              <span id="captured-at">최근 수집 시각을 불러오고 있습니다.</span>
-            </small>
-          </div>
-          <div class="asset-summary-tools">
-            <div class="sync-control">
-              <span id="sync-feedback" role="status"></span>
-              <button id="sync-account" type="button">계좌 동기화</button>
-            </div>
-            <div class="cash-summary">
-              <span>현금 비중</span>
-              <strong id="cash-weight">-</strong>
-              <small id="cash-position-note"></small>
-            </div>
-          </div>
+      <article class="account-overview">
+        <div class="overview-item total-overview">
+          <span>총 자산</span>
+          <strong id="total-value">-</strong>
+          <small class="asset-data-status">
+            <i id="status-dot" class="status-dot"></i>
+            <b id="status-label">데이터 확인 중</b>
+            <span id="captured-at">최근 수집 시각을 불러오고 있습니다.</span>
+          </small>
         </div>
-        <div class="asset-split">
-          <section class="asset-card domestic-asset">
-            <span>국내자산</span>
-            <strong id="domestic-value">-</strong>
-          </section>
-          <section class="asset-card overseas-asset">
-            <span>해외자산</span>
-            <strong id="overseas-value">-</strong>
-            <small id="overseas-value-note"></small>
-            <ul id="overseas-currency-details" class="currency-details"></ul>
-          </section>
+        <div class="overview-item domestic-overview">
+          <span>국내자산</span>
+          <strong id="domestic-value">-</strong>
         </div>
-      </article>
-      <article class="metric performance-summary">
-        <span>계좌 성과</span>
-        <div class="performance-values">
-          <div>
-            <small>총 평가손익</small>
-            <strong id="total-profit-loss">-</strong>
-          </div>
-          <div>
-            <small>계좌 수익률</small>
-            <strong id="profit-rate">-</strong>
-          </div>
+        <div class="overview-item overseas-overview">
+          <span>해외자산</span>
+          <strong id="overseas-value">-</strong>
+          <small id="overseas-value-note"></small>
+          <ul id="overseas-currency-details" class="currency-details"></ul>
         </div>
-        <small class="profit-breakdown"><span>국내 <b id="profit-loss">-</b></span><span>해외 <b id="overseas-profit-loss">-</b></span></small>
+        <div class="overview-item cash-overview">
+          <span>현금 비중</span>
+          <strong id="cash-weight">-</strong>
+          <small id="cash-position-note"></small>
+        </div>
+        <div class="overview-item performance-overview">
+          <span>계좌 성과</span>
+          <div class="performance-values">
+            <div><small>평가손익</small><strong id="total-profit-loss">-</strong></div>
+            <div><small>수익률</small><strong id="profit-rate">-</strong></div>
+          </div>
+          <small class="profit-breakdown"><span>국내 <b id="profit-loss">-</b></span><span>해외 <b id="overseas-profit-loss">-</b></span></small>
+        </div>
+        <div class="overview-sync">
+          <span id="sync-feedback" role="status"></span>
+          <button id="sync-account" type="button">계좌 동기화</button>
+        </div>
       </article>
     </section>
 

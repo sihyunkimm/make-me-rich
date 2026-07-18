@@ -14,6 +14,7 @@ MONITORED_ORDER_STATES = (
     "SUBMITTING",
     "SUBMITTED",
     "PARTIALLY_FILLED",
+    "CANCEL_REQUESTED",
 )
 
 
@@ -34,11 +35,10 @@ def run_monitor_cycle(
     try:
         snapshot_id = None
         reconciliation = None
-        if environment == "paper":
-            store.update_operation(
-                operation_id, "reconciling_orders"
-            )
-            reconciliation = reconcile_paper_orders(store, client)
+        store.update_operation(
+            operation_id, "reconciling_orders"
+        )
+        reconciliation = reconcile_paper_orders(store, client)
         store.update_operation(
             operation_id, "submitting_orders"
         )

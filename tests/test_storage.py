@@ -52,7 +52,7 @@ class SnapshotStoreTests(unittest.TestCase):
         self.addCleanup(self.temporary_directory.cleanup)
         self.store = SnapshotStore(Path(self.temporary_directory.name) / "snapshots.db")
 
-    def _create_risk_approved_order(self) -> int:
+    def _create_risk_approved_order(self, idempotency_key: str = "b" * 64) -> int:
         snapshot_id = self.store.save_balance({"positions": [], "summary": []}, "paper")
         analysis_id = self.store.save_analysis(
             snapshot_id, "model", "response", {"decision": "review"}
@@ -66,7 +66,7 @@ class SnapshotStoreTests(unittest.TestCase):
         )
         orders = [
             {
-                "idempotency_key": "b" * 64,
+                "idempotency_key": idempotency_key,
                 "symbol": "005930",
                 "market": "KRX",
                 "currency": "KRW",
@@ -454,6 +454,30 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual([order_id], [order["id"] for order in recovered])
         self.assertEqual("UNKNOWN", recovered[0]["state"])
         self.assertEqual(1, self.store.unresolved_order_count())
+
+    def test_previous_approved_and_submitted_orders_can_be_canceled(self):
+        approved_id = self._create_risk_approved_order()
+        canceled = self.store.transition_order(approved_id, "RISK_APPROVED", "CANCELED")
+
+        self.assertEqual("CANCELED", canceled["state"])
+
+        submitted_id = self._create_risk_approved_order("c" * 64)
+        self.store.transition_order(submitted_id, "RISK_APPROVED", "SUBMITTING")
+        self.store.transition_order(
+            submitted_id,
+            "SUBMITTING",
+            "SUBMITTED",
+            broker_order_number="12345",
+            broker_order_org_number="00123",
+        )
+        cancel_requested = self.store.transition_order(
+            submitted_id, "SUBMITTED", "CANCEL_REQUESTED"
+        )
+
+        self.assertEqual("CANCEL_REQUESTED", cancel_requested["state"])
+        self.assertEqual("00123", cancel_requested["broker_order_org_number"])
+        self.assertIsNotNone(cancel_requested["cancellation_requested_at"])
+        self.assertEqual(1, self.store.open_order_count())
 
     def test_portfolio_risk_metrics_measure_daily_loss_and_drawdown(self):
         first = datetime(2026, 7, 3, 0, 0, tzinfo=timezone.utc)

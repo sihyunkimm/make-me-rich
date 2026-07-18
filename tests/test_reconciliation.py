@@ -27,7 +27,7 @@ class ReconciliationTests(unittest.TestCase):
             "quantity": 2,
         }
         client = Mock()
-        client.get_paper_order_history.return_value = [
+        client.get_order_history.return_value = [
             {
                 "broker_order_number": "9",
                 "symbol": "005930",
@@ -52,7 +52,7 @@ class ReconciliationTests(unittest.TestCase):
             filled_quantity=1,
             average_fill_price="70100",
         )
-        self.assertEqual("KRX", client.get_paper_order_history.call_args.args[0])
+        self.assertEqual("KRX", client.get_order_history.call_args.args[0])
 
     def test_no_active_orders_does_not_call_kis(self):
         store = Mock()
@@ -63,7 +63,51 @@ class ReconciliationTests(unittest.TestCase):
         result = reconcile_paper_orders(store, client)
 
         self.assertEqual(0, result["active_order_count"])
-        client.get_paper_order_history.assert_not_called()
+        client.get_order_history.assert_not_called()
+
+    def test_pending_cancel_is_kept_until_broker_confirms_terminal_state(self):
+        store = Mock()
+        store.quarantine_stale_submitting_orders.return_value = []
+        store.orders_in_states.return_value = [
+            {
+                "id": 4,
+                "state": "CANCEL_REQUESTED",
+                "submitted_at": "2026-07-03T01:00:00+00:00",
+                "broker_order_number": "10",
+                "symbol": "AAPL",
+                "market": "NASD",
+                "quantity": 2,
+            }
+        ]
+        store.reconcile_order.return_value = {
+            "id": 4,
+            "state": "CANCEL_REQUESTED",
+        }
+        client = Mock()
+        client.get_order_history.return_value = [
+            {
+                "broker_order_number": "10",
+                "symbol": "AAPL",
+                "filled_quantity": 1,
+                "average_fill_price": "200",
+                "canceled": False,
+                "rejected": False,
+            }
+        ]
+
+        reconcile_paper_orders(
+            store,
+            client,
+            now=datetime(2026, 7, 3, 3, 0, tzinfo=timezone.utc),
+        )
+
+        store.reconcile_order.assert_called_once_with(
+            4,
+            "CANCEL_REQUESTED",
+            "CANCEL_REQUESTED",
+            filled_quantity=1,
+            average_fill_price="200",
+        )
 
 
 if __name__ == "__main__":

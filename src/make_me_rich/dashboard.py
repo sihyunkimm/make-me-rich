@@ -348,8 +348,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         control = self.server.store.order_submission_control()
         if not control["orders_enabled"]:
             raise ValueError("신규 주문이 중지되어 변경을 승인할 수 없습니다.")
-        if control.get("unresolved_order_count", 0) > 0:
-            raise ValueError("미확정 주문을 먼저 확인해야 변경을 승인할 수 있습니다.")
+        if control.get(
+            "open_order_count", control.get("unresolved_order_count", 0)
+        ) > 0:
+            raise ValueError(
+                "진행 중인 주문 또는 미확정 주문을 먼저 취소·확인해야 "
+                "변경을 승인할 수 있습니다."
+            )
 
         approval = self.server.store.approval_for_analysis(analysis_id)
         if not approval:
@@ -371,8 +376,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _reconcile_orders(self) -> dict[str, object]:
         settings = KisSettings.from_env(self.server.env_file)
-        if settings.environment != "paper":
-            raise KisApiError("paper 환경에서만 체결 동기화를 실행할 수 있습니다.")
         return reconcile_paper_orders(self.server.store, KisClient(settings))
 
     def _sync_account(self) -> dict[str, object]:
@@ -657,8 +660,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         control = self.server.store.order_submission_control()
         if not control["orders_enabled"]:
             raise ValueError("신규 주문이 중지되어 실행 승인할 수 없습니다.")
-        if control.get("unresolved_order_count", 0) > 0:
-            raise ValueError("미확정 주문을 먼저 확인해야 실행 승인할 수 있습니다.")
+        if control.get(
+            "open_order_count", control.get("unresolved_order_count", 0)
+        ) > 0:
+            raise ValueError(
+                "진행 중인 주문 또는 미확정 주문을 먼저 취소·확인해야 "
+                "실행 승인할 수 있습니다."
+            )
         order_plan = self.server.store.latest_order_plan()
         if not order_plan or order_plan["id"] != order_plan_id:
             raise ValueError("최신 주문 계획만 실행 승인할 수 있습니다.")

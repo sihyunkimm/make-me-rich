@@ -20,6 +20,7 @@ from make_me_rich.automation import AutomationSettings
 from make_me_rich.dashboard import create_dashboard_server, serve_dashboard
 from make_me_rich.kis import KisApiError, KisClient
 from make_me_rich.monitor import run_monitor_cycle
+from make_me_rich.order_cleanup import cancel_orders_from_previous_run
 from make_me_rich.order_submission import submit_ready_orders, submit_ready_paper_orders
 from make_me_rich.ollama_client import (
     OllamaApiError,
@@ -938,6 +939,18 @@ def _run_automated_cycle(args: argparse.Namespace, server: Any) -> None:
 def _run_application(args: argparse.Namespace) -> None:
     if args.monitor_interval_seconds < 30:
         raise KisApiError("모니터 간격은 30초 이상이어야 합니다.")
+    startup_settings = KisSettings.from_env(args.env_file)
+    cleanup = cancel_orders_from_previous_run(
+        SnapshotStore(args.db),
+        KisClient(startup_settings),
+        startup_settings.environment,
+    )
+    if cleanup["discarded_order_count"] or cleanup["cancel_requested_order_count"]:
+        print(
+            "이전 실행 주문 정리: "
+            f"미제출 취소 {cleanup['discarded_order_count']}건 · "
+            f"KIS 취소 요청 {cleanup['cancel_requested_order_count']}건"
+        )
     server = create_dashboard_server(
         args.db,
         args.host,

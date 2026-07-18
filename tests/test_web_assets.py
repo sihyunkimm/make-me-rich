@@ -32,8 +32,8 @@ class WebAssetTests(unittest.TestCase):
 
     def test_planning_workflow_precedes_charts_in_visual_grid(self):
         styles = (WEB_ROOT / "styles.css").read_text(encoding="utf-8")
-        self.assertIn('"risk action action"\n    "allocation trend trend"', styles)
-        self.assertIn('"risk"\n      "action"\n      "allocation"', styles)
+        self.assertIn('"allocation action action"\n    "risk trend trend"', styles)
+        self.assertIn('"allocation"\n      "risk"\n      "action"', styles)
 
     def test_dashboard_panels_contain_long_dynamic_content(self):
         styles = (WEB_ROOT / "styles.css").read_text(encoding="utf-8")
@@ -83,9 +83,10 @@ class WebAssetTests(unittest.TestCase):
         self.assertNotIn("이전 KIS 계좌총액", self.script)
 
     def test_asset_summary_uses_stable_nested_cards(self):
-        self.assertIn('class="metric asset-summary"', self.html)
-        self.assertIn('class="asset-split"', self.html)
-        self.assertIn('class="metric performance-summary"', self.html)
+        self.assertIn('class="account-overview"', self.html)
+        self.assertIn('class="overview-item total-overview"', self.html)
+        self.assertIn('class="overview-item performance-overview"', self.html)
+        self.assertNotIn('class="asset-card', self.html)
         self.assertEqual("승인", re.search(
             r'id="approve-portfolio-change"[^>]*>([^<]+)', self.html
         ).group(1))
@@ -114,8 +115,8 @@ class WebAssetTests(unittest.TestCase):
     def test_account_sync_is_in_asset_summary_without_refresh_row(self):
         header = self.html[self.html.index('<header class="topbar">'):self.html.index("</header>")]
         asset_summary = self.html[
-            self.html.index('<article class="metric asset-summary"'):
-            self.html.index('<article class="metric performance-summary"')
+            self.html.index('<article class="account-overview"'):
+            self.html.index('</section>\n\n    <section class="home-grid"')
         ]
 
         self.assertNotIn('id="sync-account"', header)

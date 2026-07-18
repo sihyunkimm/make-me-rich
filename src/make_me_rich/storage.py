@@ -258,6 +258,14 @@ class SnapshotStore:
                 connection.execute(
                     "ALTER TABLE broker_orders ADD COLUMN submission_started_at TEXT"
                 )
+            if "broker_order_org_number" not in order_columns:
+                connection.execute(
+                    "ALTER TABLE broker_orders ADD COLUMN broker_order_org_number TEXT"
+                )
+            if "cancellation_requested_at" not in order_columns:
+                connection.execute(
+                    "ALTER TABLE broker_orders ADD COLUMN cancellation_requested_at TEXT"
+                )
 
     def save_balance(
         self,
@@ -741,6 +749,7 @@ class SnapshotStore:
             "orders_enabled": bool(row["orders_enabled"]),
             "updated_at": row["updated_at"],
             "unresolved_order_count": self.unresolved_order_count(),
+            "open_order_count": self.open_order_count(),
         }
 
     def unresolved_order_count(self) -> int:
@@ -751,6 +760,21 @@ class SnapshotStore:
                 SELECT COUNT(*) AS count
                 FROM broker_orders
                 WHERE state IN ('SUBMITTING', 'UNKNOWN')
+                """
+            ).fetchone()
+        return int(row["count"])
+
+    def open_order_count(self) -> int:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT COUNT(*) AS count
+                FROM broker_orders
+                WHERE state IN (
+                    'RISK_APPROVED', 'SUBMITTING', 'SUBMITTED',
+                    'PARTIALLY_FILLED', 'CANCEL_REQUESTED', 'UNKNOWN'
+                )
                 """
             ).fetchone()
         return int(row["count"])
@@ -832,11 +856,15 @@ class SnapshotStore:
         new_state: str,
         *,
         broker_order_number: str | None = None,
+        broker_order_org_number: str | None = None,
     ) -> dict[str, Any]:
         allowed = {
             ("RISK_APPROVED", "SUBMITTING"),
+            ("RISK_APPROVED", "CANCELED"),
             ("SUBMITTING", "SUBMITTED"),
             ("SUBMITTING", "UNKNOWN"),
+            ("SUBMITTED", "CANCEL_REQUESTED"),
+            ("PARTIALLY_FILLED", "CANCEL_REQUESTED"),
         }
         if (expected_state, new_state) not in allowed:
             raise ValueError("허용되지 않는 주문 상태 전이입니다.")
@@ -846,14 +874,21 @@ class SnapshotStore:
                 """
                 UPDATE broker_orders
                 SET state = ?, broker_order_number = COALESCE(?, broker_order_number),
+                    broker_order_org_number = COALESCE(?, broker_order_org_number),
                     submitted_at = CASE WHEN ? = 'SUBMITTED' THEN ? ELSE submitted_at END,
                     submission_started_at = CASE
-                        WHEN ? = 'SUBMITTING' THEN ? ELSE submission_started_at END
+                        WHEN ? = 'SUBMITTING' THEN ? ELSE submission_started_at END,
+                    cancellation_requested_at = CASE
+                        WHEN ? = 'CANCEL_REQUESTED' THEN ?
+                        ELSE cancellation_requested_at END
                 WHERE id = ? AND state = ?
                 """,
                 (
                     new_state,
                     broker_order_number,
+                    broker_order_org_number,
+                    new_state,
+                    timestamp.isoformat(),
                     new_state,
                     timestamp.isoformat(),
                     new_state,
@@ -889,9 +924,10 @@ class SnapshotStore:
             "FILLED",
             "CANCELED",
             "REJECTED",
+            "CANCEL_REQUESTED",
         }
         if (
-            expected_state not in {"SUBMITTED", "PARTIALLY_FILLED"}
+            expected_state not in {"SUBMITTED", "PARTIALLY_FILLED", "CANCEL_REQUESTED"}
             or new_state not in allowed_states
         ):
             raise ValueError("허용되지 않는 체결 대조 상태 전이입니다.")
@@ -1338,11 +1374,13 @@ class SnapshotStore:
             "quantity": row["quantity"],
             "limit_price": row["limit_price"],
             "broker_order_number": row["broker_order_number"],
+            "broker_order_org_number": row["broker_order_org_number"],
             "submitted_at": row["submitted_at"],
             "filled_quantity": row["filled_quantity"],
             "average_fill_price": row["average_fill_price"],
             "reconciled_at": row["reconciled_at"],
             "submission_started_at": row["submission_started_at"],
+            "cancellation_requested_at": row["cancellation_requested_at"],
         }
 
     @staticmethod

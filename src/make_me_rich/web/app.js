@@ -1143,6 +1143,7 @@ function renderOrderHistory(orders) {
     SUBMITTING: "제출 중",
     SUBMITTED: "접수",
     PARTIALLY_FILLED: "부분 체결",
+    CANCEL_REQUESTED: "취소 확인 중",
     FILLED: "체결 완료",
     CANCELED: "취소",
     REJECTED: "거부",
@@ -1175,15 +1176,17 @@ function renderOrderHistory(orders) {
 function renderOrderControl(control) {
   const enabled = Boolean(control?.orders_enabled);
   const unresolved = Number(control?.unresolved_order_count || 0);
+  const open = Number(control?.open_order_count || 0);
   elements.ordersEnabled.checked = enabled;
   elements.orderControlLabel.textContent = unresolved > 0
     ? `확인 필요 ${unresolved}건`
+    : open > 0 ? `진행 중 ${open}건`
     : enabled ? "신규 주문 허용" : "신규 주문 중지";
   elements.ordersEnabled.closest("label").classList.toggle(
     "paused",
-    !enabled || unresolved > 0,
+    !enabled || open > 0,
   );
-  if (!enabled || unresolved > 0) elements.approvePortfolioChange.disabled = true;
+  if (!enabled || open > 0) elements.approvePortfolioChange.disabled = true;
 }
 
 function renderRiskEvaluation(evaluation) {

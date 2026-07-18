@@ -32,7 +32,9 @@ def reconcile_paper_orders(
     now: datetime | None = None,
 ) -> dict[str, Any]:
     quarantined = store.quarantine_stale_submitting_orders(now=now)
-    orders = store.orders_in_states(("SUBMITTED", "PARTIALLY_FILLED"))
+    orders = store.orders_in_states(
+        ("SUBMITTED", "PARTIALLY_FILLED", "CANCEL_REQUESTED")
+    )
     if not orders:
         return {
             "quarantined_orders": quarantined,
@@ -55,10 +57,10 @@ def reconcile_paper_orders(
 
     executions: list[dict[str, Any]] = []
     if any(order["market"] == "KRX" for order in orders):
-        executions.extend(client.get_paper_order_history("KRX", start_date, end_date))
+        executions.extend(client.get_order_history("KRX", start_date, end_date))
     if any(order["market"] != "KRX" for order in orders):
         executions.extend(
-            client.get_paper_order_history("OVERSEAS", start_date, end_date)
+            client.get_order_history("OVERSEAS", start_date, end_date)
         )
 
     updates = []
@@ -75,11 +77,17 @@ def reconcile_paper_orders(
         execution = max(
             candidates, key=lambda item: int(item.get("filled_quantity") or 0)
         )
+        new_state = execution_state(execution, order["quantity"])
+        if order["state"] == "CANCEL_REQUESTED" and new_state in {
+            "SUBMITTED",
+            "PARTIALLY_FILLED",
+        }:
+            new_state = "CANCEL_REQUESTED"
         updates.append(
             store.reconcile_order(
                 order["id"],
                 order["state"],
-                execution_state(execution, order["quantity"]),
+                new_state,
                 filled_quantity=int(execution.get("filled_quantity") or 0),
                 average_fill_price=str(execution.get("average_fill_price") or "0"),
             )

@@ -53,6 +53,7 @@ def submit_ready_orders(
                 "SUBMITTING",
                 "SUBMITTED",
                 broker_order_number=result["broker_order_number"],
+                broker_order_org_number=result.get("branch_number") or None,
             )
         except Exception:
             store.transition_order(order["id"], "SUBMITTING", "UNKNOWN")

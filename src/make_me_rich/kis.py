@@ -362,7 +362,76 @@ class KisClient:
         order_number = output.get("ODNO")
         if not order_number:
             raise KisApiError("KIS 주문 응답에 주문번호가 없습니다.")
-        return {"broker_order_number": str(order_number)}
+        return {
+            "broker_order_number": str(order_number),
+            "order_time": str(output.get("ORD_TMD") or ""),
+            "branch_number": str(output.get("KRX_FWDG_ORD_ORGNO") or ""),
+        }
+
+    def cancel_order(self, order: dict[str, Any]) -> dict[str, Any]:
+        order_number = str(order.get("broker_order_number") or "").strip()
+        if not order_number:
+            raise KisApiError("취소할 KIS 주문번호가 없습니다.")
+        remaining_quantity = int(order.get("quantity") or 0) - int(
+            order.get("filled_quantity") or 0
+        )
+        if remaining_quantity <= 0:
+            raise KisApiError("이미 전량 체결된 주문은 취소할 수 없습니다.")
+
+        market = str(order.get("market") or "")
+        token = self.get_access_token()
+        headers = {
+            "authorization": f"Bearer {token}",
+            "appkey": self.settings.app_key,
+            "appsecret": self.settings.app_secret,
+            "custtype": "P",
+        }
+        if market == "KRX":
+            organization_number = str(
+                order.get("broker_order_org_number") or ""
+            ).strip()
+            if not organization_number:
+                raise KisApiError("국내 주문 취소에 필요한 주문 지점번호가 없습니다.")
+            headers["tr_id"] = (
+                "VTTC0013U" if self.settings.environment == "paper" else "TTTC0013U"
+            )
+            path = "/uapi/domestic-stock/v1/trading/order-rvsecncl"
+            body = {
+                "CANO": self.settings.account_number,
+                "ACNT_PRDT_CD": self.settings.account_product_code,
+                "KRX_FWDG_ORD_ORGNO": organization_number,
+                "ORGN_ODNO": order_number,
+                "ORD_DVSN": "00",
+                "RVSE_CNCL_DVSN_CD": "02",
+                "ORD_QTY": str(remaining_quantity),
+                "ORD_UNPR": "0",
+                "QTY_ALL_ORD_YN": "Y",
+                "EXCG_ID_DVSN_CD": "KRX",
+            }
+        else:
+            headers["tr_id"] = (
+                "VTTT1004U" if self.settings.environment == "paper" else "TTTT1004U"
+            )
+            path = "/uapi/overseas-stock/v1/trading/order-rvsecncl"
+            body = {
+                "CANO": self.settings.account_number,
+                "ACNT_PRDT_CD": self.settings.account_product_code,
+                "OVRS_EXCG_CD": market,
+                "PDNO": str(order.get("symbol") or ""),
+                "ORGN_ODNO": order_number,
+                "RVSE_CNCL_DVSN_CD": "02",
+                "ORD_QTY": str(remaining_quantity),
+                "OVRS_ORD_UNPR": "0",
+                "MGCO_APTM_ODNO": "",
+                "ORD_SVR_DVSN_CD": "0",
+            }
+        response = self._request_json("POST", path, headers=headers, body=body)
+        self._ensure_success(response.body)
+        output = self._require_output_object(response.body)
+        return {
+            "broker_order_number": str(output.get("ODNO") or order_number),
+            "order_time": str(output.get("ORD_TMD") or ""),
+        }
 
     def get_paper_order_history(
         self,
@@ -372,11 +441,19 @@ class KisClient:
     ) -> list[dict[str, Any]]:
         if self.settings.environment != "paper":
             raise KisApiError("paper 환경에서만 모의주문 체결내역을 조회할 수 있습니다.")
-        if market == "KRX":
-            return self._get_domestic_paper_order_history(start_date, end_date)
-        return self._get_overseas_paper_order_history(start_date, end_date)
+        return self.get_order_history(market, start_date, end_date)
 
-    def _get_domestic_paper_order_history(
+    def get_order_history(
+        self,
+        market: str,
+        start_date: date,
+        end_date: date,
+    ) -> list[dict[str, Any]]:
+        if market == "KRX":
+            return self._get_domestic_order_history(start_date, end_date)
+        return self._get_overseas_order_history(start_date, end_date)
+
+    def _get_domestic_order_history(
         self, start_date: date, end_date: date
     ) -> list[dict[str, Any]]:
         token = self.get_access_token()
@@ -392,7 +469,11 @@ class KisClient:
                     "authorization": f"Bearer {token}",
                     "appkey": self.settings.app_key,
                     "appsecret": self.settings.app_secret,
-                    "tr_id": "VTTC0081R",
+                    "tr_id": (
+                        "VTTC0081R"
+                        if self.settings.environment == "paper"
+                        else "TTTC0081R"
+                    ),
                     "custtype": "P",
                     "tr_cont": tr_cont,
                 },
@@ -425,7 +506,7 @@ class KisClient:
             raise KisApiError("KIS 국내 체결내역 연속조회가 10회를 초과했습니다.")
         return [self._normalize_domestic_execution(row) for row in rows]
 
-    def _get_overseas_paper_order_history(
+    def _get_overseas_order_history(
         self, start_date: date, end_date: date
     ) -> list[dict[str, Any]]:
         token = self.get_access_token()
@@ -441,7 +522,11 @@ class KisClient:
                     "authorization": f"Bearer {token}",
                     "appkey": self.settings.app_key,
                     "appsecret": self.settings.app_secret,
-                    "tr_id": "VTTS3035R",
+                    "tr_id": (
+                        "VTTS3035R"
+                        if self.settings.environment == "paper"
+                        else "TTTS3035R"
+                    ),
                     "custtype": "P",
                     "tr_cont": tr_cont,
                 },

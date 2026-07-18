@@ -504,6 +504,80 @@ class OllamaClientTests(unittest.TestCase):
         )
         self.assertIn("Markdown 코드 블록", payload["messages"][0]["content"])
 
+    def test_default_plan_cannot_reduce_a_healthy_existing_holding(self):
+        source_url = "https://apiportal.koreainvestment.com/"
+        result = {
+            "decision": "review",
+            "summary": "신규 ETF만 편입합니다.",
+            "confidence": 0.7,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": {
+                "status": "proposed",
+                "cash_weight": 0.9,
+                "allocations": [
+                    {
+                        "symbol": "SPY",
+                        "market": "AMEX",
+                        "currency": "USD",
+                        "target_weight": 0.1,
+                        "rationale": "분산 투자",
+                        "source_urls": [source_url],
+                    }
+                ],
+            },
+        }
+        self.client._request_json = Mock(
+            return_value={
+                "model": "qwen3:8b",
+                "message": {"role": "assistant", "content": json.dumps(result)},
+            }
+        )
+        snapshot = {
+            "total_evaluation_amount": "1000000",
+            "cash_evaluation_amount": "900000",
+            "positions": [
+                {
+                    "pdno": "005930",
+                    "prdt_name": "삼성전자",
+                    "hldg_qty": "1",
+                    "evlu_amt": "100000",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {"source_url": source_url},
+                },
+                {
+                    "pdno": "SPY",
+                    "prdt_name": "SPDR S&P 500 ETF",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "market_data": {"source_url": source_url},
+                },
+            ],
+        }
+
+        with self.assertRaisesRegex(OllamaApiError, "보유 종목 005930"):
+            self.client.analyze_snapshot(
+                snapshot,
+                risk_constraints={"max_position_weight": 0.2},
+                proposal_required=True,
+            )
+
+        payload = self.client._request_json.call_args.args[0]
+        analysis_input = json.loads(payload["messages"][1]["content"])
+        self.assertEqual(
+            [{"symbol": "005930", "minimum_target_weight": 0.1}],
+            analysis_input["user_request_constraints"]["minimum_holding_weights"],
+        )
+
+    def test_explicit_sell_request_allows_holding_reduction(self):
+        constraints = self.client._parse_user_request_constraints("삼성전자를 전량 매도해줘")
+
+        self.assertTrue(constraints["allow_holding_reduction"])
+
     def test_user_request_bucket_weights_are_validated(self):
         source_url = "https://apiportal.koreainvestment.com/"
         request = (

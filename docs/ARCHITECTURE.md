@@ -81,7 +81,9 @@ DRAFT -> RISK_APPROVED -> SUBMITTING -> SUBMITTED
                                       -> UNKNOWN
 
 SUBMITTED -> PARTIALLY_FILLED -> FILLED
-          -> CANCELED
+          -> CANCEL_REQUESTED -> CANCELED
+                              -> FILLED
+RISK_APPROVED -> CANCELED
           -> REJECTED
 ```
 
@@ -93,7 +95,9 @@ SUBMITTED -> PARTIALLY_FILLED -> FILLED
 
 제출 시작 시각을 기록하고 5분 이상 `SUBMITTING`에 머문 주문은 `paper-reconcile` 시작 시 `UNKNOWN`으로 격리합니다. `SUBMITTING` 또는 `UNKNOWN` 주문이 있으면 새 실행 승인과 추가 제출을 차단하며 자동 재시도하지 않습니다.
 
-`paper-reconcile`은 `SUBMITTED`와 `PARTIALLY_FILLED` 주문만 KIS 모의계좌의 주문체결내역과 대조합니다. 국내는 주문번호·종목, 해외는 모의 API 제약에 따라 전체 조회 후 주문번호·종목을 함께 비교합니다. 체결 수량과 평균 체결가를 저장하고 `SUBMITTED`, `PARTIALLY_FILLED`, `FILLED`, `CANCELED`, `REJECTED` 중 확인된 상태로만 전이합니다. 조회 결과가 일치하지 않으면 기존 상태를 유지합니다.
+주문 대조는 `SUBMITTED`, `PARTIALLY_FILLED`, `CANCEL_REQUESTED` 주문을 KIS 주문체결내역과 비교합니다. 국내는 주문번호·종목, 해외는 API 제약에 따라 전체 조회 후 주문번호·종목을 함께 비교합니다. 체결 수량과 평균 체결가를 저장하고 확인된 상태로만 전이하며, 취소 요청이 아직 완료되지 않았으면 `CANCEL_REQUESTED`를 유지합니다. 조회 결과가 일치하지 않으면 기존 상태를 유지합니다.
+
+통합 앱 시작 시 이전 `RISK_APPROVED` 주문은 증권사에 전송하지 않고 `CANCELED`로 끝냅니다. 접수된 주문은 체결 대조 후 KIS 취소 API가 수락한 경우에만 `CANCEL_REQUESTED`로 바꾸며, 취소 실패 시 기존 상태를 유지하고 시작을 중단합니다. 활성 또는 미확정 주문이 남아 있으면 새 포트폴리오 승인을 차단합니다.
 
 CLI와 관리 페이지의 `체결 동기화`는 동일한 대조 서비스를 호출합니다. 대조할 활성 주문이 없으면 외부 주문내역 API를 호출하지 않습니다.
 

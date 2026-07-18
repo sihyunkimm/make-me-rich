@@ -222,6 +222,59 @@ class KisClientTests(unittest.TestCase):
         self.assertEqual("VTTT1006U", request.kwargs["headers"]["tr_id"])
         self.assertEqual("00", request.kwargs["body"]["ORD_DVSN"])
 
+    def test_domestic_paper_cancel_uses_original_order_identifiers(self):
+        self.client.get_access_token = Mock(return_value="token")
+        self.client._request_json = Mock(
+            return_value=KisResponse({"rt_cd": "0", "output": {"ODNO": "12346"}}, {})
+        )
+
+        result = self.client.cancel_order(
+            {
+                "symbol": "005930",
+                "market": "KRX",
+                "quantity": 3,
+                "filled_quantity": 1,
+                "broker_order_number": "12345",
+                "broker_order_org_number": "00123",
+            }
+        )
+
+        request = self.client._request_json.call_args
+        self.assertEqual("VTTC0013U", request.kwargs["headers"]["tr_id"])
+        self.assertEqual("02", request.kwargs["body"]["RVSE_CNCL_DVSN_CD"])
+        self.assertEqual("Y", request.kwargs["body"]["QTY_ALL_ORD_YN"])
+        self.assertEqual("00123", request.kwargs["body"]["KRX_FWDG_ORD_ORGNO"])
+        self.assertEqual("12345", request.kwargs["body"]["ORGN_ODNO"])
+        self.assertEqual("2", request.kwargs["body"]["ORD_QTY"])
+        self.assertEqual("12346", result["broker_order_number"])
+
+    def test_overseas_live_cancel_uses_cancel_endpoint(self):
+        client = KisClient(
+            KisSettings("live", "key", "secret", "12345678"),
+            Path(self.temporary_directory.name),
+        )
+        client.get_access_token = Mock(return_value="token")
+        client._request_json = Mock(
+            return_value=KisResponse({"rt_cd": "0", "output": {"ODNO": "44"}}, {})
+        )
+
+        client.cancel_order(
+            {
+                "symbol": "AAPL",
+                "market": "NASD",
+                "quantity": 2,
+                "filled_quantity": 0,
+                "broker_order_number": "43",
+            }
+        )
+
+        request = client._request_json.call_args
+        self.assertEqual(
+            "/uapi/overseas-stock/v1/trading/order-rvsecncl", request.args[1]
+        )
+        self.assertEqual("TTTT1004U", request.kwargs["headers"]["tr_id"])
+        self.assertEqual("0", request.kwargs["body"]["OVRS_ORD_UNPR"])
+
     def test_live_domestic_buy_uses_live_order_tr_id(self):
         client = KisClient(
             KisSettings("live", "key", "secret", "12345678"),
@@ -302,6 +355,21 @@ class KisClientTests(unittest.TestCase):
         self.assertEqual("00012345", result[0]["broker_order_number"])
         self.assertEqual(1, result[0]["filled_quantity"])
         self.assertEqual("70100", result[0]["average_fill_price"])
+
+    def test_domestic_live_order_history_uses_live_tr_id(self):
+        client = KisClient(
+            KisSettings("live", "key", "secret", "12345678"),
+            Path(self.temporary_directory.name),
+        )
+        client.get_access_token = Mock(return_value="token")
+        client._request_json = Mock(
+            return_value=KisResponse({"rt_cd": "0", "output1": []}, {"tr_cont": ""})
+        )
+
+        client.get_order_history("KRX", date(2026, 7, 3), date(2026, 7, 3))
+
+        request = client._request_json.call_args
+        self.assertEqual("TTTC0081R", request.kwargs["headers"]["tr_id"])
 
     def test_overseas_paper_order_history_uses_required_broad_filters(self):
         self.client.get_access_token = Mock(return_value="token")
