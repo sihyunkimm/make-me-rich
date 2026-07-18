@@ -630,9 +630,9 @@ class OllamaClientTests(unittest.TestCase):
         )
 
         proposal = analysis["result"]["proposal"]
-        self.assertAlmostEqual(0.15, proposal["cash_weight"])
+        self.assertAlmostEqual(0.2, proposal["cash_weight"])
         self.assertEqual(
-            [0.425, 0.425],
+            [0.4, 0.4],
             [round(item["target_weight"], 3) for item in proposal["allocations"]],
         )
         self.assertAlmostEqual(
@@ -644,6 +644,27 @@ class OllamaClientTests(unittest.TestCase):
             "content"
         ]
         self.assertIn("choose cash_weight first", instructions)
+
+    def test_default_plan_does_not_copy_current_cash_weight_to_target(self):
+        proposal = {
+            "status": "proposed",
+            "cash_weight": 0.9715,
+            "allocations": [
+                {"target_weight": 1 / 6}
+                for _ in range(6)
+            ],
+        }
+
+        self.client._normalize_default_proposal_weights(
+            {"proposal": proposal},
+            {"min_cash_weight": 0},
+        )
+
+        self.assertAlmostEqual(0, proposal["cash_weight"])
+        self.assertAlmostEqual(
+            1,
+            sum(item["target_weight"] for item in proposal["allocations"]),
+        )
 
     def test_user_defined_plan_does_not_normalize_invalid_total(self):
         source_url = "https://apiportal.koreainvestment.com/"

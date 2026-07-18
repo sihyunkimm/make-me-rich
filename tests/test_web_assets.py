@@ -102,6 +102,11 @@ class WebAssetTests(unittest.TestCase):
         self.assertNotIn('fetch("/api/approvals"', self.script)
         self.assertNotIn('fetch("/api/execution-approvals"', self.script)
         self.assertIn("executionApproval\n    && currentOrderPlan", self.script)
+        self.assertIn('elements.approvePortfolioChange.textContent = "승인 중"', self.script)
+        self.assertIn("const result = await response.json()", self.script)
+        self.assertIn("시장별 정규장 전송 대기", self.script)
+        self.assertIn("RISK_APPROVED", self.script)
+        self.assertIn("KIS 전송 전 취소됐습니다", self.script)
 
     def test_order_plan_button_uses_preview_endpoint(self):
         self.assertIn('fetch("/api/order-plans/preview"', self.script)

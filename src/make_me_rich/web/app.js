@@ -994,11 +994,31 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
     && currentOrderPlan
     && executionApproval.order_plan_id === currentOrderPlan.id
   ) {
+    const planOrders = orders.filter((order) => order.order_plan_id === currentOrderPlan.id);
     const failedOrders = orders.filter((order) => order.order_plan_id === currentOrderPlan.id
       && ["UNKNOWN", "REJECTED"].includes(order.state));
-    elements.approvalStatus.textContent = failedOrders.length
-      ? `주문 확인 필요 ${failedOrders.length}건 · 주문 상태에서 원인을 확인해 주세요.`
-      : "승인된 주문은 주문 상태에서 확인할 수 있어요.";
+    const waitingOrders = planOrders.filter((order) => order.state === "RISK_APPROVED");
+    const submittedOrders = planOrders.filter((order) =>
+      ["SUBMITTING", "SUBMITTED", "PARTIALLY_FILLED"].includes(order.state)
+    );
+    const canceledOrders = planOrders.filter((order) =>
+      ["CANCELED", "EXPIRED"].includes(order.state)
+    );
+    const filledOrders = planOrders.filter((order) => order.state === "FILLED");
+    elements.approvePortfolioChange.textContent = "승인 완료";
+    if (failedOrders.length) {
+      elements.approvalStatus.textContent = `주문 확인 필요 ${failedOrders.length}건 · 주문 상태에서 원인을 확인해 주세요.`;
+    } else if (waitingOrders.length) {
+      elements.approvalStatus.textContent = `승인 완료 · 내부 주문 ${waitingOrders.length}건이 시장별 정규장 전송을 기다리고 있습니다.`;
+    } else if (submittedOrders.length) {
+      elements.approvalStatus.textContent = `승인 완료 · KIS 주문 ${submittedOrders.length}건의 체결을 확인하고 있습니다.`;
+    } else if (canceledOrders.length) {
+      elements.approvalStatus.textContent = `승인된 내부 주문 ${canceledOrders.length}건은 KIS 전송 전 취소됐습니다.`;
+    } else if (filledOrders.length) {
+      elements.approvalStatus.textContent = `승인한 주문 ${filledOrders.length}건이 모두 체결됐습니다.`;
+    } else {
+      elements.approvalStatus.textContent = "승인한 주문 처리가 완료됐습니다.";
+    }
     return;
   }
   if (isPlanContextStale(analysis, snapshot)) {
@@ -1687,8 +1707,13 @@ elements.buildOrderPlan.addEventListener("click", async () => {
 });
 elements.approvePortfolioChange.addEventListener("click", async () => {
   const analysisId = Number(elements.approvePortfolioChange.dataset.analysisId);
-  if (!analysisId) return;
+  if (!analysisId) {
+    elements.approvalStatus.textContent = "승인할 최신 계획 정보를 다시 확인하고 있습니다.";
+    await loadDashboard();
+    return;
+  }
   elements.approvePortfolioChange.disabled = true;
+  elements.approvePortfolioChange.textContent = "승인 중";
   elements.approvalStatus.textContent = "포트폴리오 변경과 내부 주문 실행 승인을 저장하고 있습니다.";
   try {
     const response = await fetch("/api/portfolio-changes/approve", {
@@ -1696,13 +1721,21 @@ elements.approvePortfolioChange.addEventListener("click", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ analysis_id: analysisId }),
     });
+    const result = await response.json();
     if (!response.ok) {
-      const error = await response.json();
-      throw new Error(error.error || "승인에 실패했습니다.");
+      throw new Error(result.error || "승인에 실패했습니다.");
     }
+    const orderCount = result.order_plan?.plan?.orders?.length || 0;
+    const message = orderCount
+      ? `승인 완료 · 내부 주문 ${orderCount}건 생성 · 시장별 정규장 전송 대기`
+      : "승인 완료 · 실행할 주문 없음";
+    elements.approvePortfolioChange.textContent = "승인 완료";
+    elements.approvalStatus.textContent = message;
+    showAccountAction(message, "success", "plan");
     await loadDashboard();
   } catch (error) {
     elements.approvalStatus.textContent = friendlyOperationError(error.message);
+    elements.approvePortfolioChange.textContent = "승인";
     elements.approvePortfolioChange.disabled = false;
   }
 });

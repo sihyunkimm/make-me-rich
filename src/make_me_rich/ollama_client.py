@@ -314,7 +314,9 @@ class OllamaClient:
             "list in allocations; express uninvested money through cash_weight instead. "
             "For request_mode=default, choose cash_weight first at or above "
             "risk_constraints.min_cash_weight, then distribute exactly (1 - cash_weight) "
-            "across allocations. Do not add cash_weight on top of allocations totaling 1. "
+            "across allocations. cash_weight is the target cash allocation, not the current "
+            "account cash weight. Do not add current cash_weight on top of allocations "
+            "totaling 1. "
             "Treat percentages, asset-class shares, and per-position maximums stated in "
             "user_request and user_request_constraints as constraints for that request. "
             "If user_request_constraints includes target_buckets, choose eligible input "
@@ -606,8 +608,12 @@ class OllamaClient:
             or not 0 <= minimum_cash < 1
         ):
             minimum_cash = 0
-        normalized_cash = max(float(cash_weight), float(minimum_cash))
+        normalized_cash = max(1.0 - allocation_total, float(minimum_cash))
+        normalized_cash = min(normalized_cash, 1.0)
         investable_weight = 1.0 - normalized_cash
+        if math.isclose(allocation_total, investable_weight, abs_tol=0.0001):
+            proposal["cash_weight"] = normalized_cash
+            return
         normalized_total = 0.0
         for index, (allocation, weight) in enumerate(zip(allocations, weights)):
             if index == len(allocations) - 1:
