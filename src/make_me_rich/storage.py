@@ -599,6 +599,15 @@ class SnapshotStore:
             ).fetchone()
         return self._row_to_approval(row) if row else None
 
+    def get_approval(self, approval_id: int) -> dict[str, Any] | None:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM proposal_approvals WHERE id = ?",
+                (approval_id,),
+            ).fetchone()
+        return self._row_to_approval(row) if row else None
+
     def latest_approval(self) -> dict[str, Any] | None:
         self.initialize()
         with self._connect() as connection:

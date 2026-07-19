@@ -70,6 +70,48 @@ class OrderDraftTests(unittest.TestCase):
         self.assertEqual(2, order["quantity"])
         self.assertEqual(0, order["target_quantity"])
 
+    def test_positive_target_below_one_share_blocks_the_draft(self):
+        snapshot = {
+            "id": 4,
+            "total_evaluation_amount": "9969960",
+            "positions": [
+                {
+                    "pdno": "005930",
+                    "hldg_qty": "1",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {"price": "255000"},
+                },
+                {
+                    "pdno": "AAPL",
+                    "hldg_qty": "0",
+                    "market": "NASD",
+                    "currency": "USD",
+                    "market_data": {"price": "333.74", "base_price": "496872.112"},
+                },
+            ],
+        }
+        approval = {
+            "analysis_id": 20,
+            "proposal": {
+                "cash_weight": 0.98,
+                "allocations": [
+                    {"symbol": "005930", "target_weight": 0.01},
+                    {"symbol": "AAPL", "target_weight": 0.01},
+                ],
+            },
+        }
+
+        draft = build_order_draft(snapshot, approval)
+
+        self.assertEqual("BLOCKED", draft["status"])
+        self.assertEqual([], draft["orders"])
+        blockers = " ".join(draft["blockers"])
+        self.assertIn("005930 목표 비중 1.00%", blockers)
+        self.assertIn("최소 2.56%", blockers)
+        self.assertIn("AAPL 목표 비중 1.00%", blockers)
+        self.assertIn("최소 4.98%", blockers)
+
     def test_overseas_position_is_blocked_without_base_currency_valuation(self):
         snapshot = {
             "id": 4,

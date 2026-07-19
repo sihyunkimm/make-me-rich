@@ -426,6 +426,54 @@ class OllamaClientTests(unittest.TestCase):
         self.assertNotIn("raw_kis_field", compact_json)
         self.assertLess(len(compact_json), len(full_json) * 0.4)
 
+    def test_compact_snapshot_includes_whole_share_execution_floor(self):
+        snapshot = {
+            "id": 9,
+            "total_evaluation_amount": "9969960",
+            "positions": [],
+        }
+        positions = {
+            "005930": {
+                "pdno": "005930",
+                "market": "KRX",
+                "currency": "KRW",
+                "market_data": {"price": "255000"},
+            },
+            "AAPL": {
+                "pdno": "AAPL",
+                "market": "NASD",
+                "currency": "USD",
+                "market_data": {
+                    "price": "333.74",
+                    "base_price": "496872.112",
+                },
+            },
+        }
+
+        compact = self.client._compact_account_snapshot(snapshot, positions)
+
+        columns = compact["position_columns"]
+        rows = {
+            row[columns.index("symbol")]: row
+            for row in compact["position_rows"]
+        }
+        self.assertEqual(
+            "255000",
+            rows["005930"][columns.index("base_price_krw")],
+        )
+        self.assertAlmostEqual(
+            0.0255768326,
+            rows["005930"][columns.index("minimum_whole_share_weight")],
+        )
+        self.assertEqual(
+            "496872.112",
+            rows["AAPL"][columns.index("base_price_krw")],
+        )
+        self.assertAlmostEqual(
+            0.0498369217,
+            rows["AAPL"][columns.index("minimum_whole_share_weight")],
+        )
+
     def test_market_and_currency_are_normalized_from_allowed_candidate(self):
         result = {
             "proposal": {

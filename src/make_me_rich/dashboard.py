@@ -200,7 +200,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(self.server.store.latest_approval())
             return
         if parsed.path == "/api/order-plans/latest":
-            self._send_json(self.server.store.latest_order_plan())
+            self._send_json(self._latest_order_plan_payload())
             return
         if parsed.path == "/api/execution-approvals/latest":
             self._send_json(self.server.store.latest_execution_approval())
@@ -391,6 +391,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "proposal_approval": approval,
             "order_plan": order_plan,
             "execution_approval": execution_approval,
+        }
+
+    def _latest_order_plan_payload(self) -> dict[str, object] | None:
+        order_plan = self.server.store.latest_order_plan()
+        if not order_plan:
+            return None
+        if self.server.store.execution_approval_for_plan(order_plan["id"]):
+            return order_plan
+        approval = self.server.store.get_approval(order_plan["approval_id"])
+        snapshot = self.server.store.get_snapshot(order_plan["snapshot_id"])
+        if not approval or not snapshot:
+            return order_plan
+        recalculated = build_order_draft(snapshot, approval)
+        return {
+            **order_plan,
+            "status": recalculated["status"],
+            "plan": recalculated,
+            "revalidated": True,
         }
 
     def _reconcile_orders(self) -> dict[str, object]:
@@ -818,6 +836,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
         snapshot = self.server.store.get_snapshot(order_plan["snapshot_id"])
         latest_snapshot = self.server.store.latest()
         self._ensure_account_state_current(snapshot, latest_snapshot, "주문 계획")
+        approval = self.server.store.get_approval(order_plan["approval_id"])
+        if not approval:
+            raise ValueError("주문 계획에 연결된 목표 포트폴리오를 찾을 수 없습니다.")
+        recalculated = build_order_draft(snapshot, approval)
+        if recalculated["status"] != "DRAFT":
+            blockers = " · ".join(recalculated.get("blockers") or [])
+            raise ValueError(
+                "목표 포트폴리오를 정수 주문으로 실행할 수 없습니다. "
+                + (blockers or "새 목표 포트폴리오가 필요합니다.")
+            )
+        stored_orders = order_plan.get("plan", {}).get("orders") or []
+        if recalculated.get("orders") != stored_orders:
+            raise ValueError(
+                "목표 포트폴리오와 저장된 주문 준비안이 일치하지 않습니다. "
+                "새 계획을 생성해 주세요."
+            )
 
         risk = self.server.store.latest_risk_evaluation()
         risk_plan = risk.get("plan", {}) if risk else {}
@@ -828,8 +862,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             or risk_plan.get("order_plan_id") != order_plan_id
         ):
             raise ValueError("이 주문 계획과 일치하는 통과된 전체 리스크 검사가 필요합니다.")
-        orders = order_plan.get("plan", {}).get("orders") or []
-        return self.server.store.approve_execution(order_plan_id, risk["id"], orders)
+        return self.server.store.approve_execution(
+            order_plan_id, risk["id"], stored_orders
+        )
 
     @staticmethod
     def _ensure_account_state_current(

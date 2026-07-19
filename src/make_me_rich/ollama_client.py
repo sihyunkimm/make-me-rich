@@ -269,6 +269,7 @@ class OllamaClient:
                 "final_checks": [
                     "copy symbol, market, and currency from the same input row",
                     "use only input source URLs",
+                    "every positive target_weight must be at least the row's minimum_whole_share_weight",
                     "make allocation target_weight plus cash_weight equal exactly 1",
                     "return every required key even when its array is empty",
                 ],
@@ -327,7 +328,10 @@ class OllamaClient:
             "If it includes max_individual_stock_weight, every ordinary stock allocation "
             "must be at or below that weight. If it includes minimum_individual_stock_count, "
             "include at least that many distinct ordinary stock symbols. Never duplicate "
-            "an allocation symbol. If the user asks to hold a "
+            "an allocation symbol. Every positive target_weight must be at least that "
+            "symbol row's minimum_whole_share_weight so the target buys one whole share. "
+            "If that minimum conflicts with a requested per-position maximum, exclude the "
+            "symbol and choose another eligible symbol. If the user asks to hold a "
             "cash-like share through an ETF or another security, represent it once as an "
             "allocation, not again as cash_weight. Before responding, verify that all "
             "allocation weights plus cash_weight equal exactly 1. If proposal_required "
@@ -474,6 +478,10 @@ class OllamaClient:
         snapshot: dict[str, Any],
         allowed_positions: dict[str, dict[str, Any]],
     ) -> dict[str, Any]:
+        try:
+            total_value = float(snapshot.get("total_evaluation_amount") or 0)
+        except (TypeError, ValueError):
+            total_value = 0
         source_urls = sorted(
             {
                 str(position.get("market_data", {}).get("source_url"))
@@ -492,6 +500,20 @@ class OllamaClient:
             )
             source_url = str(market_data.get("source_url") or "")
             name = str(position.get("prdt_name") or symbol)
+            base_price = (
+                market_data.get("price")
+                if str(position.get("currency") or "KRW") == "KRW"
+                else market_data.get("base_price")
+            )
+            try:
+                base_price_krw = float(base_price or 0)
+            except (TypeError, ValueError):
+                base_price_krw = 0
+            minimum_weight = (
+                base_price_krw / total_value
+                if base_price_krw > 0 and total_value > 0
+                else None
+            )
             rows.append(
                 [
                     symbol,
@@ -506,6 +528,8 @@ class OllamaClient:
                         or "0"
                     ),
                     str(market_data.get("price") or ""),
+                    str(base_price or ""),
+                    minimum_weight,
                     str(market_data.get("change_rate") or ""),
                     source_indexes.get(source_url),
                     str(market_data.get("quote_status") or "current"),
@@ -533,6 +557,8 @@ class OllamaClient:
                 "held_quantity",
                 "evaluation_amount_krw",
                 "current_price",
+                "base_price_krw",
+                "minimum_whole_share_weight",
                 "change_rate",
                 "source_index",
                 "quote_status",

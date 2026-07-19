@@ -1111,6 +1111,9 @@ function renderOrderPlan(orderPlan, executionApproval, snapshot, orders = []) {
   const plan = orderPlan.plan || {};
   const blocked = orderPlan.status === "BLOCKED";
   const awaitingFx = orderPlan.status === "AWAITING_FX";
+  const wholeShareBlocked = (plan.blockers || []).some((message) =>
+    String(message).includes("정수 주문으로 실행할 수 없습니다")
+  );
   const snapshotCapturedAt = Date.parse(snapshot?.captured_at);
   const stale = !executionApproval
     && (!snapshot
@@ -1120,7 +1123,7 @@ function renderOrderPlan(orderPlan, executionApproval, snapshot, orders = []) {
   elements.orderPlanMeta.textContent = orderPlan.preview
     ? "승인 전 미리보기 · 저장되지 않음"
     : `승인 #${orderPlan.approval_id} · ${new Date(orderPlan.created_at).toLocaleString("ko-KR")}`;
-  elements.orderPlanStatus.textContent = awaitingFx ? "환전 대기" : stale ? "갱신 필요" : blocked ? "주문 보류" : "주문 준비안";
+  elements.orderPlanStatus.textContent = wholeShareBlocked ? "목표 재조정 필요" : awaitingFx ? "환전 대기" : stale ? "갱신 필요" : blocked ? "주문 보류" : "주문 준비안";
   elements.orderPlanStatus.className = `decision ${blocked || stale || awaitingFx ? "blocked" : "review"}`;
 
   for (const message of plan.blockers || []) {
@@ -1168,7 +1171,9 @@ function renderOrderPlan(orderPlan, executionApproval, snapshot, orders = []) {
     return;
   }
   if (blocked) {
-    elements.executionApprovalStatus.textContent = orderPlan.preview
+    elements.executionApprovalStatus.textContent = wholeShareBlocked
+      ? "목표 금액이 1주 가격보다 작은 종목이 있어 주문 준비안을 만들지 않았습니다. 새 계획 생성 시 AI가 실행 가능한 비중으로 다시 계산합니다."
+      : orderPlan.preview
       ? "미리보기에서 차단 사유가 확인됐습니다. 승인되지 않았습니다."
       : "통합 승인 중 주문 계획이 차단됐습니다.";
     return;

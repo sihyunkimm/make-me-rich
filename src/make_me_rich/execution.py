@@ -124,6 +124,10 @@ def build_order_draft(
     total_value = _decimal(snapshot.get("total_evaluation_amount"), "총 평가금액")
     if total_value <= 0:
         blockers.append("총 평가금액이 0보다 커야 주문 수량을 계산할 수 있습니다.")
+    blockers.extend(
+        violation["message"]
+        for violation in proposal_execution_violations(snapshot, proposal)
+    )
 
     orders: list[dict[str, Any]] = []
     if not blockers:
@@ -185,6 +189,51 @@ def build_order_draft(
         "orders": orders,
         "blockers": blockers,
     }, snapshot)
+
+
+def proposal_execution_violations(
+    snapshot: dict[str, Any],
+    proposal: dict[str, Any],
+) -> list[dict[str, str]]:
+    total_value = _decimal(snapshot.get("total_evaluation_amount"), "총 평가금액")
+    if total_value <= 0:
+        return []
+    positions = {
+        str(position.get("pdno") or ""): position
+        for position in snapshot.get("positions") or []
+        if str(position.get("pdno") or "")
+    }
+    violations = []
+    for allocation in proposal.get("allocations") or []:
+        symbol = str(allocation.get("symbol") or "")
+        position = positions.get(symbol)
+        if not symbol or not position:
+            continue
+        target_weight = _target_weight(allocation)
+        if target_weight <= 0:
+            continue
+        try:
+            price = _quote_price(position)
+            base_price = _base_price(position, price)
+        except OrderPlanError:
+            continue
+        target_value = total_value * target_weight
+        if math.floor(target_value / base_price) > 0:
+            continue
+        minimum_weight = base_price / total_value
+        violations.append(
+            {
+                "code": "minimum_whole_share_weight",
+                "message": (
+                    f"{symbol} 목표 비중 {float(target_weight):.2%}의 금액 "
+                    f"{format(target_value, '.0f')}원은 1주 가격 "
+                    f"{format(base_price, '.0f')}원보다 작아 정수 주문으로 실행할 수 없습니다. "
+                    f"목표 비중을 최소 {float(minimum_weight):.2%} 이상으로 올리거나 "
+                    "이 종목을 제외하고 전체 비중을 다시 맞추세요."
+                ),
+            }
+        )
+    return violations
 
 
 def refresh_order_draft_funding(

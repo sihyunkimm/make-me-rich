@@ -453,6 +453,47 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server.store.latest_order_plan.assert_called_once_with()
         handler._send_json.assert_called_once_with({"id": 5})
 
+    def test_latest_order_plan_revalidates_an_unexecuted_saved_plan(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.store.latest_order_plan.return_value = {
+            "id": 5,
+            "approval_id": 5,
+            "snapshot_id": 4,
+            "status": "DRAFT",
+            "plan": {"orders": [{"symbol": "005930", "side": "SELL"}]},
+        }
+        handler.server.store.execution_approval_for_plan.return_value = None
+        handler.server.store.get_approval.return_value = {
+            "id": 5,
+            "proposal": {
+                "cash_weight": 0.99,
+                "allocations": [
+                    {"symbol": "005930", "target_weight": 0.01}
+                ],
+            },
+        }
+        handler.server.store.get_snapshot.return_value = {
+            "id": 4,
+            "total_evaluation_amount": "9969960",
+            "positions": [
+                {
+                    "pdno": "005930",
+                    "hldg_qty": "1",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {"price": "255000"},
+                }
+            ],
+        }
+
+        payload = handler._latest_order_plan_payload()
+
+        self.assertEqual("BLOCKED", payload["status"])
+        self.assertTrue(payload["revalidated"])
+        self.assertEqual([], payload["plan"]["orders"])
+        self.assertIn("정수 주문", payload["plan"]["blockers"][0])
+
     def test_latest_execution_approval_route_returns_store_result(self):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.path = "/api/execution-approvals/latest"
@@ -756,6 +797,7 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server = Mock()
         handler.server.store.latest_order_plan.return_value = {
             "id": 5,
+            "approval_id": 3,
             "snapshot_id": 4,
             "status": "DRAFT",
             "plan": {"orders": [{"symbol": "005930"}]},
@@ -791,14 +833,107 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server.store.order_submission_control.return_value = {
             "orders_enabled": True
         }
+        handler.server.store.get_approval.return_value = {"proposal": {}}
         handler.server.store.approve_execution.return_value = {"id": 6}
 
-        approval = handler._approve_order_execution(5)
+        with patch(
+            "make_me_rich.dashboard.build_order_draft",
+            return_value={
+                "status": "DRAFT",
+                "orders": [{"symbol": "005930"}],
+                "blockers": [],
+            },
+        ):
+            approval = handler._approve_order_execution(5)
 
         self.assertEqual({"id": 6}, approval)
         handler.server.store.approve_execution.assert_called_once_with(
             5, 9, [{"symbol": "005930"}]
         )
+
+    def test_execution_approval_rejects_a_saved_unexecutable_target(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        captured_at = datetime.now(timezone.utc).isoformat()
+        snapshot = {
+            "id": 4,
+            "captured_at": captured_at,
+            "environment": "paper",
+            "total_evaluation_amount": "9969960",
+            "positions": [
+                {
+                    "pdno": "005930",
+                    "hldg_qty": "1",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {"price": "255000"},
+                }
+            ],
+        }
+        handler.server.store.order_submission_control.return_value = {
+            "orders_enabled": True
+        }
+        handler.server.store.latest_order_plan.return_value = {
+            "id": 5,
+            "approval_id": 5,
+            "snapshot_id": 4,
+            "status": "DRAFT",
+            "plan": {"orders": [{"symbol": "005930", "side": "SELL"}]},
+        }
+        handler.server.store.get_snapshot.return_value = snapshot
+        handler.server.store.latest.return_value = snapshot
+        handler.server.store.get_approval.return_value = {
+            "id": 5,
+            "proposal": {
+                "cash_weight": 0.99,
+                "allocations": [
+                    {"symbol": "005930", "target_weight": 0.01}
+                ],
+            },
+        }
+
+        with self.assertRaisesRegex(ValueError, "정수 주문.*005930"):
+            handler._approve_order_execution(5)
+
+        handler.server.store.approve_execution.assert_not_called()
+
+    def test_execution_approval_rejects_orders_that_differ_from_target(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        captured_at = datetime.now(timezone.utc).isoformat()
+        snapshot = {
+            "id": 4,
+            "captured_at": captured_at,
+            "environment": "paper",
+            "total_evaluation_amount": "1000000",
+            "positions": [],
+        }
+        handler.server.store.order_submission_control.return_value = {
+            "orders_enabled": True
+        }
+        handler.server.store.latest_order_plan.return_value = {
+            "id": 5,
+            "approval_id": 3,
+            "snapshot_id": 4,
+            "status": "DRAFT",
+            "plan": {"orders": [{"symbol": "OLD"}]},
+        }
+        handler.server.store.get_snapshot.return_value = snapshot
+        handler.server.store.latest.return_value = snapshot
+        handler.server.store.get_approval.return_value = {"proposal": {}}
+
+        with patch(
+            "make_me_rich.dashboard.build_order_draft",
+            return_value={
+                "status": "DRAFT",
+                "orders": [{"symbol": "NEW"}],
+                "blockers": [],
+            },
+        ):
+            with self.assertRaisesRegex(ValueError, "주문 준비안이 일치하지 않습니다"):
+                handler._approve_order_execution(5)
+
+        handler.server.store.approve_execution.assert_not_called()
 
     def test_execution_approval_rejects_changed_account_state(self):
         handler = DashboardHandler.__new__(DashboardHandler)

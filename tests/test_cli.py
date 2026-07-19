@@ -502,6 +502,55 @@ poll_interval_seconds = 30
             self.assertEqual(snapshot_id, evaluation["plan"]["snapshot_id"])
             self.assertEqual(17, evaluation["plan"]["analysis_id"])
 
+    def test_proposal_risk_rejects_target_below_one_whole_share(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            store = SnapshotStore(Path(temporary_directory) / "risk.db")
+            captured_at = datetime.now(timezone.utc).isoformat()
+            store.save_balance(
+                {
+                    "positions": [
+                        {
+                            "pdno": "005930",
+                            "hldg_qty": "1",
+                            "market": "KRX",
+                            "currency": "KRW",
+                            "market_data": {
+                                "captured_at": captured_at,
+                                "price": "255000",
+                            },
+                        }
+                    ],
+                    "summary": [{"tot_evlu_amt": "9969960"}],
+                },
+                "paper",
+            )
+            proposal = {
+                "status": "proposed",
+                "cash_weight": 0.99,
+                "allocations": [
+                    {
+                        "symbol": "005930",
+                        "target_weight": 0.01,
+                        "source_urls": ["https://example.com/source"],
+                    }
+                ],
+            }
+
+            _save_proposal_risk_evaluation(
+                store,
+                store.latest(),
+                proposal,
+                Path("config/risk-policy.example.toml"),
+                analysis_id=17,
+            )
+
+            evaluation = store.latest_risk_evaluation()
+            self.assertFalse(evaluation["passed"])
+            self.assertIn(
+                "minimum_whole_share_weight",
+                {item["code"] for item in evaluation["violations"]},
+            )
+
     def test_saved_research_context_is_passed_to_analysis(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             store = SnapshotStore(Path(temporary_directory) / "analysis.db")

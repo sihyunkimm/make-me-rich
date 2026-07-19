@@ -18,6 +18,7 @@ from make_me_rich.account_sync import (
 from make_me_rich.config import ConfigError, KisSettings, OllamaSettings
 from make_me_rich.automation import AutomationSettings
 from make_me_rich.dashboard import create_dashboard_server, serve_dashboard
+from make_me_rich.execution import proposal_execution_violations
 from make_me_rich.kis import KisApiError, KisClient
 from make_me_rich.market_data import (
     add_fx_valuation as _add_fx_valuation,
@@ -760,6 +761,9 @@ def _save_proposal_risk_evaluation(
         {"code": violation.code, "message": violation.message}
         for violation in violations
     ]
+    serialized_violations.extend(
+        proposal_execution_violations(snapshot, proposal)
+    )
     policy_hash = hashlib.sha256(policy_path.read_bytes()).hexdigest()
     return store.save_risk_evaluation(policy_hash, plan, serialized_violations)
 
