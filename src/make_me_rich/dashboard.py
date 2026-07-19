@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 from urllib.parse import parse_qs, urlparse
 
 from make_me_rich.account_sync import collect_account_snapshot
@@ -19,10 +19,15 @@ from make_me_rich.automation import (
     write_automation_settings,
 )
 from make_me_rich.config import ConfigError, KisSettings
-from make_me_rich.execution import build_order_draft, build_order_risk_plan
+from make_me_rich.execution import (
+    build_order_draft,
+    build_order_risk_plan,
+    refresh_order_draft_funding,
+)
 from make_me_rich.kis import KisApiError, KisClient
+from make_me_rich.market_data import add_fx_valuation, add_market_context
 from make_me_rich.reconciliation import reconcile_paper_orders
-from make_me_rich.risk import RiskEngine, RiskPolicy
+from make_me_rich.risk import RiskEngine, RiskPolicy, build_proposal_risk_plan
 from make_me_rich.storage import SnapshotStore
 
 
@@ -67,29 +72,6 @@ INVESTMENT_APPETITE_PRESETS = {
 }
 
 
-def _foreign_exchange_required_message(draft: dict[str, object]) -> str:
-    actions = draft.get("foreign_exchange_actions") or []
-    if isinstance(actions, list) and actions:
-        currencies = []
-        for action in actions:
-            if not isinstance(action, dict):
-                continue
-            to_currency = str(action.get("to_currency") or "").upper()
-            amount = str(action.get("amount") or "")
-            if to_currency and amount:
-                currencies.append(f"{to_currency} {amount}")
-        if currencies:
-            return (
-                "해외 통화가 부족해 승인할 수 없습니다. "
-                f"KIS에서 {' · '.join(currencies)} 환전 후 계좌 동기화와 "
-                "새 주문 계획을 진행해 주세요."
-            )
-    return (
-        "해외 통화가 부족해 승인할 수 없습니다. "
-        "KIS에서 필요한 통화를 환전한 뒤 계좌 동기화와 새 주문 계획을 진행해 주세요."
-    )
-
-
 class DashboardServer(ThreadingHTTPServer):
     def __init__(
         self,
@@ -98,7 +80,7 @@ class DashboardServer(ThreadingHTTPServer):
         schedule_config: Path,
         risk_policy: Path,
         env_file: Path,
-        shadow_runner: Callable[[str], None],
+        shadow_runner: Callable[[str, Event], None],
     ) -> None:
         super().__init__(address, DashboardHandler)
         self.store = store
@@ -108,6 +90,7 @@ class DashboardServer(ThreadingHTTPServer):
         self.shadow_runner = shadow_runner
         self._shadow_lock = Lock()
         self._shadow_active = False
+        self._shadow_cancel_event: Event | None = None
         self._recover_stale_operations()
 
     def _recover_stale_operations(self) -> None:
@@ -135,7 +118,20 @@ class DashboardServer(ThreadingHTTPServer):
             if self._shadow_active:
                 return False
             self._shadow_active = True
-            Thread(target=self._run_shadow, args=(user_request,), daemon=True).start()
+            cancel_event = Event()
+            self._shadow_cancel_event = cancel_event
+            Thread(
+                target=self._run_shadow,
+                args=(user_request, cancel_event),
+                daemon=True,
+            ).start()
+            return True
+
+    def cancel_shadow_run(self) -> bool:
+        with self._shadow_lock:
+            if not self._shadow_active or self._shadow_cancel_event is None:
+                return False
+            self._shadow_cancel_event.set()
             return True
 
     def is_shadow_active(self) -> bool:
@@ -147,11 +143,14 @@ class DashboardServer(ThreadingHTTPServer):
             if self._shadow_active:
                 raise RuntimeError("An order plan is already being prepared.")
             self._shadow_active = True
+            cancel_event = Event()
+            self._shadow_cancel_event = cancel_event
         try:
-            self.shadow_runner("")
+            self.shadow_runner("", cancel_event)
         finally:
             with self._shadow_lock:
                 self._shadow_active = False
+                self._shadow_cancel_event = None
 
     def approve_latest_analysis(self) -> dict[str, object]:
         analysis = self.store.latest_analysis()
@@ -161,14 +160,21 @@ class DashboardServer(ThreadingHTTPServer):
         handler.server = self
         return handler._approve_portfolio_change(int(analysis["id"]))
 
-    def _run_shadow(self, user_request: str = "") -> None:
+    def _run_shadow(
+        self,
+        user_request: str = "",
+        cancel_event: Event | None = None,
+    ) -> None:
+        active_event = cancel_event or Event()
         try:
-            self.shadow_runner(user_request)
+            self.shadow_runner(user_request, active_event)
         except Exception:
             pass
         finally:
             with self._shadow_lock:
                 self._shadow_active = False
+                if self._shadow_cancel_event is active_event:
+                    self._shadow_cancel_event = None
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -274,6 +280,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             "/api/order-plans/preview",
             "/api/account/sync",
             "/api/operations/shadow-run",
+            "/api/operations/shadow-run/cancel",
             "/api/portfolio-changes/approve",
             "/api/risk-policy",
             "/api/schedule",
@@ -293,6 +300,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if length < 1 or length > 1024:
                 raise ValueError("요청 본문 크기가 올바르지 않습니다.")
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            if parsed.path == "/api/operations/shadow-run/cancel":
+                if not self.server.cancel_shadow_run():
+                    self._send_json(
+                        {"error": "취소할 계획 생성 작업이 없습니다."},
+                        status=409,
+                    )
+                    return
+                self._send_json(
+                    {"status": "accepted", "command": "shadow-run-cancel"},
+                    status=202,
+                )
+                return
             if parsed.path == "/api/operations/shadow-run":
                 user_request = payload.get("user_request", "")
                 if not isinstance(user_request, str) or len(user_request) > 600:
@@ -364,7 +383,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         execution_approval = self.server.store.execution_approval_for_plan(
             order_plan["id"]
         )
-        if order_plan["status"] != "BLOCKED" and not execution_approval:
+        if order_plan["status"] == "AWAITING_FX":
+            order_plan = self._refresh_order_plan_funding(order_plan, approval)
+        if order_plan["status"] == "DRAFT" and not execution_approval:
             execution_approval = self._approve_order_execution(order_plan["id"])
         return {
             "proposal_approval": approval,
@@ -452,7 +473,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 },
                 {
                     "label": "환전",
-                    "value": "자동 환전 미지원, 외화 부족 시 승인 차단",
+                    "value": "자동 환전 미지원, 환전 후 같은 계획 재검증",
                 },
                 {
                     "label": "승인 계좌정보",
@@ -573,7 +594,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         snapshot = self.server.store.get_snapshot(analysis["snapshot_id"])
         latest_snapshot = self.server.store.latest()
-        self._ensure_account_state_current(snapshot, latest_snapshot, "제안")
 
         risk = self.server.store.latest_risk_evaluation()
         plan = risk.get("plan", {}) if risk else {}
@@ -585,11 +605,76 @@ class DashboardHandler(BaseHTTPRequestHandler):
             or plan.get("snapshot_id") != analysis["snapshot_id"]
         ):
             raise ValueError("이 제안과 일치하는 통과된 리스크 검사가 필요합니다.")
+        snapshot = self._planning_snapshot_for_latest_account(
+            snapshot, latest_snapshot
+        )
+        if snapshot["id"] != analysis["snapshot_id"]:
+            self._refresh_reused_proposal_market_data(snapshot, proposal)
+            plan = {
+                **build_proposal_risk_plan(snapshot, proposal),
+                "analysis_id": analysis_id,
+                "snapshot_id": snapshot["id"],
+            }
         draft = build_order_draft(
             snapshot,
             {"analysis_id": analysis_id, "proposal": proposal},
         )
         return draft, snapshot, plan, risk, proposal
+
+    def _refresh_reused_proposal_market_data(
+        self,
+        snapshot: dict[str, object],
+        proposal: dict[str, object],
+    ) -> None:
+        symbols = {
+            str(allocation.get("symbol") or "")
+            for allocation in proposal.get("allocations") or []
+        }
+        symbols.update(
+            str(position.get("pdno") or "")
+            for position in snapshot.get("positions") or []
+            if float(position.get("hldg_qty") or 0) != 0
+        )
+        selected = [
+            position
+            for position in snapshot.get("positions") or []
+            if str(position.get("pdno") or "") in symbols
+        ]
+        if not selected:
+            return
+        settings = KisSettings.from_env(self.server.env_file)
+        add_market_context(KisClient(settings), selected)
+        stored_context = self.server.store.latest_research_context()
+        add_fx_valuation(
+            selected,
+            stored_context["content"] if stored_context else None,
+            snapshot.get("overseas_currencies") or [],
+        )
+
+    @staticmethod
+    def _planning_snapshot_for_latest_account(
+        reference: dict[str, object] | None,
+        latest: dict[str, object] | None,
+    ) -> dict[str, object]:
+        if not reference or not latest:
+            raise ValueError("계좌 스냅샷을 확인할 수 없습니다.")
+        DashboardHandler._ensure_snapshot_recent(reference)
+        DashboardHandler._ensure_snapshot_recent(latest)
+        if (
+            reference.get("id") == latest.get("id")
+            and DashboardHandler._account_state_signature(reference)
+            == DashboardHandler._account_state_signature(latest)
+        ):
+            return reference
+        if (
+            reference.get("environment") != latest.get("environment")
+            or DashboardHandler._holdings_signature(reference)
+            != DashboardHandler._holdings_signature(latest)
+        ):
+            raise ValueError(
+                "제안 생성 이후 보유 종목이 변경되었습니다. 새 분석이 필요합니다."
+            )
+        return {**reference, **latest, "positions": reference.get("positions") or []}
 
     def _preview_order_plan(self, analysis_id: int) -> dict[str, object]:
         draft, snapshot, proposal_plan, _, _ = self._build_order_draft_for_analysis(
@@ -614,12 +699,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 for item in RiskEngine(policy).evaluate(risk_plan)
             ]
             blockers.extend(item["message"] for item in violations)
+        status = (
+            "BLOCKED"
+            if blockers
+            else "AWAITING_FX"
+            if draft.get("requires_foreign_exchange")
+            else "DRAFT"
+        )
         return {
             "id": None,
             "approval_id": None,
             "snapshot_id": snapshot["id"],
             "created_at": None,
-            "status": "BLOCKED" if blockers else "DRAFT",
+            "status": status,
             "plan": {**draft, "blockers": blockers},
             "preview": True,
             "risk": {"passed": not violations, "violations": violations},
@@ -629,8 +721,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
         draft, snapshot, plan, risk, proposal = self._build_order_draft_for_analysis(
             analysis_id
         )
-        if draft.get("requires_foreign_exchange"):
-            raise ValueError(_foreign_exchange_required_message(draft))
         approval = self.server.store.approve_proposal(
             analysis_id, risk["id"], snapshot["id"], proposal
         )
@@ -640,6 +730,37 @@ class DashboardHandler(BaseHTTPRequestHandler):
         )
         self._save_order_plan_risk(order_plan, plan, snapshot)
         return approval
+
+    def _refresh_order_plan_funding(
+        self,
+        order_plan: dict[str, object],
+        approval: dict[str, object],
+    ) -> dict[str, object]:
+        reference = self.server.store.get_snapshot(order_plan["snapshot_id"])
+        latest = self.server.store.latest()
+        if not reference or not latest:
+            raise ValueError("환전 확인에 필요한 계좌 스냅샷이 없습니다.")
+        self._ensure_snapshot_recent(latest)
+        if (
+            reference.get("environment") != latest.get("environment")
+            or self._holdings_signature(reference) != self._holdings_signature(latest)
+        ):
+            raise ValueError(
+                "계획 생성 이후 보유 종목이 변경되었습니다. 새 분석이 필요합니다."
+            )
+        refreshed_draft = refresh_order_draft_funding(
+            order_plan.get("plan", {}), latest
+        )
+        refreshed_plan = self.server.store.update_order_plan(
+            order_plan["id"], latest["id"], refreshed_draft
+        )
+        proposal_risk = self.server.store.get_risk_evaluation(
+            approval["risk_evaluation_id"]
+        )
+        if not proposal_risk:
+            raise ValueError("저장된 제안 리스크 검사를 찾을 수 없습니다.")
+        self._save_order_plan_risk(refreshed_plan, proposal_risk["plan"], latest)
+        return refreshed_plan
 
     def _save_order_plan_risk(
         self,
@@ -736,13 +857,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
             )
 
     @staticmethod
-    def _account_state_signature(snapshot: dict[str, object]) -> tuple[object, ...]:
-        def amount(key: str) -> Decimal:
-            try:
-                return Decimal(str(snapshot.get(key) or "0"))
-            except (InvalidOperation, ValueError):
-                return Decimal("0")
+    def _ensure_snapshot_recent(snapshot: dict[str, object]) -> None:
+        captured_at = datetime.fromisoformat(str(snapshot["captured_at"])).astimezone(
+            timezone.utc
+        )
+        if datetime.now(timezone.utc) - captured_at > timedelta(
+            minutes=APPROVAL_SNAPSHOT_MAX_AGE_MINUTES
+        ):
+            raise ValueError(
+                "계좌 정보가 오래되어 안전하게 승인할 수 없어요. "
+                "계좌를 다시 동기화해 주세요."
+            )
 
+    @staticmethod
+    def _holdings_signature(snapshot: dict[str, object]) -> tuple[object, ...]:
         holdings = []
         for position in snapshot.get("positions") or []:
             try:
@@ -759,11 +887,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     quantity,
                 )
             )
+        return tuple(sorted(holdings))
+
+    @staticmethod
+    def _account_state_signature(snapshot: dict[str, object]) -> tuple[object, ...]:
+        def amount(key: str) -> Decimal:
+            try:
+                return Decimal(str(snapshot.get(key) or "0"))
+            except (InvalidOperation, ValueError):
+                return Decimal("0")
+
         return (
             snapshot.get("environment"),
             amount("domestic_evaluation_amount"),
             amount("overseas_evaluation_amount"),
-            tuple(sorted(holdings)),
+            DashboardHandler._holdings_signature(snapshot),
         )
 
     def _send_json(self, payload: object, *, status: int = 200) -> None:
@@ -792,7 +930,7 @@ def serve_dashboard(
     risk_policy: Path = Path("config/risk-policy.example.toml"),
     env_file: Path = Path(".env"),
     *,
-    shadow_runner: Callable[[str], None],
+    shadow_runner: Callable[[str, Event], None],
 ) -> None:
     server = create_dashboard_server(
         database,
@@ -820,7 +958,7 @@ def create_dashboard_server(
     risk_policy: Path = Path("config/risk-policy.example.toml"),
     env_file: Path = Path(".env"),
     *,
-    shadow_runner: Callable[[str], None],
+    shadow_runner: Callable[[str, Event], None],
 ) -> DashboardServer:
     store = SnapshotStore(database)
     store.initialize()

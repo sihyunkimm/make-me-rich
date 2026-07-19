@@ -6,6 +6,7 @@ from make_me_rich.execution import (
     build_order_draft,
     build_order_risk_plan,
     is_order_submission_open,
+    refresh_order_draft_funding,
     split_orders_by_submission_session,
 )
 
@@ -132,7 +133,7 @@ class OrderDraftTests(unittest.TestCase):
         self.assertEqual("us", order["submission_session"]["group"])
         self.assertEqual("미국 정규장", order["submission_session"]["label"])
 
-    def test_overseas_buy_is_blocked_when_currency_exchange_is_needed(self):
+    def test_overseas_buy_waits_for_currency_exchange_without_invalidating_plan(self):
         snapshot = {
             "id": 4,
             "total_evaluation_amount": "1000000",
@@ -156,8 +157,8 @@ class OrderDraftTests(unittest.TestCase):
 
         draft = build_order_draft(snapshot, approval)
 
-        self.assertEqual("BLOCKED", draft["status"])
-        self.assertIn("환전 필요 100 USD", " ".join(draft["blockers"]))
+        self.assertEqual("AWAITING_FX", draft["status"])
+        self.assertEqual([], draft["blockers"])
         self.assertEqual(
             [{
                 "currency": "USD",
@@ -179,6 +180,15 @@ class OrderDraftTests(unittest.TestCase):
             ],
             draft["foreign_exchange_actions"],
         )
+
+        funded = refresh_order_draft_funding(
+            draft,
+            {"overseas_currencies": [{"currency": "USD", "amount": "100"}]},
+        )
+
+        self.assertEqual("DRAFT", funded["status"])
+        self.assertFalse(funded["requires_foreign_exchange"])
+        self.assertEqual([], funded["foreign_exchange_actions"])
 
     def test_domestic_order_carries_submission_session(self):
         snapshot = {

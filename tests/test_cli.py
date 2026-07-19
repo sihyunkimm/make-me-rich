@@ -2,19 +2,23 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Event, Thread
 from unittest.mock import Mock, patch
 
 from make_me_rich.cli import (
+    PlanGenerationCanceled,
     _add_fx_valuation,
     _add_market_context,
     _collect_snapshot,
     _ensure_snapshot_fresh,
+    _ensure_planning_research_context,
     _execution_state,
     _needs_initial_portfolio_run,
     _planning_quote_positions,
     _prepare_planning_market_context,
     _run_automated_cycle,
     _run_shadow,
+    _reusable_snapshot,
     _save_proposal_risk_evaluation,
     _save_analysis,
     main,
@@ -829,6 +833,132 @@ allow_ai_policy_changes = false
         snapshot = {"captured_at": (now - timedelta(minutes=5)).isoformat()}
 
         _ensure_snapshot_fresh(snapshot, 30, now)
+
+    def test_recent_snapshot_is_reused_without_a_previous_failure(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            store = SnapshotStore(Path(temporary_directory) / "shadow.db")
+            snapshot_id = store.save_balance(
+                {"positions": [], "summary": []}, "paper"
+            )
+
+            snapshot = _reusable_snapshot(store, 30)
+
+            self.assertEqual(snapshot_id, snapshot["id"])
+
+    def test_stale_research_is_recollected_independently_of_account(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            store = SnapshotStore(root / "shadow.db")
+            store.save_research_context(
+                {
+                    "captured_at": (
+                        datetime.now(timezone.utc) - timedelta(minutes=121)
+                    ).isoformat(),
+                    "items": [{"category": "news"}],
+                }
+            )
+            config = root / "official.toml"
+            config.write_text("version = 1", encoding="utf-8")
+            operation_id = store.start_operation("shadow-run")
+            args = Mock(
+                max_context_age_minutes=120,
+                official_research_config=config,
+                env_file=root / ".env",
+            )
+            refreshed = {
+                "captured_at": datetime.now(timezone.utc).isoformat(),
+                "items": [{"category": "market"}],
+            }
+
+            with patch(
+                "make_me_rich.cli.collect_official_context",
+                return_value=refreshed,
+            ) as collect:
+                _ensure_planning_research_context(
+                    store, args, operation_id, None
+                )
+
+            collect.assert_called_once_with(config, args.env_file)
+            self.assertEqual(refreshed, store.latest_research_context()["content"])
+
+    def test_recent_research_is_reused_without_network_collection(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            store = SnapshotStore(root / "shadow.db")
+            context = {
+                "captured_at": datetime.now(timezone.utc).isoformat(),
+                "items": [{"category": "news"}],
+            }
+            store.save_research_context(context)
+            config = root / "official.toml"
+            config.write_text("version = 1", encoding="utf-8")
+            operation_id = store.start_operation("shadow-run")
+            args = Mock(
+                max_context_age_minutes=120,
+                official_research_config=config,
+                env_file=root / ".env",
+            )
+
+            with patch("make_me_rich.cli.collect_official_context") as collect:
+                _ensure_planning_research_context(
+                    store, args, operation_id, None
+                )
+
+            collect.assert_not_called()
+            self.assertEqual(context, store.latest_research_context()["content"])
+
+    def test_cancel_discards_an_in_progress_ai_result(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            database = root / "shadow.db"
+            SnapshotStore(database).save_balance(
+                {"positions": [], "summary": []}, "paper"
+            )
+            entered = Event()
+            release = Event()
+            canceled = Event()
+            cancel_event = Event()
+            args = Mock(
+                db=database,
+                env_file=root / ".env",
+                risk_policy=Path("config/risk-policy.example.toml"),
+                official_research_config=root / "missing-official.toml",
+                max_snapshot_age_minutes=30,
+                max_context_age_minutes=120,
+            )
+
+            def analyze(*_args, **_kwargs):
+                entered.set()
+                release.wait(2)
+                return {}
+
+            def run_shadow():
+                try:
+                    _run_shadow(args, cancel_event=cancel_event)
+                except PlanGenerationCanceled:
+                    canceled.set()
+
+            with (
+                patch(
+                    "make_me_rich.cli.OllamaSettings.from_env",
+                    return_value=OllamaSettings(),
+                ),
+                patch("make_me_rich.cli.ensure_ollama_running"),
+                patch("make_me_rich.cli.OllamaClient") as ollama_client,
+            ):
+                ollama_client.return_value.analyze_snapshot.side_effect = analyze
+                worker = Thread(target=run_shadow)
+                worker.start()
+                self.assertTrue(entered.wait(1))
+                cancel_event.set()
+                worker.join(1)
+                release.set()
+
+            self.assertFalse(worker.is_alive())
+            self.assertTrue(canceled.is_set())
+            store = SnapshotStore(database)
+            self.assertEqual("canceled", store.latest_operation()["status"])
+            self.assertIsNone(store.latest_analysis())
 
     def test_shadow_run_saves_snapshot_and_analysis(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

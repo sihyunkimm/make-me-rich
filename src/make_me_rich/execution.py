@@ -173,33 +173,10 @@ def build_order_draft(
                 }
             )
 
-    foreign_funding = _foreign_buy_funding(snapshot, orders)
-    foreign_exchange_actions = []
-    for funding in foreign_funding:
-        required = _decimal(funding["required_amount"], "외화 매수 필요 금액")
-        available = _decimal(funding["available_amount"], "외화 예수금")
-        shortfall = _decimal(funding["shortfall_amount"], "환전 필요 금액")
-        if shortfall > 0:
-            currency = funding["currency"]
-            foreign_exchange_actions.append(
-                {
-                    "from_currency": "KRW",
-                    "to_currency": currency,
-                    "amount": format(shortfall, "f"),
-                    "reason": "foreign_buy_shortfall",
-                }
-            )
-            blockers.append(
-                f"{currency} 매수 가능 외화가 부족합니다. "
-                f"필요 {format(required, 'f')} {currency} · "
-                f"보유 {format(available, 'f')} {currency} · "
-                f"환전 필요 {format(shortfall, 'f')} {currency}"
-            )
-
     if not blockers and not orders:
         blockers.append("현재 수량이 목표 수량과 같아 실행할 주문이 없습니다.")
 
-    return {
+    return refresh_order_draft_funding({
         "status": "BLOCKED" if blockers else "DRAFT",
         "approval_id": approval.get("id"),
         "analysis_id": approval.get("analysis_id"),
@@ -207,10 +184,44 @@ def build_order_draft(
         "base_currency": "KRW",
         "orders": orders,
         "blockers": blockers,
-        "foreign_funding": foreign_funding,
-        "requires_foreign_exchange": bool(foreign_exchange_actions),
-        "foreign_exchange_actions": foreign_exchange_actions,
-    }
+    }, snapshot)
+
+
+def refresh_order_draft_funding(
+    draft: dict[str, Any],
+    snapshot: dict[str, Any],
+) -> dict[str, Any]:
+    refreshed = dict(draft)
+    foreign_funding = _foreign_buy_funding(snapshot, list(draft.get("orders") or []))
+    actions = []
+    for funding in foreign_funding:
+        shortfall = _decimal(funding["shortfall_amount"], "환전 필요 금액")
+        if shortfall <= 0:
+            continue
+        actions.append(
+            {
+                "from_currency": "KRW",
+                "to_currency": funding["currency"],
+                "amount": format(shortfall, "f"),
+                "reason": "foreign_buy_shortfall",
+            }
+        )
+    blockers = list(draft.get("blockers") or [])
+    refreshed.update(
+        {
+            "status": (
+                "BLOCKED"
+                if blockers
+                else "AWAITING_FX"
+                if actions
+                else "DRAFT"
+            ),
+            "foreign_funding": foreign_funding,
+            "requires_foreign_exchange": bool(actions),
+            "foreign_exchange_actions": actions,
+        }
+    )
+    return refreshed
 
 
 def order_submission_session(market: str) -> dict[str, str]:

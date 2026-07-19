@@ -363,6 +363,43 @@ class SnapshotStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "이미 주문 계획"):
             self.store.save_order_plan(approval["id"], snapshot_id, plan)
 
+    def test_foreign_exchange_plan_can_be_refreshed_once(self):
+        first_snapshot_id = self.store.save_balance(
+            {"positions": [], "summary": []}, "paper"
+        )
+        analysis_id = self.store.save_analysis(
+            first_snapshot_id, "model", "response", {"decision": "review"}
+        )
+        risk_id = self.store.save_risk_evaluation("hash", {}, [])
+        approval = self.store.approve_proposal(
+            analysis_id, risk_id, first_snapshot_id, {"allocations": []}
+        )
+        waiting = self.store.save_order_plan(
+            approval["id"],
+            first_snapshot_id,
+            {"status": "AWAITING_FX", "orders": [], "blockers": []},
+        )
+        second_snapshot_id = self.store.save_balance(
+            {"positions": [], "summary": []}, "paper"
+        )
+
+        updated = self.store.update_order_plan(
+            waiting["id"],
+            second_snapshot_id,
+            {"status": "DRAFT", "orders": [], "blockers": []},
+        )
+
+        self.assertEqual("DRAFT", updated["status"])
+        self.assertEqual(second_snapshot_id, updated["snapshot_id"])
+        self.assertEqual(
+            "order_plan.funding_refreshed",
+            self.store.audit_history()[0]["event_type"],
+        )
+        with self.assertRaisesRegex(ValueError, "환전 대기"):
+            self.store.update_order_plan(
+                waiting["id"], second_snapshot_id, updated["plan"]
+            )
+
     def test_execution_approval_is_immutable_and_audited(self):
         snapshot_id = self.store.save_balance({"positions": [], "summary": []}, "paper")
         analysis_id = self.store.save_analysis(
@@ -641,6 +678,18 @@ class SnapshotStoreTests(unittest.TestCase):
 
         self.assertEqual(planning_id, latest["id"])
         self.assertEqual("failed", latest["status"])
+
+    def test_operation_run_tracks_cancellation(self):
+        run_id = self.store.start_operation("shadow-run")
+        self.store.update_operation(run_id, "analyzing")
+
+        self.store.cancel_operation(run_id)
+
+        run = self.store.latest_operation_for_command("shadow-run")
+        self.assertEqual("canceled", run["status"])
+        self.assertEqual("canceled", run["stage"])
+        self.assertIsNotNone(run["completed_at"])
+        self.assertIsNone(run["error"])
 
     def test_scheduler_heartbeat_reports_running_and_stopped(self):
         now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)

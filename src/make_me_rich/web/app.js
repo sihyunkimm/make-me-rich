@@ -41,6 +41,7 @@ const elements = {
   aiPlanRequest: document.querySelector("#ai-plan-request"),
   approvalStatus: document.querySelector("#approval-status"),
   buildOrderPlan: document.querySelector("#build-order-plan"),
+  cancelOrderPlan: document.querySelector("#cancel-order-plan"),
   approvePortfolioChange: document.querySelector("#approve-portfolio-change"),
   orderPlanMeta: document.querySelector("#order-plan-meta"),
   orderPlanStatus: document.querySelector("#order-plan-status"),
@@ -701,11 +702,13 @@ function renderOperations(latest, history, risk, analysis) {
     running: "진행 중",
     completed: "완료",
     failed: "실패",
+    canceled: "취소됨",
   };
   const statusClasses = {
     running: "review",
     completed: "hold",
     failed: "blocked",
+    canceled: "review",
   };
   const commandLabels = {
     monitor: "주문 감시",
@@ -731,6 +734,7 @@ function renderOperations(latest, history, risk, analysis) {
     approving_orders: "자동 승인",
     submitting_orders: "승인 주문 제출",
     completed: "완료",
+    canceled: "취소됨",
   };
 
   elements.operationHistory.replaceChildren();
@@ -758,7 +762,16 @@ function renderOperations(latest, history, risk, analysis) {
   elements.operationMeta.textContent = `${commandLabels[latest.command] || latest.command} #${latest.id} · ${new Date(latest.started_at).toLocaleString("ko-KR")}`;
   elements.operationStatus.textContent = statusLabels[latest.status] || latest.status.toUpperCase();
   elements.operationStatus.className = `decision ${statusClasses[latest.status] || ""}`;
-  if (latest.status === "failed") {
+  if (latest.status === "canceled") {
+    elements.operationSummary.textContent = "사용자가 계획 생성을 취소했습니다. 유효한 계좌와 자료는 다음 생성 때 재사용합니다.";
+    if (latest.command === "shadow-run") {
+      showAccountAction(
+        "계획 생성 취소됨 · 다음 생성 때 유효한 계좌와 자료를 재사용해요",
+        "",
+        "analysis",
+      );
+    }
+  } else if (latest.status === "failed") {
     const friendlyError = friendlyOperationError(latest.error);
     elements.operationSummary.textContent = `${stageLabels[latest.stage] || latest.stage} 중단 · ${friendlyError}`;
     if (["shadow-run", "automated-run"].includes(latest.command)) {
@@ -967,7 +980,11 @@ function isPlanContextStale(analysis, snapshot) {
 function renderApproval(analysis, risk, approval, orderPlan, executionApproval, snapshot, operation, orders = []) {
   const workflowRunning = ["shadow-run", "automated-run"].includes(operation?.command)
     && operation.status === "running";
+  const cancellable = operation?.command === "shadow-run" && operation.status === "running";
   elements.buildOrderPlan.disabled = workflowRunning;
+  elements.cancelOrderPlan.hidden = !cancellable;
+  elements.cancelOrderPlan.disabled = false;
+  elements.cancelOrderPlan.textContent = "생성 취소";
   elements.buildOrderPlan.dataset.analysisId = "";
   elements.buildOrderPlan.dataset.action = "refresh";
   elements.approvePortfolioChange.disabled = true;
@@ -1019,8 +1036,17 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
     }
     return;
   }
+  if (currentOrderPlan?.status === "AWAITING_FX") {
+    elements.approvalStatus.textContent = "환전 대기 계획이 보관되어 있습니다. KIS 환전과 계좌 동기화 후 같은 계획을 다시 승인할 수 있습니다.";
+    elements.approvePortfolioChange.textContent = "환전 후 승인";
+    elements.approvePortfolioChange.dataset.analysisId = String(analysis.id);
+    elements.approvePortfolioChange.disabled = false;
+    return;
+  }
   if (isPlanContextStale(analysis, snapshot)) {
-    elements.approvalStatus.textContent = "계좌 정보가 오래되어 지금은 승인할 수 없어요. 최신 잔고를 확인해 새 주문 계획을 준비해 주세요.";
+    elements.approvalStatus.textContent = "계좌가 동기화되었습니다. 보유 종목이 그대로면 이 목표 비중을 최신 잔고로 다시 계산해 승인할 수 있습니다.";
+    elements.approvePortfolioChange.dataset.analysisId = String(analysis.id);
+    elements.approvePortfolioChange.disabled = false;
     return;
   }
   if (currentOrderPlan?.status === "BLOCKED") {
@@ -1084,6 +1110,7 @@ function renderOrderPlan(orderPlan, executionApproval, snapshot, orders = []) {
 
   const plan = orderPlan.plan || {};
   const blocked = orderPlan.status === "BLOCKED";
+  const awaitingFx = orderPlan.status === "AWAITING_FX";
   const snapshotCapturedAt = Date.parse(snapshot?.captured_at);
   const stale = !executionApproval
     && (!snapshot
@@ -1093,8 +1120,8 @@ function renderOrderPlan(orderPlan, executionApproval, snapshot, orders = []) {
   elements.orderPlanMeta.textContent = orderPlan.preview
     ? "승인 전 미리보기 · 저장되지 않음"
     : `승인 #${orderPlan.approval_id} · ${new Date(orderPlan.created_at).toLocaleString("ko-KR")}`;
-  elements.orderPlanStatus.textContent = stale ? "갱신 필요" : blocked ? "주문 보류" : "주문 준비안";
-  elements.orderPlanStatus.className = `decision ${blocked || stale ? "blocked" : "review"}`;
+  elements.orderPlanStatus.textContent = awaitingFx ? "환전 대기" : stale ? "갱신 필요" : blocked ? "주문 보류" : "주문 준비안";
+  elements.orderPlanStatus.className = `decision ${blocked || stale || awaitingFx ? "blocked" : "review"}`;
 
   for (const message of plan.blockers || []) {
     const item = document.createElement("li");
@@ -1128,21 +1155,19 @@ function renderOrderPlan(orderPlan, executionApproval, snapshot, orders = []) {
     elements.executionApprovalStatus.textContent = `실행 승인 완료 · ${new Date(executionApproval.approved_at).toLocaleString("ko-KR")} · KIS 주문 미전송`;
     return;
   }
+  if (awaitingFx) {
+    const currencies = (plan.foreign_funding || [])
+      .filter((item) => Number(item.shortfall_amount || 0) > 0)
+      .map((item) => `${item.currency} ${number.format(Number(item.shortfall_amount))}`)
+      .join(" · ");
+    elements.executionApprovalStatus.textContent = `이 계획은 보관됩니다. KIS에서 ${currencies} 환전 후 계좌 동기화하고 같은 계획을 승인해 주세요.`;
+    return;
+  }
   if (stale) {
     elements.executionApprovalStatus.textContent = "이 계획은 이전 계좌 정보를 기준으로 만들어졌어요. 새 주문 계획을 준비해 주세요.";
     return;
   }
   if (blocked) {
-    const exchangeNeeded = (plan.foreign_funding || []).filter(
-      (item) => Number(item.shortfall_amount || 0) > 0
-    );
-    if (exchangeNeeded.length) {
-      const currencies = exchangeNeeded.map(
-        (item) => `${item.currency} ${number.format(Number(item.shortfall_amount))}`
-      ).join(" · ");
-      elements.executionApprovalStatus.textContent = `환전이 필요해 주문을 보류했어요. KIS에서 ${currencies} 환전 후 계좌 동기화와 새 주문 계획을 진행해 주세요.`;
-      return;
-    }
     elements.executionApprovalStatus.textContent = orderPlan.preview
       ? "미리보기에서 차단 사유가 확인됐습니다. 승인되지 않았습니다."
       : "통합 승인 중 주문 계획이 차단됐습니다.";
@@ -1482,7 +1507,7 @@ async function loadDashboard() {
     renderOrderPlan(orderPlan, executionApproval, latest, orders);
     renderOrderHistory(orders);
     renderOrderControl(orderControl);
-    if (planWorkflowRequested && latestOperation?.status === "failed") {
+    if (planWorkflowRequested && ["failed", "canceled"].includes(latestOperation?.status)) {
       planWorkflowRequested = false;
       planWorkflowRetryCount = 0;
     } else if (
@@ -1515,15 +1540,15 @@ async function loadDashboard() {
         const previewBlockers = result.plan?.blockers || [];
         if (result.status === "BLOCKED") {
           elements.approvePortfolioChange.disabled = true;
-          const exchangeRequired = Boolean(result.plan?.requires_foreign_exchange);
           showAccountAction(
-            exchangeRequired ? "계획 생성 완료 · 환전 필요" : "계획 생성 완료 · 승인 전 확인 필요",
+            "계획 생성 완료 · 승인 전 확인 필요",
             "error",
             "plan",
           );
-          elements.approvalStatus.textContent = exchangeRequired
-            ? "해외 매수에 필요한 통화가 부족합니다. 표시된 금액을 KIS에서 환전한 뒤 계좌 동기화와 계획 생성을 다시 진행해 주세요."
-            : `승인 전 해결이 필요합니다. ${previewBlockers.join(" · ")}`;
+          elements.approvalStatus.textContent = `승인 전 해결이 필요합니다. ${previewBlockers.join(" · ")}`;
+        } else if (result.status === "AWAITING_FX") {
+          showAccountAction("계획 생성 완료 · 환전 필요", "success", "plan");
+          elements.approvalStatus.textContent = "표시된 외화를 환전하고 계좌 동기화한 뒤, 이 목표 비중 계획을 그대로 승인할 수 있습니다.";
         } else {
           showAccountAction(
             `계획 생성 완료 · ${actionTime()}`,
@@ -1691,6 +1716,9 @@ elements.buildOrderPlan.addEventListener("click", async () => {
     if (!response.ok) throw new Error(result.error || "계획 생성을 시작하지 못했어요.");
     planWorkflowRequested = true;
     planWorkflowRetryCount = 0;
+    elements.cancelOrderPlan.hidden = false;
+    elements.cancelOrderPlan.disabled = false;
+    elements.cancelOrderPlan.textContent = "생성 취소";
     elements.approvalStatus.textContent = "Ollama와 최신 계좌를 확인해 계획을 생성하고 있어요.";
     window.setTimeout(loadDashboard, 300);
   } catch (error) {
@@ -1701,6 +1729,27 @@ elements.buildOrderPlan.addEventListener("click", async () => {
     planWorkflowRetryCount = 0;
     elements.buildOrderPlan.textContent = "계획 생성";
     elements.buildOrderPlan.disabled = false;
+  }
+});
+elements.cancelOrderPlan.addEventListener("click", async () => {
+  elements.cancelOrderPlan.disabled = true;
+  elements.cancelOrderPlan.textContent = "취소 중";
+  showAccountAction("계획 생성 취소 요청 중", "working", "analysis");
+  try {
+    const response = await fetch("/api/operations/shadow-run/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "계획 생성을 취소하지 못했어요.");
+    elements.approvalStatus.textContent = "진행 중인 AI 결과를 폐기하고 작업을 정리하고 있어요.";
+    window.setTimeout(loadDashboard, 200);
+  } catch (error) {
+    showAccountAction(friendlyOperationError(error.message), "error", "analysis");
+    elements.cancelOrderPlan.disabled = false;
+    elements.cancelOrderPlan.textContent = "생성 취소";
+    window.setTimeout(loadDashboard, 200);
   }
 });
 elements.approvePortfolioChange.addEventListener("click", async () => {
@@ -1724,7 +1773,10 @@ elements.approvePortfolioChange.addEventListener("click", async () => {
       throw new Error(result.error || "승인에 실패했습니다.");
     }
     const orderCount = result.order_plan?.plan?.orders?.length || 0;
-    const message = orderCount
+    const awaitingFx = result.order_plan?.status === "AWAITING_FX";
+    const message = awaitingFx
+      ? "계획 보관 완료 · 필요한 외화를 환전하고 계좌 동기화한 뒤 같은 계획을 다시 승인해 주세요."
+      : orderCount
       ? `승인 완료 · 내부 주문 ${orderCount}건 생성 · 시장별 정규장 전송 대기`
       : "승인 완료 · 실행할 주문 없음";
     elements.approvePortfolioChange.textContent = "승인 완료";

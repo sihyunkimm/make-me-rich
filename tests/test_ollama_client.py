@@ -1,6 +1,7 @@
 import json
 import unittest
-from unittest.mock import Mock, patch
+from threading import Event
+from unittest.mock import MagicMock, Mock, patch
 
 from make_me_rich.config import OllamaSettings
 from make_me_rich.ollama_client import (
@@ -257,6 +258,47 @@ class OllamaClientTests(unittest.TestCase):
             self.assertRaisesRegex(OllamaTransientError, "Ollama 응답"),
         ):
             self.client._request_json({"model": "qwen3:8b"})
+
+    def test_cancelable_request_assembles_streamed_chat_content(self):
+        response = MagicMock()
+        response.__iter__.return_value = iter(
+            [
+                b'{"message":{"content":"{\\"decision\\":"}}\n',
+                b'{"message":{"content":"\\"hold\\"}"},"done":true}\n',
+            ]
+        )
+        response.__enter__.return_value = response
+        cancel_event = Event()
+
+        with patch("make_me_rich.ollama_client.urlopen", return_value=response):
+            result = self.client._request_json(
+                {"model": "qwen3:8b", "stream": True}, cancel_event
+            )
+
+        self.assertEqual('{"decision":"hold"}', result["message"]["content"])
+        self.assertTrue(result["done"])
+
+    def test_cancelable_stream_closes_the_ollama_response(self):
+        response = MagicMock()
+        cancel_event = Event()
+
+        def chunks():
+            yield b'{"message":{"content":"partial"}}\n'
+            cancel_event.set()
+            yield b'{"message":{"content":"ignored"}}\n'
+
+        response.__iter__.side_effect = chunks
+        response.__enter__.return_value = response
+
+        with (
+            patch("make_me_rich.ollama_client.urlopen", return_value=response),
+            self.assertRaisesRegex(OllamaApiError, "취소"),
+        ):
+            self.client._request_json(
+                {"model": "qwen3:8b", "stream": True}, cancel_event
+            )
+
+        response.close.assert_called_once_with()
 
     def test_empty_account_with_candidates_uses_initial_portfolio_mode(self):
         result = {

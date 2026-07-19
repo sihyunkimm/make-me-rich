@@ -526,6 +526,24 @@ class SnapshotStore:
             "violations": json.loads(row["violations_json"]),
         }
 
+    def get_risk_evaluation(self, evaluation_id: int) -> dict[str, Any] | None:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT * FROM risk_evaluations WHERE id = ?",
+                (evaluation_id,),
+            ).fetchone()
+        if not row:
+            return None
+        return {
+            "id": row["id"],
+            "created_at": row["created_at"],
+            "policy_hash": row["policy_hash"],
+            "passed": bool(row["passed"]),
+            "plan": json.loads(row["plan_json"]),
+            "violations": json.loads(row["violations_json"]),
+        }
+
     def approve_proposal(
         self,
         analysis_id: int,
@@ -598,7 +616,7 @@ class SnapshotStore:
         self.initialize()
         timestamp = datetime.now(timezone.utc)
         status = str(plan.get("status") or "")
-        if status not in {"DRAFT", "BLOCKED"}:
+        if status not in {"DRAFT", "AWAITING_FX", "BLOCKED"}:
             raise ValueError("주문 계획 상태가 올바르지 않습니다.")
         with self._connect() as connection:
             try:
@@ -635,6 +653,46 @@ class SnapshotStore:
         saved = self.order_plan_for_approval(approval_id)
         if not saved:
             raise RuntimeError("저장한 주문 계획을 읽을 수 없습니다.")
+        return saved
+
+    def update_order_plan(
+        self,
+        order_plan_id: int,
+        snapshot_id: int,
+        plan: dict[str, Any],
+    ) -> dict[str, Any]:
+        self.initialize()
+        status = str(plan.get("status") or "")
+        if status not in {"DRAFT", "AWAITING_FX", "BLOCKED"}:
+            raise ValueError("주문 계획 상태가 올바르지 않습니다.")
+        timestamp = datetime.now(timezone.utc)
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE order_plans
+                SET snapshot_id = ?, status = ?, plan_json = ?
+                WHERE id = ? AND status = 'AWAITING_FX'
+                """,
+                (
+                    snapshot_id,
+                    status,
+                    json.dumps(plan, ensure_ascii=False),
+                    order_plan_id,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("환전 대기 중인 최신 주문 계획만 갱신할 수 있습니다.")
+            self._insert_audit_event(
+                connection,
+                "order_plan.funding_refreshed",
+                "order_plan",
+                order_plan_id,
+                {"snapshot_id": snapshot_id, "status": status},
+                timestamp,
+            )
+        saved = self.latest_order_plan()
+        if not saved or saved["id"] != order_plan_id:
+            raise RuntimeError("갱신한 주문 계획을 읽을 수 없습니다.")
         return saved
 
     def order_plan_for_approval(self, approval_id: int) -> dict[str, Any] | None:
@@ -1127,6 +1185,20 @@ class SnapshotStore:
                 WHERE id = ? AND status = 'running'
                 """,
                 (timestamp, error[:500], operation_id),
+            )
+
+    def cancel_operation(self, operation_id: int) -> None:
+        self.initialize()
+        timestamp = datetime.now(timezone.utc).isoformat()
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE operation_runs
+                SET status = 'canceled', stage = 'canceled', completed_at = ?,
+                    error = NULL
+                WHERE id = ? AND status = 'running'
+                """,
+                (timestamp, operation_id),
             )
 
     def latest_operation(self) -> dict[str, Any] | None:

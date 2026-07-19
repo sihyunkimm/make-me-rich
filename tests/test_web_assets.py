@@ -21,6 +21,7 @@ class WebAssetTests(unittest.TestCase):
             "allocation-chart",
             "asset-trend-chart",
             "build-order-plan",
+            "cancel-order-plan",
             "ai-plan-request",
             "approve-portfolio-change",
             "overseas-currency-details",
@@ -62,6 +63,7 @@ class WebAssetTests(unittest.TestCase):
             "total-profit-loss",
             "profit-rate",
             "build-order-plan",
+            "cancel-order-plan",
             "approve-portfolio-change",
             "overseas-currency-details",
             "account-action-feedback",
@@ -145,7 +147,8 @@ class WebAssetTests(unittest.TestCase):
             self.script,
         )
         self.assertIn("plan.foreign_funding", self.script)
-        self.assertIn("환전이 필요해 주문을 보류했어요", self.script)
+        self.assertIn("AWAITING_FX", self.script)
+        self.assertIn("같은 계획을 승인해 주세요", self.script)
 
     def test_account_sync_is_in_asset_summary_without_refresh_row(self):
         header = self.html[self.html.index('<header class="topbar">'):self.html.index("</header>")]
@@ -183,6 +186,7 @@ class WebAssetTests(unittest.TestCase):
             self.script.index('elements.approvePortfolioChange.addEventListener("click"')
         ]
         self.assertIn('fetch("/api/operations/shadow-run"', handler)
+        self.assertIn('fetch("/api/operations/shadow-run/cancel"', handler)
         self.assertIn("user_request: elements.aiPlanRequest.value.trim()", handler)
         self.assertIn('showAccountAction("계획 생성 · Ollama 확인 중"', handler)
         self.assertIn("await saveRiskPolicy(riskPolicyValues)", handler)
@@ -200,6 +204,7 @@ class WebAssetTests(unittest.TestCase):
         self.assertIn("risk,\n      analysis,", self.script)
         self.assertIn("friendlyOperationError", self.script)
         self.assertIn("계획 생성 완료 · 환전 필요", self.script)
+        self.assertIn("유효한 계좌와 자료는 다음 생성 때 재사용", self.script)
         self.assertNotIn("config/schedule.toml 파일이 필요합니다", self.script)
 
     def test_operation_history_names_completed_work(self):

@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
+from threading import Event
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -174,6 +175,7 @@ class OllamaClient:
         format_feedback: list[dict[str, str]] | None = None,
         proposal_required: bool = False,
         quoted_candidates_only: bool = False,
+        cancel_event: Event | None = None,
     ) -> dict[str, Any]:
         held_positions = [
             position
@@ -339,7 +341,7 @@ class OllamaClient:
         response = self._request_json(
             {
                 "model": self.settings.model,
-                "stream": False,
+                "stream": cancel_event is not None,
                 "think": False,
                 "format": response_schema,
                 "messages": [
@@ -354,7 +356,8 @@ class OllamaClient:
                     "num_ctx": self.settings.context_length,
                     "num_predict": self.settings.output_tokens,
                 },
-            }
+            },
+            cancel_event,
         )
         text = self._extract_output_text(response)
         try:
@@ -886,7 +889,11 @@ class OllamaClient:
                 return content
         raise OllamaApiError("Ollama 응답에 분석 텍스트가 없습니다.")
 
-    def _request_json(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def _request_json(
+        self,
+        payload: dict[str, Any],
+        cancel_event: Event | None = None,
+    ) -> dict[str, Any]:
         request = Request(
             f"{self.settings.base_url}/api/chat",
             data=json.dumps(payload).encode("utf-8"),
@@ -894,7 +901,11 @@ class OllamaClient:
             method="POST",
         )
         try:
+            if cancel_event is not None and cancel_event.is_set():
+                raise OllamaApiError("Ollama 요청이 취소되었습니다.")
             with urlopen(request, timeout=self.settings.timeout_seconds) as response:
+                if cancel_event is not None:
+                    return self._read_streaming_response(response, cancel_event)
                 return json.loads(response.read().decode("utf-8"))
         except HTTPError as exc:
             try:
@@ -922,3 +933,29 @@ class OllamaClient:
             ) from exc
         except json.JSONDecodeError as exc:
             raise OllamaApiError("Ollama API가 유효한 JSON을 반환하지 않았습니다.") from exc
+
+    @staticmethod
+    def _read_streaming_response(response: Any, cancel_event: Event) -> dict[str, Any]:
+        content_parts: list[str] = []
+        final_response: dict[str, Any] = {}
+        for raw_line in response:
+            if cancel_event.is_set():
+                response.close()
+                raise OllamaApiError("Ollama 요청이 취소되었습니다.")
+            if not raw_line.strip():
+                continue
+            chunk = json.loads(raw_line.decode("utf-8"))
+            if not isinstance(chunk, dict):
+                raise OllamaApiError("Ollama 스트리밍 응답 형식이 올바르지 않습니다.")
+            message = chunk.get("message")
+            if isinstance(message, dict) and isinstance(message.get("content"), str):
+                content_parts.append(message["content"])
+            final_response = chunk
+        if cancel_event.is_set():
+            response.close()
+            raise OllamaApiError("Ollama 요청이 취소되었습니다.")
+        final_response["message"] = {
+            "role": "assistant",
+            "content": "".join(content_parts),
+        }
+        return final_response

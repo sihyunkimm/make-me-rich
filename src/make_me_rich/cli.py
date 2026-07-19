@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread
 from typing import Any, Callable
 
 from make_me_rich.account_sync import (
@@ -19,6 +19,10 @@ from make_me_rich.config import ConfigError, KisSettings, OllamaSettings
 from make_me_rich.automation import AutomationSettings
 from make_me_rich.dashboard import create_dashboard_server, serve_dashboard
 from make_me_rich.kis import KisApiError, KisClient
+from make_me_rich.market_data import (
+    add_fx_valuation as _add_fx_valuation,
+    add_market_context as _add_market_context,
+)
 from make_me_rich.monitor import run_monitor_cycle
 from make_me_rich.order_cleanup import cancel_orders_from_previous_run
 from make_me_rich.order_submission import submit_ready_orders, submit_ready_paper_orders
@@ -51,6 +55,43 @@ from make_me_rich.universe import (
     add_universe_candidates,
     load_universe,
 )
+
+
+class PlanGenerationCanceled(RuntimeError):
+    pass
+
+
+def _raise_if_plan_canceled(cancel_event: Event | None) -> None:
+    if cancel_event is not None and cancel_event.is_set():
+        raise PlanGenerationCanceled("사용자가 계획 생성을 취소했습니다.")
+
+
+def _run_cancellable(
+    action: Callable[[], Any],
+    cancel_event: Event | None,
+) -> Any:
+    if cancel_event is None:
+        return action()
+
+    completed = Event()
+    result: list[Any] = []
+    failure: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            result.append(action())
+        except BaseException as exc:
+            failure.append(exc)
+        finally:
+            completed.set()
+
+    Thread(target=run, daemon=True).start()
+    while not completed.wait(0.1):
+        _raise_if_plan_canceled(cancel_event)
+    _raise_if_plan_canceled(cancel_event)
+    if failure:
+        raise failure[0]
+    return result[0] if result else None
 
 
 def _number(value: Any) -> str:
@@ -86,90 +127,6 @@ def _print_overseas_balance(result: dict[str, Any]) -> None:
         print(
             f"- {symbol} ({_number(item.get('ovrs_cblc_qty'))}주, "
             f"평가금액 {_number(item.get('ovrs_stck_evlu_amt'))} {currency})"
-        )
-
-
-def _add_market_context(client: KisClient, positions: list[dict[str, Any]]) -> None:
-    for position in positions:
-        if (
-            float(position.get("hldg_qty") or 0) == 0
-            and position.get("eligible_for_proposal") is not True
-        ):
-            continue
-        if position.get("market") != "KRX":
-            quote = client.get_overseas_quote(position["market"], position["pdno"])
-            market_data = {
-                "price": quote.get("last"),
-                "previous_close": quote.get("base"),
-                "change": quote.get("diff"),
-                "change_rate": quote.get("rate"),
-                "volume": quote.get("tvol"),
-            }
-        else:
-            quote = client.get_domestic_quote(position["pdno"])
-            market_data = {
-                "price": quote.get("stck_prpr"),
-                "change": quote.get("prdy_vrss"),
-                "change_rate": quote.get("prdy_ctrt"),
-                "volume": quote.get("acml_vol"),
-                "per": quote.get("per"),
-                "pbr": quote.get("pbr"),
-            }
-        position["market_data"] = {
-            "source": "KIS Open API",
-            "source_url": "https://apiportal.koreainvestment.com/",
-            "captured_at": datetime.now(timezone.utc).isoformat(),
-            **market_data,
-        }
-
-
-def _add_fx_valuation(
-    positions: list[dict[str, Any]],
-    research_context: dict[str, Any] | None,
-    overseas_cash: list[dict[str, Any]] | None = None,
-) -> None:
-    rates = {}
-    for item in overseas_cash or []:
-        currency = str(item.get("currency") or "")
-        try:
-            value = Decimal(str(item.get("exchange_rate")))
-        except (InvalidOperation, ValueError):
-            continue
-        if currency and value > 0:
-            rates[currency] = (value, Decimal("1"), None)
-    for item in (research_context or {}).get("items") or []:
-        data = item.get("data") or {}
-        if item.get("category") != "fx" or data.get("base_currency") != "KRW":
-            continue
-        currency = str(data.get("currency") or "")
-        try:
-            value = Decimal(str(data.get("value")))
-            unit = Decimal(str(data.get("quote_unit")))
-        except (InvalidOperation, ValueError):
-            continue
-        if currency and value > 0 and unit > 0:
-            rates[currency] = (value, unit, item.get("source", {}).get("published_at"))
-
-    for position in positions:
-        currency = str(position.get("currency") or "")
-        if currency == "KRW" or currency not in rates:
-            continue
-        market_data = position.get("market_data")
-        if not isinstance(market_data, dict):
-            continue
-        try:
-            local_price = Decimal(str(market_data.get("price")))
-        except (InvalidOperation, ValueError):
-            continue
-        rate, unit, published_at = rates[currency]
-        market_data.update(
-            {
-                "base_currency": "KRW",
-                "base_price": format(local_price * rate / unit, "f"),
-                "fx_rate": format(rate, "f"),
-                "fx_quote_unit": int(unit),
-                "fx_captured_at": published_at,
-            }
         )
 
 
@@ -287,13 +244,17 @@ def _save_analysis(
     on_format_retry: Callable[[int, OllamaApiError], None] | None = None,
     on_transport_retry: Callable[[int, OllamaTransientError], None] | None = None,
     require_proposal: bool = False,
+    cancel_event: Event | None = None,
 ) -> tuple[int, dict[str, Any]]:
     ollama_settings = OllamaSettings.from_env(env_file)
     stored_context = store.latest_research_context()
     research_context = None
     if stored_context:
         research_context = stored_context["content"]
-        ensure_research_context_fresh(research_context, max_context_age_minutes)
+        try:
+            ensure_research_context_fresh(research_context, max_context_age_minutes)
+        except ResearchContextError:
+            research_context = None
     risk_constraints = None
     if risk_policy_path is not None:
         policy = RiskPolicy.from_toml(risk_policy_path)
@@ -313,20 +274,26 @@ def _save_analysis(
     format_attempt = 0
     transport_attempt = 0
     while True:
+        _raise_if_plan_canceled(cancel_event)
         try:
             analysis_arguments = {
                 "user_request": user_request,
                 "format_feedback": format_feedback,
                 "proposal_required": require_proposal,
             }
+            if cancel_event is not None:
+                analysis_arguments["cancel_event"] = cancel_event
             if transport_attempt:
                 analysis_arguments["quoted_candidates_only"] = True
-            analysis = client.analyze_snapshot(
-                snapshot,
-                research_context,
-                risk_constraints,
-                risk_feedback,
-                **analysis_arguments,
+            analysis = _run_cancellable(
+                lambda: client.analyze_snapshot(
+                    snapshot,
+                    research_context,
+                    risk_constraints,
+                    risk_feedback,
+                    **analysis_arguments,
+                ),
+                cancel_event,
             )
             proposal = analysis.get("result", {}).get("proposal", {})
             if require_proposal and proposal.get("status") != "proposed":
@@ -341,7 +308,10 @@ def _save_analysis(
                 raise
             if on_transport_retry:
                 on_transport_retry(transport_attempt, exc)
-            time.sleep(2.0 * transport_attempt)
+            if cancel_event is None:
+                time.sleep(2.0 * transport_attempt)
+            elif cancel_event.wait(2.0 * transport_attempt):
+                _raise_if_plan_canceled(cancel_event)
         except OllamaApiError as exc:
             transport_attempt = 0
             format_attempt += 1
@@ -357,6 +327,7 @@ def _save_analysis(
                     "message": str(exc),
                 }
             )
+    _raise_if_plan_canceled(cancel_event)
     analysis_id = store.save_analysis(
         snapshot["id"],
         analysis["model"],
@@ -397,30 +368,47 @@ def _ensure_snapshot_fresh(
         )
 
 
-def _reusable_failed_snapshot(
+def _reusable_snapshot(
     store: SnapshotStore,
     max_age_minutes: int,
 ) -> dict[str, Any] | None:
     snapshot = store.latest()
-    failed_run = store.latest_operation_for_command("shadow-run")
-    if (
-        not snapshot
-        or not failed_run
-        or failed_run["status"] != "failed"
-        or failed_run.get("snapshot_id") != snapshot["id"]
-        or failed_run.get("stage") not in {
-            "analyzing",
-            "risk_checking",
-            "revising_analysis",
-            "waiting_ai_retry",
-        }
-    ):
+    if not snapshot:
         return None
     try:
         _ensure_snapshot_fresh(snapshot, max_age_minutes)
     except OllamaApiError:
         return None
     return snapshot
+
+
+def _ensure_planning_research_context(
+    store: SnapshotStore,
+    args: argparse.Namespace,
+    operation_id: int,
+    cancel_event: Event | None,
+) -> None:
+    stored_context = store.latest_research_context()
+    if stored_context:
+        try:
+            ensure_research_context_fresh(
+                stored_context["content"], args.max_context_age_minutes
+            )
+            return
+        except ResearchContextError:
+            pass
+    if not args.official_research_config.exists():
+        return
+
+    store.update_operation(operation_id, "collecting_research")
+    context = _run_cancellable(
+        lambda: collect_official_context(
+            args.official_research_config, args.env_file
+        ),
+        cancel_event,
+    )
+    _raise_if_plan_canceled(cancel_event)
+    store.save_research_context(context)
 
 
 def _refresh_proposal_market_context(
@@ -478,17 +466,28 @@ def _refresh_proposal_market_context(
     return refreshed
 
 
-def _run_shadow(args: argparse.Namespace, user_request: str = "") -> None:
+def _run_shadow(
+    args: argparse.Namespace,
+    user_request: str = "",
+    cancel_event: Event | None = None,
+) -> None:
     store = SnapshotStore(args.db)
-    snapshot = _reusable_failed_snapshot(store, args.max_snapshot_age_minutes)
+    snapshot = _reusable_snapshot(store, args.max_snapshot_age_minutes)
     if snapshot is None:
-        _run_shadow_with_fresh_snapshot(args, user_request)
+        _run_shadow_with_fresh_snapshot(args, user_request, cancel_event)
         return
 
     operation_id = store.start_operation("shadow-run")
     try:
         store.update_operation(operation_id, "starting_ollama")
-        ensure_ollama_running(OllamaSettings.from_env(args.env_file))
+        _run_cancellable(
+            lambda: ensure_ollama_running(OllamaSettings.from_env(args.env_file)),
+            cancel_event,
+        )
+        _ensure_planning_research_context(
+            store, args, operation_id, cancel_event
+        )
+        _raise_if_plan_canceled(cancel_event)
         store.update_operation(operation_id, "analyzing", snapshot_id=snapshot["id"])
 
         def record_format_retry(_attempt: int, _error: OllamaApiError) -> None:
@@ -513,8 +512,10 @@ def _run_shadow(args: argparse.Namespace, user_request: str = "") -> None:
             on_format_retry=record_format_retry,
             on_transport_retry=record_transport_retry,
             require_proposal=True,
+            cancel_event=cancel_event,
         )
         for attempt in range(2):
+            _raise_if_plan_canceled(cancel_event)
             proposal = analysis["result"].get("proposal", {})
             if proposal.get("status") != "proposed":
                 break
@@ -522,11 +523,14 @@ def _run_shadow(args: argparse.Namespace, user_request: str = "") -> None:
                 operation_id, "enriching_market_data", snapshot_id=snapshot["id"]
             )
             settings = KisSettings.from_env(args.env_file)
-            snapshot = _refresh_proposal_market_context(
-                store,
-                KisClient(settings),
-                snapshot,
-                proposal,
+            snapshot = _run_cancellable(
+                lambda: _refresh_proposal_market_context(
+                    store,
+                    KisClient(settings),
+                    snapshot,
+                    proposal,
+                ),
+                cancel_event,
             )
             store.update_operation(operation_id, "risk_checking")
             _save_proposal_risk_evaluation(
@@ -560,6 +564,7 @@ def _run_shadow(args: argparse.Namespace, user_request: str = "") -> None:
                 on_format_retry=record_format_retry,
                 on_transport_retry=record_transport_retry,
                 require_proposal=True,
+                cancel_event=cancel_event,
             )
         proposal = analysis["result"].get("proposal", {})
         evaluation = store.latest_risk_evaluation()
@@ -574,6 +579,9 @@ def _run_shadow(args: argparse.Namespace, user_request: str = "") -> None:
         store.complete_operation(
             operation_id, snapshot_id=snapshot["id"], analysis_id=analysis_id
         )
+    except PlanGenerationCanceled:
+        store.cancel_operation(operation_id)
+        raise
     except Exception as exc:
         store.fail_operation(operation_id, str(exc))
         raise
@@ -586,31 +594,38 @@ def _run_shadow(args: argparse.Namespace, user_request: str = "") -> None:
 def _run_shadow_with_fresh_snapshot(
     args: argparse.Namespace,
     user_request: str = "",
+    cancel_event: Event | None = None,
 ) -> None:
     store = SnapshotStore(args.db)
     operation_id = store.start_operation("shadow-run")
     try:
         store.update_operation(operation_id, "starting_ollama")
-        ensure_ollama_running(OllamaSettings.from_env(args.env_file))
+        _run_cancellable(
+            lambda: ensure_ollama_running(OllamaSettings.from_env(args.env_file)),
+            cancel_event,
+        )
         settings = KisSettings.from_env(args.env_file)
         client = KisClient(settings)
         store.update_operation(operation_id, "collecting_snapshot")
-        balance = _collect_snapshot(client, settings.environment)
-        if args.official_research_config.exists():
-            store.update_operation(operation_id, "collecting_research")
-            context = collect_official_context(
-                args.official_research_config, args.env_file
-            )
-            store.save_research_context(context)
+        balance = _run_cancellable(
+            lambda: _collect_snapshot(client, settings.environment),
+            cancel_event,
+        )
+        _ensure_planning_research_context(
+            store, args, operation_id, cancel_event
+        )
         if args.universe_config.exists():
             add_universe_candidates(
                 balance["positions"], load_universe(args.universe_config)
             )
         store.update_operation(operation_id, "enriching_market_data")
-        _prepare_planning_market_context(
-            client,
-            balance["positions"],
-            user_request,
+        _run_cancellable(
+            lambda: _prepare_planning_market_context(
+                client,
+                balance["positions"],
+                user_request,
+            ),
+            cancel_event,
         )
         stored_context = store.latest_research_context()
         _add_fx_valuation(
@@ -621,6 +636,7 @@ def _run_shadow_with_fresh_snapshot(
             or [],
         )
         snapshot_id = store.save_balance(balance, settings.environment)
+        _raise_if_plan_canceled(cancel_event)
 
         def record_format_retry(_attempt: int, _error: OllamaApiError) -> None:
             store.update_operation(
@@ -650,19 +666,24 @@ def _run_shadow_with_fresh_snapshot(
             on_format_retry=record_format_retry,
             on_transport_retry=record_transport_retry,
             require_proposal=True,
+            cancel_event=cancel_event,
         )
         for attempt in range(2):
+            _raise_if_plan_canceled(cancel_event)
             proposal = analysis["result"].get("proposal", {})
             if proposal.get("status") != "proposed":
                 break
             store.update_operation(
                 operation_id, "enriching_market_data", snapshot_id=snapshot_id
             )
-            snapshot = _refresh_proposal_market_context(
-                store,
-                client,
-                snapshot,
-                proposal,
+            snapshot = _run_cancellable(
+                lambda: _refresh_proposal_market_context(
+                    store,
+                    client,
+                    snapshot,
+                    proposal,
+                ),
+                cancel_event,
             )
             store.update_operation(operation_id, "risk_checking")
             _save_proposal_risk_evaluation(
@@ -696,6 +717,7 @@ def _run_shadow_with_fresh_snapshot(
                 on_format_retry=record_format_retry,
                 on_transport_retry=record_transport_retry,
                 require_proposal=True,
+                cancel_event=cancel_event,
             )
         proposal = analysis["result"].get("proposal", {})
         evaluation = store.latest_risk_evaluation()
@@ -708,6 +730,9 @@ def _run_shadow_with_fresh_snapshot(
                 "AI 제안이 리스크 검사를 통과하지 못해 주문 계획을 준비하지 못했습니다."
             )
         store.complete_operation(operation_id, analysis_id=analysis_id)
+    except PlanGenerationCanceled:
+        store.cancel_operation(operation_id)
+        raise
     except Exception as exc:
         store.fail_operation(operation_id, str(exc))
         raise
@@ -965,7 +990,9 @@ def _run_application(args: argparse.Namespace) -> None:
         args.schedule_config,
         args.risk_policy,
         args.env_file,
-        shadow_runner=lambda user_request: _run_shadow(args, user_request),
+        shadow_runner=lambda user_request, cancel_event: _run_shadow(
+            args, user_request, cancel_event
+        ),
     )
     Thread(target=server.serve_forever, daemon=True).start()
     print(f"관리 페이지와 백엔드 시작: http://{args.host}:{args.port}")
@@ -1114,7 +1141,9 @@ def main(argv: list[str] | None = None) -> int:
                 args.schedule_config,
                 args.risk_policy,
                 args.env_file,
-                shadow_runner=lambda user_request: _run_shadow(args, user_request),
+                shadow_runner=lambda user_request, cancel_event: _run_shadow(
+                    args, user_request, cancel_event
+                ),
             )
             return 0
 
