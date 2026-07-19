@@ -73,6 +73,10 @@ class SnapshotStoreTests(unittest.TestCase):
                 "side": "BUY",
                 "quantity": 1,
                 "limit_price": "10000",
+                "reference_price": "10000",
+                "minimum_price": "9500",
+                "maximum_price": "10500",
+                "max_price_deviation_rate": 0.05,
             }
         ]
         self.store.approve_execution(plan["id"], risk_id, orders)
@@ -428,6 +432,10 @@ class SnapshotStoreTests(unittest.TestCase):
                 "currency": "KRW",
                 "side": "BUY",
                 "limit_price": "10000",
+                "reference_price": "10000",
+                "minimum_price": "9500",
+                "maximum_price": "10500",
+                "max_price_deviation_rate": 0.05,
             }
         )
         approval = self.store.approve_execution(order_plan["id"], risk_id, orders)
@@ -495,6 +503,25 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual([order_id], [order["id"] for order in recovered])
         self.assertEqual("UNKNOWN", recovered[0]["state"])
         self.assertEqual(1, self.store.unresolved_order_count())
+
+    def test_order_price_check_is_persisted_without_submitting(self):
+        order_id = self._create_risk_approved_order()
+
+        checked = self.store.record_order_price_check(
+            order_id,
+            allowed=False,
+            current_price="10600",
+            reason="현재가가 AI 허용 범위 밖입니다.",
+        )
+
+        self.assertEqual("RISK_APPROVED", checked["state"])
+        self.assertEqual("BLOCKED", checked["price_check_status"])
+        self.assertEqual("10600", checked["last_checked_price"])
+        self.assertIn("허용 범위", checked["price_check_reason"])
+        self.assertEqual(
+            "order.price_checked",
+            self.store.audit_history()[0]["event_type"],
+        )
 
     def test_previous_approved_and_submitted_orders_can_be_canceled(self):
         approved_id = self._create_risk_approved_order()

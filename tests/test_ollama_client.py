@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, Mock, patch
 
 from make_me_rich.config import OllamaSettings
 from make_me_rich.ollama_client import (
+    ANALYSIS_SCHEMA,
     OllamaApiError,
     OllamaClient,
     OllamaTransientError,
@@ -40,7 +41,7 @@ class OllamaClientTests(unittest.TestCase):
 
     @staticmethod
     def empty_proposal():
-        return {"status": "none", "cash_weight": 0, "allocations": []}
+        return {"status": "none", "allocations": []}
 
     def test_structured_analysis_is_parsed(self):
         result = {
@@ -426,7 +427,7 @@ class OllamaClientTests(unittest.TestCase):
         self.assertNotIn("raw_kis_field", compact_json)
         self.assertLess(len(compact_json), len(full_json) * 0.4)
 
-    def test_compact_snapshot_includes_whole_share_execution_floor(self):
+    def test_compact_snapshot_includes_maximum_affordable_quantity(self):
         snapshot = {
             "id": 9,
             "total_evaluation_amount": "9969960",
@@ -461,17 +462,17 @@ class OllamaClientTests(unittest.TestCase):
             "255000",
             rows["005930"][columns.index("base_price_krw")],
         )
-        self.assertAlmostEqual(
-            0.0255768326,
-            rows["005930"][columns.index("minimum_whole_share_weight")],
+        self.assertEqual(
+            39,
+            rows["005930"][columns.index("maximum_affordable_quantity")],
         )
         self.assertEqual(
             "496872.112",
             rows["AAPL"][columns.index("base_price_krw")],
         )
-        self.assertAlmostEqual(
-            0.0498369217,
-            rows["AAPL"][columns.index("minimum_whole_share_weight")],
+        self.assertEqual(
+            20,
+            rows["AAPL"][columns.index("maximum_affordable_quantity")],
         )
 
     def test_market_and_currency_are_normalized_from_allowed_candidate(self):
@@ -533,13 +534,13 @@ class OllamaClientTests(unittest.TestCase):
             "data_gaps": [],
             "proposal": {
                 "status": "proposed",
-                "cash_weight": 0.9,
                 "allocations": [
                     {
                         "symbol": "SPY",
                         "market": "AMEX",
                         "currency": "USD",
-                        "target_weight": 0.1,
+                        "target_quantity": 1,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "KIS 시세",
                         "source_urls": [source_url],
                     }
@@ -605,13 +606,22 @@ class OllamaClientTests(unittest.TestCase):
             "data_gaps": [],
             "proposal": {
                 "status": "proposed",
-                "cash_weight": 0.9,
                 "allocations": [
+                    {
+                        "symbol": "005930",
+                        "market": "KRX",
+                        "currency": "KRW",
+                        "target_quantity": 1,
+                        "max_price_deviation_rate": 0.05,
+                        "rationale": "기존 보유 유지",
+                        "source_urls": [source_url],
+                    },
                     {
                         "symbol": "SPY",
                         "market": "AMEX",
                         "currency": "USD",
-                        "target_weight": 0.1,
+                        "target_quantity": 1,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "분산 투자",
                         "source_urls": [source_url],
                     }
@@ -661,7 +671,7 @@ class OllamaClientTests(unittest.TestCase):
         self.assertNotIn("minimum_holding_weights", analysis_input)
         self.assertNotIn("minimum_holding_weights", payload["messages"][0]["content"])
 
-    def test_default_plan_normalizes_weights_and_reserves_minimum_cash(self):
+    def test_default_plan_preserves_ai_target_quantities(self):
         source_url = "https://apiportal.koreainvestment.com/"
         result = {
             "decision": "review",
@@ -672,13 +682,13 @@ class OllamaClientTests(unittest.TestCase):
             "data_gaps": [],
             "proposal": {
                 "status": "proposed",
-                "cash_weight": 0.1,
                 "allocations": [
                     {
                         "symbol": "SPY",
                         "market": "AMEX",
                         "currency": "USD",
-                        "target_weight": 0.4,
+                        "target_quantity": 4,
+                        "max_price_deviation_rate": 0.04,
                         "rationale": "분산 투자",
                         "source_urls": [source_url],
                     },
@@ -686,7 +696,8 @@ class OllamaClientTests(unittest.TestCase):
                         "symbol": "AAPL",
                         "market": "NASD",
                         "currency": "USD",
-                        "target_weight": 0.4,
+                        "target_quantity": 3,
+                        "max_price_deviation_rate": 0.08,
                         "rationale": "개별주 투자",
                         "source_urls": [source_url],
                     },
@@ -720,43 +731,29 @@ class OllamaClientTests(unittest.TestCase):
         )
 
         proposal = analysis["result"]["proposal"]
-        self.assertAlmostEqual(0.2, proposal["cash_weight"])
         self.assertEqual(
-            [0.4, 0.4],
-            [round(item["target_weight"], 3) for item in proposal["allocations"]],
+            [4, 3],
+            [item["target_quantity"] for item in proposal["allocations"]],
         )
-        self.assertAlmostEqual(
-            1.0,
-            proposal["cash_weight"]
-            + sum(item["target_weight"] for item in proposal["allocations"]),
+        self.assertEqual(
+            [0.04, 0.08],
+            [item["max_price_deviation_rate"] for item in proposal["allocations"]],
         )
         instructions = self.client._request_json.call_args.args[0]["messages"][0][
             "content"
         ]
-        self.assertIn("choose cash_weight first", instructions)
+        self.assertIn("final whole-share target_quantity", instructions)
 
-    def test_default_plan_does_not_copy_current_cash_weight_to_target(self):
-        proposal = {
-            "status": "proposed",
-            "cash_weight": 0.9715,
-            "allocations": [
-                {"target_weight": 1 / 6}
-                for _ in range(6)
-            ],
-        }
+    def test_schema_uses_quantities_without_ai_cash_or_target_weights(self):
+        proposal = ANALYSIS_SCHEMA["properties"]["proposal"]
+        allocation = proposal["properties"]["allocations"]["items"]
 
-        self.client._normalize_default_proposal_weights(
-            {"proposal": proposal},
-            {"min_cash_weight": 0},
-        )
+        self.assertNotIn("cash_weight", proposal["properties"])
+        self.assertNotIn("target_weight", allocation["properties"])
+        self.assertIn("target_quantity", allocation["required"])
+        self.assertIn("max_price_deviation_rate", allocation["required"])
 
-        self.assertAlmostEqual(0, proposal["cash_weight"])
-        self.assertAlmostEqual(
-            1,
-            sum(item["target_weight"] for item in proposal["allocations"]),
-        )
-
-    def test_user_defined_plan_does_not_normalize_invalid_total(self):
+    def test_fractional_target_quantity_is_rejected(self):
         source_url = "https://apiportal.koreainvestment.com/"
         result = {
             "decision": "review",
@@ -767,13 +764,13 @@ class OllamaClientTests(unittest.TestCase):
             "data_gaps": [],
             "proposal": {
                 "status": "proposed",
-                "cash_weight": 0.2,
                 "allocations": [
                     {
                         "symbol": "SPY",
                         "market": "AMEX",
                         "currency": "USD",
-                        "target_weight": 0.7,
+                        "target_quantity": 1.5,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "사용자 요청",
                         "source_urls": [source_url],
                     }
@@ -799,11 +796,81 @@ class OllamaClientTests(unittest.TestCase):
             ]
         }
 
-        with self.assertRaisesRegex(OllamaApiError, "합이 100%"):
+        with self.assertRaisesRegex(OllamaApiError, "목표 수량"):
             self.client.analyze_snapshot(
                 snapshot,
                 user_request="SPY 중심으로 구성",
                 proposal_required=True,
+            )
+
+    def test_held_symbol_must_have_an_explicit_target_quantity(self):
+        proposal = {
+            "status": "proposed",
+            "allocations": [{
+                "symbol": "AAPL",
+                "market": "NASD",
+                "currency": "USD",
+                "target_quantity": 1,
+                "max_price_deviation_rate": 0.05,
+                "rationale": "신규 편입",
+                "source_urls": [],
+            }],
+        }
+        snapshot = {
+            "positions": [
+                {
+                    "pdno": "005930",
+                    "hldg_qty": "1",
+                    "market": "KRX",
+                    "currency": "KRW",
+                },
+                {
+                    "pdno": "AAPL",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                    "market": "NASD",
+                    "currency": "USD",
+                },
+            ]
+        }
+
+        with self.assertRaisesRegex(OllamaApiError, "005930"):
+            self.client._validate_proposal(
+                proposal,
+                snapshot,
+                None,
+                require_source_attribution=False,
+            )
+
+    def test_price_deviation_rate_outside_range_is_rejected(self):
+        proposal = {
+            "status": "proposed",
+            "allocations": [{
+                "symbol": "AAPL",
+                "market": "NASD",
+                "currency": "USD",
+                "target_quantity": 1,
+                "max_price_deviation_rate": 1.1,
+                "rationale": "신규 편입",
+                "source_urls": [],
+            }],
+        }
+        snapshot = {
+            "positions": [{
+                "pdno": "AAPL",
+                "hldg_qty": "0",
+                "eligible_for_proposal": True,
+                "market": "NASD",
+                "currency": "USD",
+            }]
+        }
+
+        with self.assertRaisesRegex(OllamaApiError, "허용 가격 변동률"):
+            self.client._validate_proposal(
+                proposal,
+                snapshot,
+                None,
+                require_source_attribution=False,
             )
 
     def test_user_request_bucket_weights_are_validated(self):
@@ -821,13 +888,13 @@ class OllamaClientTests(unittest.TestCase):
             "data_gaps": [],
             "proposal": {
                 "status": "proposed",
-                "cash_weight": 0.1,
                 "allocations": [
                     {
                         "symbol": "SPY",
                         "market": "AMEX",
                         "currency": "USD",
-                        "target_weight": 0.4,
+                        "target_quantity": 3,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "S&P 500",
                         "source_urls": [source_url],
                     },
@@ -835,7 +902,8 @@ class OllamaClientTests(unittest.TestCase):
                         "symbol": "SGOV",
                         "market": "AMEX",
                         "currency": "USD",
-                        "target_weight": 0.2,
+                        "target_quantity": 2,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "단기채",
                         "source_urls": [source_url],
                     },
@@ -843,7 +911,8 @@ class OllamaClientTests(unittest.TestCase):
                         "symbol": "005930",
                         "market": "KRX",
                         "currency": "KRW",
-                        "target_weight": 0.1,
+                        "target_quantity": 1,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "보유 개별주",
                         "source_urls": [source_url],
                     },
@@ -851,7 +920,8 @@ class OllamaClientTests(unittest.TestCase):
                         "symbol": "AAPL",
                         "market": "NASD",
                         "currency": "USD",
-                        "target_weight": 0.1,
+                        "target_quantity": 1,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "개별주",
                         "source_urls": [source_url],
                     },
@@ -859,7 +929,8 @@ class OllamaClientTests(unittest.TestCase):
                         "symbol": "MSFT",
                         "market": "NASD",
                         "currency": "USD",
-                        "target_weight": 0.1,
+                        "target_quantity": 1,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "개별주",
                         "source_urls": [source_url],
                     },
@@ -896,13 +967,13 @@ class OllamaClientTests(unittest.TestCase):
             "data_gaps": [],
             "proposal": {
                 "status": "proposed",
-                "cash_weight": 0.0,
                 "allocations": [
                     {
                         "symbol": "SPY",
                         "market": "AMEX",
                         "currency": "USD",
-                        "target_weight": 0.5,
+                        "target_quantity": 5,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "S&P 500",
                         "source_urls": [source_url],
                     },
@@ -910,7 +981,8 @@ class OllamaClientTests(unittest.TestCase):
                         "symbol": "SGOV",
                         "market": "AMEX",
                         "currency": "USD",
-                        "target_weight": 0.2,
+                        "target_quantity": 2,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "단기채",
                         "source_urls": [source_url],
                     },
@@ -918,7 +990,8 @@ class OllamaClientTests(unittest.TestCase):
                         "symbol": "005930",
                         "market": "KRX",
                         "currency": "KRW",
-                        "target_weight": 0.2,
+                        "target_quantity": 2,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "보유 개별주",
                         "source_urls": [source_url],
                     },
@@ -926,7 +999,8 @@ class OllamaClientTests(unittest.TestCase):
                         "symbol": "AAPL",
                         "market": "NASD",
                         "currency": "USD",
-                        "target_weight": 0.1,
+                        "target_quantity": 1,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "개별주",
                         "source_urls": [source_url],
                     },
@@ -986,6 +1060,7 @@ class OllamaClientTests(unittest.TestCase):
     @staticmethod
     def _portfolio_request_snapshot(source_url):
         return {
+            "total_evaluation_amount": "1000000",
             "positions": [
                 {
                     "pdno": "SPY",
@@ -994,7 +1069,11 @@ class OllamaClientTests(unittest.TestCase):
                     "eligible_for_proposal": True,
                     "market": "AMEX",
                     "currency": "USD",
-                    "market_data": {"source_url": source_url},
+                    "market_data": {
+                        "source_url": source_url,
+                        "price": "100",
+                        "base_price": "100000",
+                    },
                 },
                 {
                     "pdno": "SGOV",
@@ -1003,7 +1082,11 @@ class OllamaClientTests(unittest.TestCase):
                     "eligible_for_proposal": True,
                     "market": "AMEX",
                     "currency": "USD",
-                    "market_data": {"source_url": source_url},
+                    "market_data": {
+                        "source_url": source_url,
+                        "price": "100",
+                        "base_price": "100000",
+                    },
                 },
                 {
                     "pdno": "005930",
@@ -1012,7 +1095,10 @@ class OllamaClientTests(unittest.TestCase):
                     "eligible_for_proposal": True,
                     "market": "KRX",
                     "currency": "KRW",
-                    "market_data": {"source_url": source_url},
+                    "market_data": {
+                        "source_url": source_url,
+                        "price": "100000",
+                    },
                 },
                 {
                     "pdno": "AAPL",
@@ -1021,7 +1107,11 @@ class OllamaClientTests(unittest.TestCase):
                     "eligible_for_proposal": True,
                     "market": "NASD",
                     "currency": "USD",
-                    "market_data": {"source_url": source_url},
+                    "market_data": {
+                        "source_url": source_url,
+                        "price": "100",
+                        "base_price": "100000",
+                    },
                 },
                 {
                     "pdno": "MSFT",
@@ -1030,7 +1120,11 @@ class OllamaClientTests(unittest.TestCase):
                     "eligible_for_proposal": True,
                     "market": "NASD",
                     "currency": "USD",
-                    "market_data": {"source_url": source_url},
+                    "market_data": {
+                        "source_url": source_url,
+                        "price": "100",
+                        "base_price": "100000",
+                    },
                 },
             ]
         }
@@ -1083,13 +1177,13 @@ class OllamaClientTests(unittest.TestCase):
             "data_gaps": [],
             "proposal": {
                 "status": "proposed",
-                "cash_weight": 0.9,
                 "allocations": [
                     {
                         "symbol": "005930",
                         "market": "KRX",
                         "currency": "KRW",
-                        "target_weight": 0.1,
+                        "target_quantity": 1,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "공시 근거",
                         "source_urls": ["https://example.com/filing"],
                     }
@@ -1122,13 +1216,13 @@ class OllamaClientTests(unittest.TestCase):
             "data_gaps": [],
             "proposal": {
                 "status": "proposed",
-                "cash_weight": 0.9,
                 "allocations": [
                     {
                         "symbol": "005930",
                         "market": "KRX",
                         "currency": "KRW",
-                        "target_weight": 0.1,
+                        "target_quantity": 1,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "사용자 정책에 따른 비중",
                         "source_urls": [],
                     }
@@ -1161,13 +1255,13 @@ class OllamaClientTests(unittest.TestCase):
             "data_gaps": [],
             "proposal": {
                 "status": "proposed",
-                "cash_weight": 0.9,
                 "allocations": [
                     {
                         "symbol": "UNKNOWN",
                         "market": "KRX",
                         "currency": "KRW",
-                        "target_weight": 0.1,
+                        "target_quantity": 1,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "근거",
                         "source_urls": ["https://example.com/source"],
                     }
@@ -1201,13 +1295,13 @@ class OllamaClientTests(unittest.TestCase):
             "data_gaps": [],
             "proposal": {
                 "status": "proposed",
-                "cash_weight": 0.9,
                 "allocations": [
                     {
                         "symbol": "AAPL",
                         "market": "NASD",
                         "currency": "USD",
-                        "target_weight": 0.1,
+                        "target_quantity": 0,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "공시 근거",
                         "source_urls": ["https://example.com/filing"],
                     }
@@ -1241,13 +1335,13 @@ class OllamaClientTests(unittest.TestCase):
             "data_gaps": [],
             "proposal": {
                 "status": "proposed",
-                "cash_weight": 0.9,
                 "allocations": [
                     {
                         "symbol": "005930",
                         "market": "KRX",
                         "currency": "KRW",
-                        "target_weight": 0.1,
+                        "target_quantity": 1,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "KIS 시세 확인",
                         "source_urls": ["https://apiportal.koreainvestment.com/"],
                     }

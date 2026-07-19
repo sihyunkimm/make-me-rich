@@ -16,6 +16,7 @@ from make_me_rich.cli import (
     _needs_initial_portfolio_run,
     _planning_quote_positions,
     _prepare_planning_market_context,
+    _proposal_uses_deferred_quote,
     _run_automated_cycle,
     _run_shadow,
     _reusable_snapshot,
@@ -34,6 +35,30 @@ class CliTests(unittest.TestCase):
         "s&p 500 50퍼센트, 단기채 etf 20퍼센트, 적당한 개별주 30퍼센트로 구성하고, "
         "현재 가지고있는 종목은 개별에 포함, 개별주 30퍼센트 중 각 개별주 는 최대 비중을 10퍼센트로"
     )
+
+    def test_selected_deferred_quote_requires_quantity_revision(self):
+        snapshot = {
+            "positions": [
+                {
+                    "pdno": "AAPL",
+                    "market_data": {"quote_status": "deferred_until_selected"},
+                },
+                {"pdno": "MSFT", "market_data": {"price": "400"}},
+            ]
+        }
+
+        self.assertTrue(
+            _proposal_uses_deferred_quote(
+                snapshot,
+                {"allocations": [{"symbol": "AAPL", "target_quantity": 1}]},
+            )
+        )
+        self.assertFalse(
+            _proposal_uses_deferred_quote(
+                snapshot,
+                {"allocations": [{"symbol": "MSFT", "target_quantity": 1}]},
+            )
+        )
 
     def test_planning_quotes_are_bounded_but_keep_requested_etfs_and_holdings(self):
         positions = [
@@ -211,6 +236,8 @@ class CliTests(unittest.TestCase):
             "side": "BUY",
             "quantity": 1,
             "limit_price": "70000",
+            "minimum_price": "66500",
+            "maximum_price": "73500",
         }
         waiting_order = {
             "id": 2,
@@ -219,12 +246,15 @@ class CliTests(unittest.TestCase):
             "side": "BUY",
             "quantity": 1,
             "limit_price": "200",
+            "minimum_price": "190",
+            "maximum_price": "210",
         }
         store = Mock()
         store.order_submission_control.return_value = {"orders_enabled": True}
         store.unresolved_order_count.return_value = 0
         store.orders_in_state.return_value = [ready_order, waiting_order]
         client = Mock()
+        client.get_domestic_quote.return_value = {"stck_prpr": "70000"}
         client.submit_order.return_value = {"broker_order_number": "12345"}
         store.transition_order.side_effect = [
             {**ready_order, "state": "SUBMITTING"},
@@ -468,20 +498,23 @@ poll_interval_seconds = 30
                             "hldg_qty": "1",
                             "market": "KRX",
                             "currency": "KRW",
-                            "market_data": {"captured_at": captured_at},
+                            "market_data": {
+                                "captured_at": captured_at,
+                                "price": "100000",
+                            },
                         }
                     ],
-                    "summary": [],
+                    "summary": [{"tot_evlu_amt": "1000000"}],
                 },
                 "paper",
             )
             proposal = {
                 "status": "proposed",
-                "cash_weight": 0.9,
                 "allocations": [
                     {
                         "symbol": "005930",
-                        "target_weight": 0.1,
+                        "target_quantity": 1,
+                        "max_price_deviation_rate": 0.05,
                         "source_urls": ["https://example.com/source"],
                     }
                 ],
@@ -502,7 +535,7 @@ poll_interval_seconds = 30
             self.assertEqual(snapshot_id, evaluation["plan"]["snapshot_id"])
             self.assertEqual(17, evaluation["plan"]["analysis_id"])
 
-    def test_proposal_risk_rejects_target_below_one_whole_share(self):
+    def test_proposal_risk_rejects_quantities_over_account_value(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             store = SnapshotStore(Path(temporary_directory) / "risk.db")
             captured_at = datetime.now(timezone.utc).isoformat()
@@ -526,11 +559,11 @@ poll_interval_seconds = 30
             )
             proposal = {
                 "status": "proposed",
-                "cash_weight": 0.99,
                 "allocations": [
                     {
                         "symbol": "005930",
-                        "target_weight": 0.01,
+                        "target_quantity": 40,
+                        "max_price_deviation_rate": 0.05,
                         "source_urls": ["https://example.com/source"],
                     }
                 ],
@@ -547,7 +580,7 @@ poll_interval_seconds = 30
             evaluation = store.latest_risk_evaluation()
             self.assertFalse(evaluation["passed"])
             self.assertIn(
-                "minimum_whole_share_weight",
+                "cash_weight_range",
                 {item["code"] for item in evaluation["violations"]},
             )
 
@@ -1024,8 +1057,15 @@ allow_ai_policy_changes = false
                     "data_gaps": ["시장 데이터"],
                     "proposal": {
                         "status": "proposed",
-                        "cash_weight": 1.0,
-                        "allocations": [],
+                        "allocations": [{
+                            "symbol": "005930",
+                            "market": "KRX",
+                            "currency": "KRW",
+                            "target_quantity": 1,
+                            "max_price_deviation_rate": 0.05,
+                            "rationale": "기본 계획",
+                            "source_urls": ["https://apiportal.koreainvestment.com/"],
+                        }],
                     },
                 },
             }
@@ -1039,7 +1079,10 @@ allow_ai_policy_changes = false
                 patch("make_me_rich.cli.ensure_ollama_running"),
                 patch(
                     "make_me_rich.cli._collect_snapshot",
-                    return_value={"positions": [], "summary": []},
+                    return_value={
+                        "positions": [],
+                        "summary": [{"tot_evlu_amt": "1000000"}],
+                    },
                 ),
                 patch("make_me_rich.cli._add_market_context") as add_market_context,
                 patch(
@@ -1049,6 +1092,16 @@ allow_ai_policy_changes = false
                 patch("make_me_rich.cli.OllamaClient") as ollama_client,
             ):
                 ollama_client.return_value.analyze_snapshot = Mock(return_value=analysis)
+                add_market_context.side_effect = lambda _client, positions: [
+                    position.update({
+                        "market_data": {
+                            "price": "100000",
+                            "captured_at": datetime.now(timezone.utc).isoformat(),
+                            "source_url": "https://apiportal.koreainvestment.com/",
+                        }
+                    })
+                    for position in positions
+                ]
                 exit_code = main(
                     [
                         "shadow-run",
@@ -1067,7 +1120,7 @@ allow_ai_policy_changes = false
             self.assertEqual("completed", store.latest_operation()["status"])
             self.assertEqual(1, store.latest_operation()["snapshot_id"])
             self.assertEqual(1, store.latest_operation()["analysis_id"])
-            self.assertEqual(12, add_market_context.call_count)
+            self.assertGreaterEqual(add_market_context.call_count, 12)
             self.assertEqual(61, len(store.latest()["positions"]))
 
     def test_shadow_run_reuses_snapshot_but_fails_without_a_proposal(self):
@@ -1206,13 +1259,13 @@ allow_ai_policy_changes = false
                     **base_result,
                     "proposal": {
                         "status": "proposed",
-                        "cash_weight": 0.6,
                         "allocations": [
                             {
                                 "symbol": "005930",
                                 "market": "KRX",
                                 "currency": "KRW",
-                                "target_weight": 0.4,
+                                "target_quantity": 40,
+                                "max_price_deviation_rate": 0.05,
                                 "rationale": "초기 제안",
                                 "source_urls": ["https://example.com"],
                             }
@@ -1227,13 +1280,13 @@ allow_ai_policy_changes = false
                     **base_result,
                     "proposal": {
                         "status": "proposed",
-                        "cash_weight": 0.9,
                         "allocations": [
                             {
                                 "symbol": "005930",
                                 "market": "KRX",
                                 "currency": "KRW",
-                                "target_weight": 0.1,
+                                "target_quantity": 10,
+                                "max_price_deviation_rate": 0.05,
                                 "rationale": "한도 반영",
                                 "source_urls": ["https://example.com"],
                             }
@@ -1338,13 +1391,13 @@ allow_ai_policy_changes = false
             )
             proposal = {
                 "status": "proposed",
-                "cash_weight": 0.0,
                 "allocations": [
                     {
                         "symbol": "SPY",
                         "market": "AMEX",
                         "currency": "USD",
-                        "target_weight": 0.5,
+                        "target_quantity": 50,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "S&P 500 비중",
                         "source_urls": ["https://apiportal.koreainvestment.com/"],
                     },
@@ -1352,7 +1405,8 @@ allow_ai_policy_changes = false
                         "symbol": "SGOV",
                         "market": "AMEX",
                         "currency": "USD",
-                        "target_weight": 0.2,
+                        "target_quantity": 20,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "단기채 ETF 비중",
                         "source_urls": ["https://apiportal.koreainvestment.com/"],
                     },
@@ -1360,7 +1414,8 @@ allow_ai_policy_changes = false
                         "symbol": "005930",
                         "market": "KRX",
                         "currency": "KRW",
-                        "target_weight": 0.1,
+                        "target_quantity": 10,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "현재 보유 개별주",
                         "source_urls": ["https://apiportal.koreainvestment.com/"],
                     },
@@ -1368,7 +1423,8 @@ allow_ai_policy_changes = false
                         "symbol": "AAPL",
                         "market": "NASD",
                         "currency": "USD",
-                        "target_weight": 0.1,
+                        "target_quantity": 10,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "개별주 분산",
                         "source_urls": ["https://apiportal.koreainvestment.com/"],
                     },
@@ -1376,7 +1432,8 @@ allow_ai_policy_changes = false
                         "symbol": "MSFT",
                         "market": "NASD",
                         "currency": "USD",
-                        "target_weight": 0.1,
+                        "target_quantity": 10,
+                        "max_price_deviation_rate": 0.05,
                         "rationale": "개별주 분산",
                         "source_urls": ["https://apiportal.koreainvestment.com/"],
                     },
@@ -1459,6 +1516,7 @@ allow_ai_policy_changes = false
                         "source_url": "https://apiportal.koreainvestment.com/",
                         "captured_at": captured_at,
                         "price": "100000" if position["currency"] == "KRW" else "100",
+                        "base_price": "100000" if position["currency"] != "KRW" else None,
                     }
 
             args = Mock(

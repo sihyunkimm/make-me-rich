@@ -230,6 +230,14 @@ class SnapshotStore:
                     side TEXT NOT NULL,
                     quantity INTEGER NOT NULL,
                     limit_price TEXT NOT NULL,
+                    reference_price TEXT,
+                    minimum_price TEXT,
+                    maximum_price TEXT,
+                    max_price_deviation_rate REAL,
+                    last_checked_price TEXT,
+                    price_check_status TEXT,
+                    price_checked_at TEXT,
+                    price_check_reason TEXT,
                     broker_order_number TEXT,
                     submitted_at TEXT,
                     FOREIGN KEY (order_plan_id) REFERENCES order_plans(id)
@@ -265,6 +273,38 @@ class SnapshotStore:
             if "cancellation_requested_at" not in order_columns:
                 connection.execute(
                     "ALTER TABLE broker_orders ADD COLUMN cancellation_requested_at TEXT"
+                )
+            if "reference_price" not in order_columns:
+                connection.execute(
+                    "ALTER TABLE broker_orders ADD COLUMN reference_price TEXT"
+                )
+            if "minimum_price" not in order_columns:
+                connection.execute(
+                    "ALTER TABLE broker_orders ADD COLUMN minimum_price TEXT"
+                )
+            if "maximum_price" not in order_columns:
+                connection.execute(
+                    "ALTER TABLE broker_orders ADD COLUMN maximum_price TEXT"
+                )
+            if "max_price_deviation_rate" not in order_columns:
+                connection.execute(
+                    "ALTER TABLE broker_orders ADD COLUMN max_price_deviation_rate REAL"
+                )
+            if "last_checked_price" not in order_columns:
+                connection.execute(
+                    "ALTER TABLE broker_orders ADD COLUMN last_checked_price TEXT"
+                )
+            if "price_check_status" not in order_columns:
+                connection.execute(
+                    "ALTER TABLE broker_orders ADD COLUMN price_check_status TEXT"
+                )
+            if "price_checked_at" not in order_columns:
+                connection.execute(
+                    "ALTER TABLE broker_orders ADD COLUMN price_checked_at TEXT"
+                )
+            if "price_check_reason" not in order_columns:
+                connection.execute(
+                    "ALTER TABLE broker_orders ADD COLUMN price_check_reason TEXT"
                 )
 
     def save_balance(
@@ -750,8 +790,10 @@ class SnapshotStore:
                         """
                         INSERT INTO broker_orders (
                             order_plan_id, idempotency_key, created_at, state,
-                            symbol, market, currency, side, quantity, limit_price
-                        ) VALUES (?, ?, ?, 'RISK_APPROVED', ?, ?, ?, ?, ?, ?)
+                            symbol, market, currency, side, quantity, limit_price,
+                            reference_price, minimum_price, maximum_price,
+                            max_price_deviation_rate
+                        ) VALUES (?, ?, ?, 'RISK_APPROVED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             order_plan_id,
@@ -763,6 +805,10 @@ class SnapshotStore:
                             str(order["side"]),
                             int(order["quantity"]),
                             str(order["limit_price"]),
+                            str(order["reference_price"]),
+                            str(order["minimum_price"]),
+                            str(order["maximum_price"]),
+                            float(order["max_price_deviation_rate"]),
                         ),
                     )
                 except (KeyError, TypeError, ValueError, sqlite3.IntegrityError) as exc:
@@ -915,6 +961,55 @@ class SnapshotStore:
                 states,
             ).fetchall()
         return [self._row_to_broker_order(row) for row in rows]
+
+    def record_order_price_check(
+        self,
+        order_id: int,
+        *,
+        allowed: bool,
+        current_price: str | None,
+        reason: str | None,
+    ) -> dict[str, Any]:
+        self.initialize()
+        timestamp = datetime.now(timezone.utc)
+        status = "ALLOWED" if allowed else "BLOCKED"
+        with self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE broker_orders
+                SET last_checked_price = ?, price_check_status = ?,
+                    price_checked_at = ?, price_check_reason = ?
+                WHERE id = ? AND state = 'RISK_APPROVED'
+                """,
+                (
+                    current_price,
+                    status,
+                    timestamp.isoformat(),
+                    reason,
+                    order_id,
+                ),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("가격 확인을 기록할 승인 대기 주문이 없습니다.")
+            self._insert_audit_event(
+                connection,
+                "order.price_checked",
+                "broker_order",
+                order_id,
+                {
+                    "status": status,
+                    "current_price": current_price,
+                    "reason": reason,
+                },
+                timestamp,
+            )
+            row = connection.execute(
+                "SELECT * FROM broker_orders WHERE id = ?",
+                (order_id,),
+            ).fetchone()
+        if not row:
+            raise RuntimeError("가격 확인을 기록한 주문을 읽을 수 없습니다.")
+        return self._row_to_broker_order(row)
 
     def transition_order(
         self,
@@ -1413,6 +1508,14 @@ class SnapshotStore:
             "side": row["side"],
             "quantity": row["quantity"],
             "limit_price": row["limit_price"],
+            "reference_price": row["reference_price"],
+            "minimum_price": row["minimum_price"],
+            "maximum_price": row["maximum_price"],
+            "max_price_deviation_rate": row["max_price_deviation_rate"],
+            "last_checked_price": row["last_checked_price"],
+            "price_check_status": row["price_check_status"],
+            "price_checked_at": row["price_checked_at"],
+            "price_check_reason": row["price_check_reason"],
             "broker_order_number": row["broker_order_number"],
             "broker_order_org_number": row["broker_order_org_number"],
             "submitted_at": row["submitted_at"],

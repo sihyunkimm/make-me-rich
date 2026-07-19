@@ -121,8 +121,8 @@ class RiskEngine:
         for allocation in allocations:
             symbol = str(allocation.get("symbol") or "-")
             weight = self._number(allocation, "target_weight")
-            if not 0 <= weight <= 1:
-                raise RiskPolicyError(f"{symbol}의 target_weight는 0과 1 사이여야 합니다.")
+            if weight < 0:
+                raise RiskPolicyError(f"{symbol}의 target_weight는 0 이상이어야 합니다.")
             allocation_total += weight
             if weight > self.policy.max_position_weight:
                 violations.append(
@@ -142,6 +142,13 @@ class RiskEngine:
                     )
 
         cash_weight = self._number(plan, "cash_weight")
+        if not 0 <= cash_weight <= 1:
+            violations.append(
+                RiskViolation(
+                    "cash_weight_range",
+                    "목표 수량의 평가금액이 계좌 총자산을 초과합니다.",
+                )
+            )
         if not math.isclose(allocation_total + cash_weight, 1.0, abs_tol=0.0001):
             violations.append(RiskViolation("allocation_total", "목표 비중과 현금 비중의 합이 100%가 아닙니다."))
         if cash_weight < self.policy.min_cash_weight:
@@ -200,7 +207,14 @@ def build_proposal_risk_plan(
         str(position.get("pdno")): position
         for position in snapshot.get("positions") or []
     }
+    try:
+        total_value = float(snapshot.get("total_evaluation_amount") or 0)
+    except (TypeError, ValueError) as exc:
+        raise RiskPolicyError("총 평가금액이 숫자가 아닙니다.") from exc
+    if total_value <= 0:
+        raise RiskPolicyError("총 평가금액이 0보다 커야 목표 수량을 평가할 수 있습니다.")
     allocations = []
+    allocation_total = 0.0
     for proposed in proposal.get("allocations") or []:
         symbol = str(proposed.get("symbol") or "")
         position = positions.get(symbol)
@@ -208,19 +222,48 @@ def build_proposal_risk_plan(
             raise RiskPolicyError(f"제안 종목을 계좌에서 찾을 수 없습니다: {symbol or '-'}")
         market = str(position.get("market") or "UNKNOWN")
         quote_age = _quote_age_minutes(position, current_time)
+        market_data = position.get("market_data") or {}
+        raw_base_price = (
+            market_data.get("price")
+            if str(position.get("currency") or "KRW") == "KRW"
+            else market_data.get("base_price")
+        )
+        try:
+            base_price = float(raw_base_price)
+        except (TypeError, ValueError) as exc:
+            raise RiskPolicyError(
+                f"{symbol}의 원화 환산 주당 가격이 없습니다."
+            ) from exc
+        if base_price <= 0:
+            raise RiskPolicyError(
+                f"{symbol}의 원화 환산 주당 가격이 0보다 커야 합니다."
+            )
+        target_quantity = proposed.get("target_quantity")
+        if (
+            isinstance(target_quantity, bool)
+            or not isinstance(target_quantity, int)
+            or target_quantity < 0
+        ):
+            raise RiskPolicyError(f"{symbol}의 목표 수량이 올바르지 않습니다.")
+        target_weight = base_price * target_quantity / total_value
+        allocation_total += target_weight
         allocations.append(
             {
                 "symbol": symbol,
                 "country": MARKET_COUNTRIES.get(market, "UNKNOWN"),
                 "currency": str(position.get("currency") or "UNKNOWN"),
-                "target_weight": proposed.get("target_weight"),
+                "target_weight": target_weight,
+                "target_quantity": target_quantity,
+                "max_price_deviation_rate": proposed.get(
+                    "max_price_deviation_rate"
+                ),
                 "quote_age_minutes": quote_age,
             }
         )
     return {
         "evaluation_scope": "proposal",
         "allocations": allocations,
-        "cash_weight": proposal.get("cash_weight"),
+        "cash_weight": 1.0 - allocation_total,
         "all_sources_attributed": all(
             bool(item.get("source_urls")) for item in proposal.get("allocations") or []
         ),

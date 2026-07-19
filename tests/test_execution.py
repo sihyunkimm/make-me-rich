@@ -12,7 +12,7 @@ from make_me_rich.execution import (
 
 
 class OrderDraftTests(unittest.TestCase):
-    def test_builds_limit_order_from_approved_target_weight(self):
+    def test_builds_limit_order_from_approved_target_quantity(self):
         snapshot = {
             "id": 4,
             "total_evaluation_amount": "1000000",
@@ -30,12 +30,11 @@ class OrderDraftTests(unittest.TestCase):
         approval = {
             "id": 3,
             "analysis_id": 2,
-            "proposal": {
-                "cash_weight": 0.3,
-                "allocations": [
-                    {"symbol": "005930", "target_weight": 0.7}
-                ],
-            },
+            "proposal": {"allocations": [{
+                "symbol": "005930",
+                "target_quantity": 10,
+                "max_price_deviation_rate": 0.05,
+            }]},
         }
 
         draft = build_order_draft(snapshot, approval)
@@ -47,9 +46,11 @@ class OrderDraftTests(unittest.TestCase):
         self.assertEqual(8, order["quantity"])
         self.assertEqual(10, order["target_quantity"])
         self.assertEqual("70000", order["limit_price"])
+        self.assertEqual("66500.00", order["minimum_price"])
+        self.assertEqual("73500.00", order["maximum_price"])
         self.assertEqual(64, len(order["idempotency_key"]))
 
-    def test_omitted_position_is_planned_as_full_sale(self):
+    def test_omitted_holding_is_blocked_instead_of_sold(self):
         snapshot = {
             "id": 4,
             "total_evaluation_amount": "1000000",
@@ -64,53 +65,43 @@ class OrderDraftTests(unittest.TestCase):
         }
         approval = {"id": 3, "proposal": {"allocations": []}}
 
-        order = build_order_draft(snapshot, approval)["orders"][0]
+        draft = build_order_draft(snapshot, approval)
 
-        self.assertEqual("SELL", order["side"])
-        self.assertEqual(2, order["quantity"])
-        self.assertEqual(0, order["target_quantity"])
+        self.assertEqual("BLOCKED", draft["status"])
+        self.assertEqual([], draft["orders"])
+        self.assertIn("목표 수량을 명시", draft["blockers"][0])
 
-    def test_positive_target_below_one_share_blocks_the_draft(self):
+    def test_explicit_zero_target_plans_a_full_sale(self):
         snapshot = {
             "id": 4,
-            "total_evaluation_amount": "9969960",
+            "total_evaluation_amount": "1000000",
             "positions": [
                 {
                     "pdno": "005930",
-                    "hldg_qty": "1",
+                    "hldg_qty": "2",
                     "market": "KRX",
                     "currency": "KRW",
-                    "market_data": {"price": "255000"},
-                },
-                {
-                    "pdno": "AAPL",
-                    "hldg_qty": "0",
-                    "market": "NASD",
-                    "currency": "USD",
-                    "market_data": {"price": "333.74", "base_price": "496872.112"},
+                    "market_data": {"price": "70000"},
                 },
             ],
         }
         approval = {
             "analysis_id": 20,
             "proposal": {
-                "cash_weight": 0.98,
-                "allocations": [
-                    {"symbol": "005930", "target_weight": 0.01},
-                    {"symbol": "AAPL", "target_weight": 0.01},
-                ],
+                "allocations": [{
+                    "symbol": "005930",
+                    "target_quantity": 0,
+                    "max_price_deviation_rate": 0.03,
+                }],
             },
         }
 
         draft = build_order_draft(snapshot, approval)
 
-        self.assertEqual("BLOCKED", draft["status"])
-        self.assertEqual([], draft["orders"])
-        blockers = " ".join(draft["blockers"])
-        self.assertIn("005930 목표 비중 1.00%", blockers)
-        self.assertIn("최소 2.56%", blockers)
-        self.assertIn("AAPL 목표 비중 1.00%", blockers)
-        self.assertIn("최소 4.98%", blockers)
+        order = draft["orders"][0]
+        self.assertEqual("SELL", order["side"])
+        self.assertEqual(2, order["quantity"])
+        self.assertEqual(0, order["target_quantity"])
 
     def test_overseas_position_is_blocked_without_base_currency_valuation(self):
         snapshot = {
@@ -128,7 +119,11 @@ class OrderDraftTests(unittest.TestCase):
         approval = {
             "id": 3,
             "proposal": {
-                "allocations": [{"symbol": "AAPL", "target_weight": 0.1}]
+                "allocations": [{
+                    "symbol": "AAPL",
+                    "target_quantity": 1,
+                    "max_price_deviation_rate": 0.05,
+                }]
             },
         }
 
@@ -157,7 +152,11 @@ class OrderDraftTests(unittest.TestCase):
             "id": 3,
             "analysis_id": 2,
             "proposal": {
-                "allocations": [{"symbol": "AAPL", "target_weight": 0.5}]
+                "allocations": [{
+                    "symbol": "AAPL",
+                    "target_quantity": 5,
+                    "max_price_deviation_rate": 0.05,
+                }]
             },
         }
 
@@ -169,6 +168,8 @@ class OrderDraftTests(unittest.TestCase):
         self.assertEqual(3, order["quantity"])
         self.assertEqual(5, order["target_quantity"])
         self.assertEqual("200", order["limit_price"])
+        self.assertEqual("190.00", order["minimum_price"])
+        self.assertEqual("210.00", order["maximum_price"])
         self.assertEqual("USD", order["currency"])
         self.assertEqual("300000", order["base_price"])
         self.assertEqual("KRW", order["base_currency"])
@@ -193,7 +194,11 @@ class OrderDraftTests(unittest.TestCase):
         approval = {
             "id": 3,
             "proposal": {
-                "allocations": [{"symbol": "AAPL", "target_weight": 0.1}]
+                "allocations": [{
+                    "symbol": "AAPL",
+                    "target_quantity": 1,
+                    "max_price_deviation_rate": 0.05,
+                }]
             },
         }
 
@@ -250,7 +255,11 @@ class OrderDraftTests(unittest.TestCase):
             "id": 3,
             "analysis_id": 2,
             "proposal": {
-                "allocations": [{"symbol": "005930", "target_weight": 0.1}]
+                "allocations": [{
+                    "symbol": "005930",
+                    "target_quantity": 1,
+                    "max_price_deviation_rate": 0.05,
+                }]
             },
         }
 
@@ -295,7 +304,11 @@ class OrderDraftTests(unittest.TestCase):
         approval = {
             "id": 3,
             "proposal": {
-                "allocations": [{"symbol": "005930", "target_weight": 0.1}]
+                "allocations": [{
+                    "symbol": "005930",
+                    "target_quantity": 1,
+                    "max_price_deviation_rate": 0.05,
+                }]
             },
         }
 
@@ -356,7 +369,11 @@ class OrderDraftTests(unittest.TestCase):
         approval = {
             "analysis_id": 2,
             "proposal": {
-                "allocations": [{"symbol": "005930", "target_weight": 0.1}]
+                "allocations": [{
+                    "symbol": "005930",
+                    "target_quantity": 1,
+                    "max_price_deviation_rate": 0.05,
+                }]
             },
         }
 

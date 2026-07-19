@@ -198,7 +198,11 @@ class DashboardHandlerTests(unittest.TestCase):
             ],
         }
         proposal = {
-            "allocations": [{"symbol": "AAPL", "target_weight": 0.1}]
+            "allocations": [{
+                "symbol": "AAPL",
+                "target_quantity": 1,
+                "max_price_deviation_rate": 0.05,
+            }]
         }
 
         with (
@@ -467,7 +471,6 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server.store.get_approval.return_value = {
             "id": 5,
             "proposal": {
-                "cash_weight": 0.99,
                 "allocations": [
                     {"symbol": "005930", "target_weight": 0.01}
                 ],
@@ -492,7 +495,62 @@ class DashboardHandlerTests(unittest.TestCase):
         self.assertEqual("BLOCKED", payload["status"])
         self.assertTrue(payload["revalidated"])
         self.assertEqual([], payload["plan"]["orders"])
-        self.assertIn("정수 주문", payload["plan"]["blockers"][0])
+        self.assertIn("이전 비중 형식", payload["plan"]["blockers"][0])
+
+    def test_latest_order_plan_preserves_ai_price_range_after_quote_change(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        stored_order = {
+            "symbol": "005930",
+            "name": "삼성전자",
+            "market": "KRX",
+            "currency": "KRW",
+            "side": "BUY",
+            "quantity": 1,
+            "current_quantity": 0,
+            "target_quantity": 1,
+            "limit_price": "100000",
+            "reference_price": "100000",
+            "minimum_price": "95000.00",
+            "maximum_price": "105000.00",
+            "max_price_deviation_rate": 0.05,
+        }
+        handler.server.store.latest_order_plan.return_value = {
+            "id": 5,
+            "approval_id": 5,
+            "snapshot_id": 4,
+            "status": "DRAFT",
+            "plan": {"status": "DRAFT", "orders": [stored_order], "blockers": []},
+        }
+        handler.server.store.execution_approval_for_plan.return_value = None
+        handler.server.store.get_approval.return_value = {
+            "id": 5,
+            "proposal": {
+                "allocations": [{
+                    "symbol": "005930",
+                    "target_quantity": 1,
+                    "max_price_deviation_rate": 0.05,
+                }]
+            },
+        }
+        handler.server.store.get_snapshot.return_value = {
+            "id": 4,
+            "total_evaluation_amount": "1000000",
+            "positions": [{
+                "pdno": "005930",
+                "prdt_name": "삼성전자",
+                "hldg_qty": "0",
+                "market": "KRX",
+                "currency": "KRW",
+                "market_data": {"price": "102000"},
+            }],
+        }
+
+        payload = handler._latest_order_plan_payload()
+
+        self.assertEqual("DRAFT", payload["status"])
+        self.assertEqual("100000", payload["plan"]["orders"][0]["reference_price"])
+        self.assertEqual("95000.00", payload["plan"]["orders"][0]["minimum_price"])
 
     def test_latest_execution_approval_route_returns_store_result(self):
         handler = DashboardHandler.__new__(DashboardHandler)
@@ -585,7 +643,7 @@ class DashboardHandlerTests(unittest.TestCase):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.server = Mock()
         captured_at = datetime.now(timezone.utc).isoformat()
-        proposal = {"status": "proposed", "cash_weight": 1.0, "allocations": []}
+        proposal = {"status": "proposed", "allocations": []}
         handler.server.store.latest_analysis.return_value = {
             "id": 7,
             "snapshot_id": 4,
@@ -595,6 +653,7 @@ class DashboardHandlerTests(unittest.TestCase):
             "id": 4,
             "captured_at": captured_at,
             "environment": "paper",
+            "total_evaluation_amount": "1000000",
             "domestic_evaluation_amount": "10000000",
             "overseas_evaluation_amount": "390764500",
             "positions": [
@@ -685,7 +744,11 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server = Mock()
         proposal = {
             "status": "proposed",
-            "allocations": [{"symbol": "AAPL", "target_weight": 0.1}],
+            "allocations": [{
+                "symbol": "AAPL",
+                "target_quantity": 1,
+                "max_price_deviation_rate": 0.05,
+            }],
         }
         draft = {
             "status": "BLOCKED",
@@ -800,7 +863,20 @@ class DashboardHandlerTests(unittest.TestCase):
             "approval_id": 3,
             "snapshot_id": 4,
             "status": "DRAFT",
-            "plan": {"orders": [{"symbol": "005930"}]},
+            "plan": {"orders": [{
+                "symbol": "005930",
+                "market": "KRX",
+                "currency": "KRW",
+                "side": "BUY",
+                "quantity": 1,
+                "current_quantity": 0,
+                "target_quantity": 1,
+                "limit_price": "100000",
+                "reference_price": "100000",
+                "minimum_price": "95000.00",
+                "maximum_price": "105000.00",
+                "max_price_deviation_rate": 0.05,
+            }]},
         }
         reference_snapshot = {
             "id": 4,
@@ -833,14 +909,30 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server.store.order_submission_control.return_value = {
             "orders_enabled": True
         }
-        handler.server.store.get_approval.return_value = {"proposal": {}}
+        handler.server.store.get_approval.return_value = {
+            "proposal": {
+                "allocations": [{
+                    "symbol": "005930",
+                    "target_quantity": 1,
+                    "max_price_deviation_rate": 0.05,
+                }]
+            }
+        }
         handler.server.store.approve_execution.return_value = {"id": 6}
 
         with patch(
             "make_me_rich.dashboard.build_order_draft",
             return_value={
                 "status": "DRAFT",
-                "orders": [{"symbol": "005930"}],
+                "orders": [{
+                    "symbol": "005930",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "side": "BUY",
+                    "quantity": 1,
+                    "current_quantity": 0,
+                    "target_quantity": 1,
+                }],
                 "blockers": [],
             },
         ):
@@ -848,7 +940,7 @@ class DashboardHandlerTests(unittest.TestCase):
 
         self.assertEqual({"id": 6}, approval)
         handler.server.store.approve_execution.assert_called_once_with(
-            5, 9, [{"symbol": "005930"}]
+            5, 9, handler.server.store.latest_order_plan.return_value["plan"]["orders"]
         )
 
     def test_execution_approval_rejects_a_saved_unexecutable_target(self):
@@ -885,14 +977,13 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server.store.get_approval.return_value = {
             "id": 5,
             "proposal": {
-                "cash_weight": 0.99,
                 "allocations": [
                     {"symbol": "005930", "target_weight": 0.01}
                 ],
             },
         }
 
-        with self.assertRaisesRegex(ValueError, "정수 주문.*005930"):
+        with self.assertRaisesRegex(ValueError, "수량 주문.*005930"):
             handler._approve_order_execution(5)
 
         handler.server.store.approve_execution.assert_not_called()
@@ -934,6 +1025,36 @@ class DashboardHandlerTests(unittest.TestCase):
                 handler._approve_order_execution(5)
 
         handler.server.store.approve_execution.assert_not_called()
+
+    def test_saved_price_range_must_match_ai_proposal(self):
+        approval = {
+            "proposal": {
+                "allocations": [{
+                    "symbol": "AAPL",
+                    "target_quantity": 1,
+                    "max_price_deviation_rate": 0.05,
+                }]
+            }
+        }
+        order = {
+            "symbol": "AAPL",
+            "limit_price": "200",
+            "reference_price": "200",
+            "minimum_price": "190.00",
+            "maximum_price": "210.00",
+            "max_price_deviation_rate": 0.05,
+        }
+
+        self.assertTrue(
+            DashboardHandler._stored_price_ranges_match_proposal(
+                [order], approval
+            )
+        )
+        self.assertFalse(
+            DashboardHandler._stored_price_ranges_match_proposal(
+                [{**order, "maximum_price": "220"}], approval
+            )
+        )
 
     def test_execution_approval_rejects_changed_account_state(self):
         handler = DashboardHandler.__new__(DashboardHandler)

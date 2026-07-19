@@ -112,7 +112,6 @@ ANALYSIS_SCHEMA = {
             "type": "object",
             "properties": {
                 "status": {"type": "string", "enum": ["none", "proposed"]},
-                "cash_weight": {"type": "number", "minimum": 0, "maximum": 1},
                 "allocations": {
                     "type": "array",
                     "items": {
@@ -121,7 +120,11 @@ ANALYSIS_SCHEMA = {
                             "symbol": {"type": "string"},
                             "market": {"type": "string"},
                             "currency": {"type": "string"},
-                            "target_weight": {
+                            "target_quantity": {
+                                "type": "integer",
+                                "minimum": 0,
+                            },
+                            "max_price_deviation_rate": {
                                 "type": "number",
                                 "minimum": 0,
                                 "maximum": 1,
@@ -136,7 +139,8 @@ ANALYSIS_SCHEMA = {
                             "symbol",
                             "market",
                             "currency",
-                            "target_weight",
+                            "target_quantity",
+                            "max_price_deviation_rate",
                             "rationale",
                             "source_urls",
                         ],
@@ -144,7 +148,7 @@ ANALYSIS_SCHEMA = {
                     },
                 },
             },
-            "required": ["status", "cash_weight", "allocations"],
+            "required": ["status", "allocations"],
             "additionalProperties": False,
         },
     },
@@ -269,8 +273,9 @@ class OllamaClient:
                 "final_checks": [
                     "copy symbol, market, and currency from the same input row",
                     "use only input source URLs",
-                    "every positive target_weight must be at least the row's minimum_whole_share_weight",
-                    "make allocation target_weight plus cash_weight equal exactly 1",
+                    "set an integer target_quantity for every selected or currently held symbol",
+                    "set max_price_deviation_rate for every allocation",
+                    "keep total target cost within account value and the risk cash reserve",
                     "return every required key even when its array is empty",
                 ],
             },
@@ -284,18 +289,18 @@ class OllamaClient:
                     "결정한다. 보유 주식이 없으면 이를 포지션 부재가 아니라 현금 100% 배분으로 해석한다. "
                     "analysis_mode가 initial_portfolio이면 보유 종목이 없다는 이유만으로 hold하지 않는다. "
                     "후보 종목별 시세와 출처가 있으면 risk_constraints를 지키는 첫 목표 포트폴리오를 구성하고 "
-                    "decision을 review, proposal.status를 proposed로 작성한다. 현금 계좌의 신규 목표 비중 합계는 "
-                    "max_daily_turnover를 넘지 않는다. proposal_required가 false이고 근거가 실제로 부족할 "
+                    "decision을 review, proposal.status를 proposed로 작성한다. 목표 수량에서 계산한 신규 투자액은 "
+                    "max_daily_turnover 한도를 넘지 않는다. proposal_required가 false이고 근거가 실제로 부족할 "
                     "때만 현금 배분 유지 여부를 판단해 decision을 hold로 하고 data_gaps에 명시한다. "
                     "연구 항목은 source가 명시된 내용만 근거로 사용하고 사실과 요약을 구분한다. "
                     "충분한 근거가 있을 때만 현재 보유 종목 또는 eligible_for_proposal이 true인 "
-                    "후보 종목에 한정한 목표 비중을 proposal로 제안한다. 입력에 없는 종목을 추가하지 "
+                    "후보 종목에 한정한 최종 보유 목표 수량을 proposal로 제안한다. 입력에 없는 종목을 추가하지 "
                     "않는다. risk_constraints.require_source_attribution이 true이면 각 제안은 "
                     "입력에 있는 source URL을 근거로 포함한다. "
                     "제안이 없으면 proposal.status를 none, allocations를 빈 배열로 작성한다. "
                     "risk_feedback이 있으면 이전 제안이 사전 검사에서 막힌 이유다. 같은 위반을 반복하지 말고 "
-                    "risk_constraints 안에서 목표 비중과 현금 비중을 수정한 새 제안을 작성한다. "
-                    "proposal은 주문이 아니며 매수·매도 수량이나 주문 유형을 생성하지 않는다. "
+                    "risk_constraints 안에서 목표 수량과 허용 가격 변동률을 수정한 새 제안을 작성한다. "
+                    "proposal은 주문이 아니며 목표 보유 수량만 제안한다. 매수·매도 증감 수량이나 주문 유형을 생성하지 않는다. "
                     "proposal_required가 false일 때만 근거가 실제로 부족하면 hold를 선택할 수 있다. "
                     "결과는 한국어로 작성한다."
         )
@@ -312,29 +317,30 @@ class OllamaClient:
             "When risk_constraints.require_source_attribution is true, every allocation "
             "must include at least one verified source URL. "
             "A quote_status of deferred_until_selected means the symbol is still eligible; "
-            "its live quote will be fetched automatically if selected. "
+            "its live quote will be fetched automatically if selected and you will be "
+            "asked once more to finalize its quantity using that refreshed quote. "
             "Never put cash, deposits, settlement products, or any symbol outside that "
-            "list in allocations; express uninvested money through cash_weight instead. "
-            "For request_mode=default, choose cash_weight first at or above "
-            "risk_constraints.min_cash_weight, then distribute exactly (1 - cash_weight) "
-            "across allocations. cash_weight is the target cash allocation, not the current "
-            "account cash weight. Do not add current cash_weight on top of allocations "
-            "totaling 1. "
+            "list in allocations. Decide the final whole-share target_quantity for each "
+            "selected symbol. Include every currently held symbol even when intentionally "
+            "selling it; use target_quantity 0 to request a full sale. The application "
+            "derives portfolio weights and remaining cash from quantities and KRW prices. "
+            "Keep total target cost within total_evaluation_amount_krw and leave at least "
+            "risk_constraints.min_cash_weight as derived cash. "
             "Treat percentages, asset-class shares, and per-position maximums stated in "
             "user_request and user_request_constraints as constraints for that request. "
             "If user_request_constraints includes target_buckets, choose eligible input "
-            "symbols that best match each bucket and keep every listed target_weight. "
-            "If target_bucket_weight_sum is 1, cash_weight must be 0. "
+            "symbols that best match each bucket and choose whole-share quantities whose "
+            "derived values approximate every listed target_weight. "
             "If it includes max_individual_stock_weight, every ordinary stock allocation "
             "must be at or below that weight. If it includes minimum_individual_stock_count, "
             "include at least that many distinct ordinary stock symbols. Never duplicate "
-            "an allocation symbol. Every positive target_weight must be at least that "
-            "symbol row's minimum_whole_share_weight so the target buys one whole share. "
-            "If that minimum conflicts with a requested per-position maximum, exclude the "
-            "symbol and choose another eligible symbol. If the user asks to hold a "
+            "an allocation symbol. For each allocation independently choose a "
+            "max_price_deviation_rate between 0 and 1. It is the maximum acceptable "
+            "upward or downward move from the supplied current_price before submission. "
+            "If the user asks to hold a "
             "cash-like share through an ETF or another security, represent it once as an "
-            "allocation, not again as cash_weight. Before responding, verify that all "
-            "allocation weights plus cash_weight equal exactly 1. If proposal_required "
+            "allocation. Before responding, verify that quantities are integers, every "
+            "holding is explicit, and every allocation has a price deviation rate. If proposal_required "
             "is true, the task is not complete until proposal.status is proposed and "
             "allocations contains a valid target portfolio. Available KIS quotes are "
             "sufficient for a basic allocation proposal; report remaining data gaps "
@@ -369,8 +375,6 @@ class OllamaClient:
         except json.JSONDecodeError as exc:
             raise OllamaApiError("Ollama가 유효한 분석 JSON을 반환하지 않았습니다.") from exc
         self._normalize_proposal_instruments(result, allowed_positions)
-        if request_mode == "default":
-            self._normalize_default_proposal_weights(result, risk_constraints or {})
         self._validate_analysis_result(
             result,
             snapshot,
@@ -509,8 +513,8 @@ class OllamaClient:
                 base_price_krw = float(base_price or 0)
             except (TypeError, ValueError):
                 base_price_krw = 0
-            minimum_weight = (
-                base_price_krw / total_value
+            maximum_quantity = (
+                math.floor(total_value / base_price_krw)
                 if base_price_krw > 0 and total_value > 0
                 else None
             )
@@ -529,7 +533,7 @@ class OllamaClient:
                     ),
                     str(market_data.get("price") or ""),
                     str(base_price or ""),
-                    minimum_weight,
+                    maximum_quantity,
                     str(market_data.get("change_rate") or ""),
                     source_indexes.get(source_url),
                     str(market_data.get("quote_status") or "current"),
@@ -558,7 +562,7 @@ class OllamaClient:
                 "evaluation_amount_krw",
                 "current_price",
                 "base_price_krw",
-                "minimum_whole_share_weight",
+                "maximum_affordable_quantity",
                 "change_rate",
                 "source_index",
                 "quote_status",
@@ -593,65 +597,6 @@ class OllamaClient:
                 or any(not isinstance(url, str) for url in source_urls)
             ):
                 allocation["source_urls"] = [source_url]
-
-    @staticmethod
-    def _normalize_default_proposal_weights(
-        result: Any, risk_constraints: dict[str, Any]
-    ) -> None:
-        if not isinstance(result, dict):
-            return
-        proposal = result.get("proposal")
-        if not isinstance(proposal, dict) or proposal.get("status") != "proposed":
-            return
-        allocations = proposal.get("allocations")
-        cash_weight = proposal.get("cash_weight")
-        if (
-            not isinstance(allocations, list)
-            or not allocations
-            or isinstance(cash_weight, bool)
-            or not isinstance(cash_weight, (int, float))
-            or not 0 <= cash_weight < 1
-        ):
-            return
-
-        weights = []
-        for allocation in allocations:
-            weight = allocation.get("target_weight") if isinstance(allocation, dict) else None
-            if (
-                isinstance(weight, bool)
-                or not isinstance(weight, (int, float))
-                or not 0 <= weight <= 1
-            ):
-                return
-            weights.append(float(weight))
-        allocation_total = math.fsum(weights)
-        if allocation_total <= 0 or math.isclose(
-            allocation_total + float(cash_weight), 1.0, abs_tol=0.0001
-        ):
-            return
-
-        minimum_cash = risk_constraints.get("min_cash_weight", 0)
-        if (
-            isinstance(minimum_cash, bool)
-            or not isinstance(minimum_cash, (int, float))
-            or not 0 <= minimum_cash < 1
-        ):
-            minimum_cash = 0
-        normalized_cash = max(1.0 - allocation_total, float(minimum_cash))
-        normalized_cash = min(normalized_cash, 1.0)
-        investable_weight = 1.0 - normalized_cash
-        if math.isclose(allocation_total, investable_weight, abs_tol=0.0001):
-            proposal["cash_weight"] = normalized_cash
-            return
-        normalized_total = 0.0
-        for index, (allocation, weight) in enumerate(zip(allocations, weights)):
-            if index == len(allocations) - 1:
-                normalized_weight = investable_weight - normalized_total
-            else:
-                normalized_weight = investable_weight * weight / allocation_total
-                normalized_total += normalized_weight
-            allocation["target_weight"] = normalized_weight
-        proposal["cash_weight"] = normalized_cash
 
     @staticmethod
     def _validate_analysis_result(
@@ -728,18 +673,12 @@ class OllamaClient:
             "proposed",
         }:
             raise OllamaApiError("Ollama 분석 proposal 형식이 올바르지 않습니다.")
-        cash_weight = proposal.get("cash_weight")
         allocations = proposal.get("allocations")
-        if (
-            isinstance(cash_weight, bool)
-            or not isinstance(cash_weight, (int, float))
-            or not 0 <= cash_weight <= 1
-            or not isinstance(allocations, list)
-        ):
-            raise OllamaApiError("Ollama 분석 proposal 비중 형식이 올바르지 않습니다.")
+        if not isinstance(allocations, list):
+            raise OllamaApiError("Ollama 분석 proposal 수량 형식이 올바르지 않습니다.")
         if proposal["status"] == "none":
             if allocations:
-                raise OllamaApiError("제안 없음 proposal에는 목표 비중을 포함할 수 없습니다.")
+                raise OllamaApiError("제안 없음 proposal에는 목표 수량을 포함할 수 없습니다.")
             return
         if not allocations:
             raise OllamaApiError("목표 포트폴리오 제안이 비어 있습니다.")
@@ -761,23 +700,31 @@ class OllamaClient:
             and position["market_data"].get("source_url")
         )
         symbols: set[str] = set()
-        total_weight = float(cash_weight)
         for allocation in allocations:
             if not isinstance(allocation, dict):
                 raise OllamaApiError("Ollama 분석 allocation 형식이 올바르지 않습니다.")
             symbol = str(allocation.get("symbol") or "")
-            weight = allocation.get("target_weight")
+            target_quantity = allocation.get("target_quantity")
+            deviation_rate = allocation.get("max_price_deviation_rate")
             source_urls = allocation.get("source_urls")
             if symbol not in eligible_positions:
                 raise OllamaApiError(f"허용된 투자 후보가 아닌 제안입니다: {symbol or '-'}")
             if symbol in symbols:
                 raise OllamaApiError(f"목표 포트폴리오에 종목이 중복됐습니다: {symbol}")
             if (
-                isinstance(weight, bool)
-                or not isinstance(weight, (int, float))
-                or not 0 <= weight <= 1
+                isinstance(target_quantity, bool)
+                or not isinstance(target_quantity, int)
+                or target_quantity < 0
             ):
-                raise OllamaApiError(f"{symbol} 목표 비중이 올바르지 않습니다.")
+                raise OllamaApiError(f"{symbol} 목표 수량이 0 이상의 정수가 아닙니다.")
+            if (
+                isinstance(deviation_rate, bool)
+                or not isinstance(deviation_rate, (int, float))
+                or not 0 <= deviation_rate <= 1
+            ):
+                raise OllamaApiError(
+                    f"{symbol} 허용 가격 변동률이 0과 1 사이가 아닙니다."
+                )
             if not isinstance(allocation.get("market"), str) or not isinstance(
                 allocation.get("currency"), str
             ):
@@ -797,10 +744,16 @@ class OllamaClient:
             if require_source_attribution and not source_urls:
                 raise OllamaApiError(f"{symbol} 제안에 확인되지 않은 출처가 있습니다.")
             symbols.add(symbol)
-            total_weight += float(weight)
-
-        if abs(total_weight - 1.0) > 0.0001:
-            raise OllamaApiError("목표 비중과 현금 비중의 합이 100%가 아닙니다.")
+        held_symbols = {
+            symbol
+            for symbol, position in eligible_positions.items()
+            if float(position.get("hldg_qty") or 0) != 0
+        }
+        missing_holdings = sorted(held_symbols - symbols)
+        if missing_holdings:
+            raise OllamaApiError(
+                "보유 종목의 목표 수량이 빠졌습니다: " + ", ".join(missing_holdings)
+            )
 
     @staticmethod
     def _validate_user_request_constraints(
@@ -819,7 +772,15 @@ class OllamaClient:
             str(position.get("pdno") or ""): position
             for position in snapshot.get("positions") or []
         }
+        allocation_weights, one_share_weights = (
+            OllamaClient._proposal_allocation_weights(
+                allocations,
+                positions,
+                snapshot.get("total_evaluation_amount"),
+            )
+        )
         bucket_weights: dict[str, float] = {}
+        bucket_tolerances: dict[str, float] = {}
         allocation_buckets: dict[str, str] = {}
         for allocation in allocations:
             if not isinstance(allocation, dict):
@@ -830,9 +791,14 @@ class OllamaClient:
                 positions.get(symbol, {}),
             )
             allocation_buckets[symbol] = bucket
-            bucket_weights[bucket] = bucket_weights.get(bucket, 0.0) + float(
-                allocation.get("target_weight") or 0
-            )
+            if symbol in allocation_weights:
+                bucket_weights[bucket] = (
+                    bucket_weights.get(bucket, 0.0) + allocation_weights[symbol]
+                )
+                bucket_tolerances[bucket] = (
+                    bucket_tolerances.get(bucket, 0.0)
+                    + one_share_weights.get(symbol, 0.0)
+                )
 
         for target in constraints.get("target_buckets") or []:
             bucket = str(target.get("bucket") or "")
@@ -843,8 +809,16 @@ class OllamaClient:
                 or not bucket
             ):
                 continue
+            bucket_symbols = [
+                symbol
+                for symbol, allocation_bucket in allocation_buckets.items()
+                if allocation_bucket == bucket
+            ]
+            if any(symbol not in allocation_weights for symbol in bucket_symbols):
+                continue
             actual = bucket_weights.get(bucket, 0.0)
-            if abs(actual - float(target_weight)) > 0.0001:
+            tolerance = max(0.0001, bucket_tolerances.get(bucket, 0.0))
+            if abs(actual - float(target_weight)) > tolerance:
                 raise OllamaApiError(
                     f"{OllamaClient._bucket_label(bucket)} 목표 비중이 요청과 다릅니다: "
                     f"요청 {float(target_weight):.2%}, 제안 {actual:.2%}"
@@ -856,7 +830,9 @@ class OllamaClient:
                 symbol = str(allocation.get("symbol") or "")
                 if allocation_buckets.get(symbol) != "individual_stocks":
                     continue
-                weight = float(allocation.get("target_weight") or 0)
+                if symbol not in allocation_weights:
+                    continue
+                weight = allocation_weights[symbol]
                 if weight > float(cap) + 0.0001:
                     raise OllamaApiError(
                         f"{symbol} 개별주 목표 비중 {weight:.2%}가 요청 한도 "
@@ -880,6 +856,40 @@ class OllamaClient:
                     "현재 보유 종목이 요청한 자산군에 포함되지 않았습니다: "
                     + ", ".join(missing)
                 )
+
+    @staticmethod
+    def _proposal_allocation_weights(
+        allocations: list[dict[str, Any]],
+        positions: dict[str, dict[str, Any]],
+        total_value: Any,
+    ) -> tuple[dict[str, float], dict[str, float]]:
+        try:
+            total = float(total_value or 0)
+        except (TypeError, ValueError):
+            return {}, {}
+        if total <= 0:
+            return {}, {}
+        weights: dict[str, float] = {}
+        one_share_weights: dict[str, float] = {}
+        for allocation in allocations:
+            symbol = str(allocation.get("symbol") or "")
+            position = positions.get(symbol, {})
+            market_data = position.get("market_data") or {}
+            raw_price = (
+                market_data.get("price")
+                if str(position.get("currency") or "KRW") == "KRW"
+                else market_data.get("base_price")
+            )
+            try:
+                price = float(raw_price or 0)
+                quantity = int(allocation.get("target_quantity"))
+            except (TypeError, ValueError):
+                continue
+            if price <= 0 or quantity < 0:
+                continue
+            one_share_weights[symbol] = price / total
+            weights[symbol] = price * quantity / total
+        return weights, one_share_weights
 
     @staticmethod
     def _allocation_bucket(symbol: str, position: dict[str, Any]) -> str:

@@ -467,6 +467,25 @@ def _refresh_proposal_market_context(
     return refreshed
 
 
+def _proposal_uses_deferred_quote(
+    snapshot: dict[str, Any],
+    proposal: dict[str, Any],
+) -> bool:
+    selected = {
+        str(allocation.get("symbol") or "")
+        for allocation in proposal.get("allocations") or []
+    }
+    return any(
+        str(position.get("pdno") or "") in selected
+        and (
+            (position.get("market_data") or {}).get("quote_status")
+            == "deferred_until_selected"
+            or not (position.get("market_data") or {}).get("price")
+        )
+        for position in snapshot.get("positions") or []
+    )
+
+
 def _run_shadow(
     args: argparse.Namespace,
     user_request: str = "",
@@ -520,6 +539,7 @@ def _run_shadow(
             proposal = analysis["result"].get("proposal", {})
             if proposal.get("status") != "proposed":
                 break
+            used_deferred_quote = _proposal_uses_deferred_quote(snapshot, proposal)
             store.update_operation(
                 operation_id, "enriching_market_data", snapshot_id=snapshot["id"]
             )
@@ -542,11 +562,26 @@ def _run_shadow(
                 analysis_id=analysis_id,
             )
             evaluation = store.latest_risk_evaluation()
-            if evaluation and evaluation["passed"]:
+            if evaluation and evaluation["passed"] and not used_deferred_quote:
                 break
             if attempt == 1:
+                if used_deferred_quote:
+                    raise OllamaApiError(
+                        "AI가 현재가 없는 후보를 다시 선택해 목표 수량을 확정할 수 없습니다."
+                    )
                 break
             violations = evaluation.get("violations", []) if evaluation else []
+            if used_deferred_quote:
+                violations = [
+                    *violations,
+                    {
+                        "code": "quantity_after_quote_refresh",
+                        "message": (
+                            "선택 종목의 현재가와 원화 환산 가격을 새로 가져왔습니다. "
+                            "갱신된 가격으로 목표 수량과 허용 가격 변동률을 다시 판단하세요."
+                        ),
+                    },
+                ]
             store.update_operation(operation_id, "revising_analysis")
             analysis_id, analysis = _save_analysis(
                 store,
@@ -674,6 +709,7 @@ def _run_shadow_with_fresh_snapshot(
             proposal = analysis["result"].get("proposal", {})
             if proposal.get("status") != "proposed":
                 break
+            used_deferred_quote = _proposal_uses_deferred_quote(snapshot, proposal)
             store.update_operation(
                 operation_id, "enriching_market_data", snapshot_id=snapshot_id
             )
@@ -695,11 +731,26 @@ def _run_shadow_with_fresh_snapshot(
                 analysis_id=analysis_id,
             )
             evaluation = store.latest_risk_evaluation()
-            if evaluation and evaluation["passed"]:
+            if evaluation and evaluation["passed"] and not used_deferred_quote:
                 break
             if attempt == 1:
+                if used_deferred_quote:
+                    raise OllamaApiError(
+                        "AI가 현재가 없는 후보를 다시 선택해 목표 수량을 확정할 수 없습니다."
+                    )
                 break
             violations = evaluation.get("violations", []) if evaluation else []
+            if used_deferred_quote:
+                violations = [
+                    *violations,
+                    {
+                        "code": "quantity_after_quote_refresh",
+                        "message": (
+                            "선택 종목의 현재가와 원화 환산 가격을 새로 가져왔습니다. "
+                            "갱신된 가격으로 목표 수량과 허용 가격 변동률을 다시 판단하세요."
+                        ),
+                    },
+                ]
             store.update_operation(operation_id, "revising_analysis")
             analysis_id, analysis = _save_analysis(
                 store,
@@ -845,13 +896,24 @@ def _run_paper_submit(args: argparse.Namespace) -> None:
         settings.environment,
         strict=True,
     )
-    if not result["submitted_orders"] and not result["waiting_orders"]:
+    if (
+        not result["submitted_orders"]
+        and not result["waiting_orders"]
+        and not result["price_blocked_orders"]
+    ):
         print("제출할 승인 주문이 없습니다.")
         return
     for order in result["waiting_orders"]:
         print(
             "시장 시간이 아니어서 제출 대기: "
             f"내부 #{order['id']} / {order['market']} {order['symbol']}"
+        )
+    for blocked in result["price_blocked_orders"]:
+        order = blocked["order"]
+        print(
+            "AI 허용 가격 범위를 벗어나 제출 대기: "
+            f"내부 #{order['id']} / {order['market']} {order['symbol']} · "
+            f"{blocked['reason']}"
         )
     if not result["submitted_orders"]:
         print("지금 제출 가능한 승인 주문이 없습니다.")

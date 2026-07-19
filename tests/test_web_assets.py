@@ -149,8 +149,10 @@ class WebAssetTests(unittest.TestCase):
         self.assertIn("plan.foreign_funding", self.script)
         self.assertIn("AWAITING_FX", self.script)
         self.assertIn("같은 계획을 승인해 주세요", self.script)
-        self.assertIn("목표 재조정 필요", self.script)
-        self.assertIn("목표 금액이 1주 가격보다 작은 종목", self.script)
+        self.assertIn("새 수량 계획 필요", self.script)
+        self.assertIn("이전 비중 제안 또는 목표 수량", self.script)
+        self.assertIn("주당 가격 변동 허용", self.script)
+        self.assertIn("AI 허용", self.script)
 
     def test_account_sync_is_in_asset_summary_without_refresh_row(self):
         header = self.html[self.html.index('<header class="topbar">'):self.html.index("</header>")]

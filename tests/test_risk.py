@@ -104,6 +104,7 @@ class RiskEngineTests(unittest.TestCase):
     def test_build_proposal_plan_uses_account_market_data(self):
         now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
         snapshot = {
+            "total_evaluation_amount": "1000000",
             "positions": [
                 {
                     "pdno": "005930",
@@ -111,6 +112,7 @@ class RiskEngineTests(unittest.TestCase):
                     "currency": "KRW",
                     "hldg_qty": "2",
                     "market_data": {
+                        "price": "50000",
                         "captured_at": (now - timedelta(seconds=5)).isoformat()
                     },
                 }
@@ -118,13 +120,13 @@ class RiskEngineTests(unittest.TestCase):
         }
         proposal = {
             "status": "proposed",
-            "cash_weight": 0.9,
             "allocations": [
                 {
                     "symbol": "005930",
                     "market": "WRONG",
                     "currency": "WRONG",
-                    "target_weight": 0.1,
+                    "target_quantity": 2,
+                    "max_price_deviation_rate": 0.05,
                     "source_urls": ["https://example.com/source"],
                 }
             ],
@@ -139,22 +141,24 @@ class RiskEngineTests(unittest.TestCase):
 
     def test_missing_quote_is_stale_in_proposal_plan(self):
         snapshot = {
+            "total_evaluation_amount": "1000000",
             "positions": [
                 {
                     "pdno": "005930",
                     "market": "KRX",
                     "currency": "KRW",
                     "hldg_qty": "2",
+                    "market_data": {"price": "50000"},
                 }
             ]
         }
         proposal = {
             "status": "proposed",
-            "cash_weight": 0.9,
             "allocations": [
                 {
                     "symbol": "005930",
-                    "target_weight": 0.1,
+                    "target_quantity": 2,
+                    "max_price_deviation_rate": 0.05,
                     "source_urls": ["https://example.com/source"],
                 }
             ],
@@ -168,6 +172,7 @@ class RiskEngineTests(unittest.TestCase):
     def test_candidate_position_can_be_checked_before_purchase(self):
         now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
         snapshot = {
+            "total_evaluation_amount": "1000000",
             "positions": [
                 {
                     "pdno": "AAPL",
@@ -175,16 +180,20 @@ class RiskEngineTests(unittest.TestCase):
                     "currency": "USD",
                     "hldg_qty": "0",
                     "eligible_for_proposal": True,
-                    "market_data": {"captured_at": now.isoformat()},
+                    "market_data": {
+                        "price": "100",
+                        "base_price": "100000",
+                        "captured_at": now.isoformat(),
+                    },
                 }
             ]
         }
         proposal = {
-            "cash_weight": 0.9,
             "allocations": [
                 {
                     "symbol": "AAPL",
-                    "target_weight": 0.1,
+                    "target_quantity": 1,
+                    "max_price_deviation_rate": 0.05,
                     "source_urls": ["https://example.com/source"],
                 }
             ],

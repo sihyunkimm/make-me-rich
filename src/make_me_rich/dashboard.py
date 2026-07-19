@@ -404,10 +404,39 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not approval or not snapshot:
             return order_plan
         recalculated = build_order_draft(snapshot, approval)
+        if recalculated["status"] == "BLOCKED":
+            return {
+                **order_plan,
+                "status": "BLOCKED",
+                "plan": recalculated,
+                "revalidated": True,
+            }
+        stored_orders = order_plan.get("plan", {}).get("orders") or []
+        if (
+            self._order_quantity_signature(recalculated.get("orders") or [])
+            != self._order_quantity_signature(stored_orders)
+            or not self._stored_price_ranges_match_proposal(stored_orders, approval)
+        ):
+            message = (
+                "목표 포트폴리오와 저장된 주문 준비안이 일치하지 않습니다. "
+                "새 계획을 생성해 주세요."
+            )
+            return {
+                **order_plan,
+                "status": "BLOCKED",
+                "plan": {
+                    **order_plan.get("plan", {}),
+                    "status": "BLOCKED",
+                    "orders": [],
+                    "blockers": [message],
+                },
+                "revalidated": True,
+            }
+        refreshed = refresh_order_draft_funding(order_plan.get("plan", {}), snapshot)
         return {
             **order_plan,
-            "status": recalculated["status"],
-            "plan": recalculated,
+            "status": refreshed["status"],
+            "plan": refreshed,
             "revalidated": True,
         }
 
@@ -843,13 +872,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if recalculated["status"] != "DRAFT":
             blockers = " · ".join(recalculated.get("blockers") or [])
             raise ValueError(
-                "목표 포트폴리오를 정수 주문으로 실행할 수 없습니다. "
+                "목표 포트폴리오를 수량 주문으로 실행할 수 없습니다. "
                 + (blockers or "새 목표 포트폴리오가 필요합니다.")
             )
         stored_orders = order_plan.get("plan", {}).get("orders") or []
-        if recalculated.get("orders") != stored_orders:
+        if self._order_quantity_signature(
+            recalculated.get("orders") or []
+        ) != self._order_quantity_signature(stored_orders):
             raise ValueError(
                 "목표 포트폴리오와 저장된 주문 준비안이 일치하지 않습니다. "
+                "새 계획을 생성해 주세요."
+            )
+        if not self._stored_price_ranges_match_proposal(stored_orders, approval):
+            raise ValueError(
+                "저장된 주문의 AI 허용 가격 범위가 목표 포트폴리오와 일치하지 않습니다. "
                 "새 계획을 생성해 주세요."
             )
 
@@ -865,6 +901,58 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return self.server.store.approve_execution(
             order_plan_id, risk["id"], stored_orders
         )
+
+    @staticmethod
+    def _order_quantity_signature(
+        orders: list[dict[str, object]],
+    ) -> tuple[tuple[object, ...], ...]:
+        return tuple(sorted(
+            (
+                order.get("symbol"),
+                order.get("market"),
+                order.get("currency"),
+                order.get("side"),
+                order.get("quantity"),
+                order.get("current_quantity"),
+                order.get("target_quantity"),
+            )
+            for order in orders
+        ))
+
+    @staticmethod
+    def _stored_price_ranges_match_proposal(
+        orders: list[dict[str, object]],
+        approval: dict[str, object],
+    ) -> bool:
+        allocations = {
+            str(item.get("symbol") or ""): item
+            for item in (approval.get("proposal") or {}).get("allocations") or []
+        }
+        try:
+            for order in orders:
+                allocation = allocations.get(str(order.get("symbol") or ""))
+                if not allocation:
+                    return False
+                reference = Decimal(str(order.get("reference_price")))
+                minimum = Decimal(str(order.get("minimum_price")))
+                maximum = Decimal(str(order.get("maximum_price")))
+                limit = Decimal(str(order.get("limit_price")))
+                order_rate = Decimal(str(order.get("max_price_deviation_rate")))
+                proposal_rate = Decimal(
+                    str(allocation.get("max_price_deviation_rate"))
+                )
+                if (
+                    not reference.is_finite()
+                    or reference <= 0
+                    or order_rate != proposal_rate
+                    or limit != reference
+                    or minimum != reference * (Decimal("1") - proposal_rate)
+                    or maximum != reference * (Decimal("1") + proposal_rate)
+                ):
+                    return False
+        except (InvalidOperation, TypeError, ValueError):
+            return False
+        return True
 
     @staticmethod
     def _ensure_account_state_current(

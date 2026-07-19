@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import math
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, time, timedelta, timezone
 from calendar import monthcalendar, SUNDAY
@@ -138,17 +137,20 @@ def build_order_draft(
             price = _quote_price(position)
             base_price = _base_price(position, price)
             current_quantity = _quantity(position, "hldg_qty")
-            target_weight = _target_weight(targets.get(symbol))
-            target_quantity = math.floor(total_value * target_weight / base_price)
+            target = targets.get(symbol)
+            target_quantity = _target_quantity(target)
             delta = target_quantity - current_quantity
             if delta == 0:
                 continue
             side = "BUY" if delta > 0 else "SELL"
             quantity = abs(delta)
             market_data = position.get("market_data") or {}
+            price_deviation_rate = _price_deviation_rate(target)
+            minimum_price = price * (Decimal("1") - price_deviation_rate)
+            maximum_price = price * (Decimal("1") + price_deviation_rate)
             key_source = (
                 f"{approval.get('analysis_id')}:{snapshot.get('id')}:{symbol}:"
-                f"{side}:{quantity}:{price}"
+                f"{side}:{quantity}:{price}:{minimum_price}:{maximum_price}"
             )
             orders.append(
                 {
@@ -162,6 +164,10 @@ def build_order_draft(
                     "side": side,
                     "quantity": quantity,
                     "limit_price": str(price),
+                    "reference_price": str(price),
+                    "minimum_price": format(minimum_price, "f"),
+                    "maximum_price": format(maximum_price, "f"),
+                    "max_price_deviation_rate": float(price_deviation_rate),
                     "base_price": str(base_price),
                     "base_currency": "KRW",
                     "fx_rate": market_data.get("fx_rate"),
@@ -169,7 +175,6 @@ def build_order_draft(
                     "fx_captured_at": market_data.get("fx_captured_at"),
                     "current_quantity": current_quantity,
                     "target_quantity": target_quantity,
-                    "target_weight": float(target_weight),
                     "order_type": "LIMIT",
                     "submission_session": order_submission_session(
                         position.get("market") or "KRX"
@@ -195,41 +200,61 @@ def proposal_execution_violations(
     snapshot: dict[str, Any],
     proposal: dict[str, Any],
 ) -> list[dict[str, str]]:
-    total_value = _decimal(snapshot.get("total_evaluation_amount"), "총 평가금액")
-    if total_value <= 0:
-        return []
     positions = {
         str(position.get("pdno") or ""): position
         for position in snapshot.get("positions") or []
         if str(position.get("pdno") or "")
     }
-    violations = []
+    violations: list[dict[str, str]] = []
+    targets: set[str] = set()
     for allocation in proposal.get("allocations") or []:
         symbol = str(allocation.get("symbol") or "")
         position = positions.get(symbol)
-        if not symbol or not position:
+        if not symbol:
             continue
-        target_weight = _target_weight(allocation)
-        if target_weight <= 0:
+        targets.add(symbol)
+        if "target_quantity" not in allocation:
+            violations.append(
+                {
+                    "code": "quantity_proposal_required",
+                    "message": (
+                        f"{symbol} 제안이 이전 비중 형식입니다. 목표 보유 수량과 "
+                        "허용 가격 변동폭을 포함한 새 계획을 생성하세요."
+                    ),
+                }
+            )
             continue
         try:
-            price = _quote_price(position)
-            base_price = _base_price(position, price)
+            _target_quantity(allocation)
+            _price_deviation_rate(allocation)
         except OrderPlanError:
+            violations.append(
+                {
+                    "code": "invalid_quantity_proposal",
+                    "message": f"{symbol}의 목표 수량 또는 허용 가격 변동폭이 올바르지 않습니다.",
+                }
+            )
             continue
-        target_value = total_value * target_weight
-        if math.floor(target_value / base_price) > 0:
-            continue
-        minimum_weight = base_price / total_value
+        if not position:
+            violations.append(
+                {
+                    "code": "proposal_symbol_missing",
+                    "message": f"계좌 스냅샷에서 제안 종목을 찾을 수 없습니다: {symbol}",
+                }
+            )
+
+    missing_holdings = sorted(
+        symbol
+        for symbol, position in positions.items()
+        if _quantity(position, "hldg_qty") > 0 and symbol not in targets
+    )
+    if missing_holdings:
         violations.append(
             {
-                "code": "minimum_whole_share_weight",
+                "code": "explicit_holding_target_required",
                 "message": (
-                    f"{symbol} 목표 비중 {float(target_weight):.2%}의 금액 "
-                    f"{format(target_value, '.0f')}원은 1주 가격 "
-                    f"{format(base_price, '.0f')}원보다 작아 정수 주문으로 실행할 수 없습니다. "
-                    f"목표 비중을 최소 {float(minimum_weight):.2%} 이상으로 올리거나 "
-                    "이 종목을 제외하고 전체 비중을 다시 맞추세요."
+                    "보유 종목은 매도 여부와 관계없이 목표 수량을 명시해야 합니다: "
+                    + ", ".join(missing_holdings)
                 ),
             }
         )
@@ -484,13 +509,22 @@ def _foreign_buy_funding(
     ]
 
 
-def _target_weight(allocation: dict[str, Any] | None) -> Decimal:
+def _target_quantity(allocation: dict[str, Any] | None) -> int:
     if not allocation:
-        return Decimal("0")
-    weight = _decimal(allocation.get("target_weight"), "목표 비중")
-    if not Decimal("0") <= weight <= Decimal("1"):
-        raise OrderPlanError("목표 비중은 0과 1 사이여야 합니다.")
-    return weight
+        return 0
+    return _quantity(allocation, "target_quantity")
+
+
+def _price_deviation_rate(allocation: dict[str, Any] | None) -> Decimal:
+    if not allocation:
+        raise OrderPlanError("허용 가격 변동폭이 없습니다.")
+    rate = _decimal(
+        allocation.get("max_price_deviation_rate"),
+        "허용 가격 변동률",
+    )
+    if not Decimal("0") <= rate <= Decimal("1"):
+        raise OrderPlanError("허용 가격 변동률은 0과 1 사이여야 합니다.")
+    return rate
 
 
 def _quantity(values: dict[str, Any], key: str) -> int:

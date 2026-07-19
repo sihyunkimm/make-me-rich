@@ -933,27 +933,30 @@ function renderAnalysis(analysis) {
 function renderProposal(proposal, decision) {
   elements.proposalAllocations.replaceChildren();
   if (!proposal || proposal.status !== "proposed") {
-    const cashWeight = proposal?.cash_weight;
-    elements.proposalCash.textContent = typeof cashWeight === "number"
-      ? `현금 목표 ${number.format(cashWeight * 100)}%`
-      : "현재 배분 유지";
+    elements.proposalCash.textContent = "현재 배분 유지";
     const empty = document.createElement("li");
     empty.className = "proposal-empty";
     empty.textContent = decision === "hold"
       ? "HOLD 결정이 완료되었습니다. 현재 배분을 유지하며 실행할 주문은 없습니다."
-      : "변경 검토 결정이 기록됐지만 실행할 목표 비중 제안은 없습니다.";
+      : "변경 검토 결정이 기록됐지만 실행할 목표 수량 제안은 없습니다.";
     elements.proposalAllocations.append(empty);
     return;
   }
-  elements.proposalCash.textContent = `현금 목표 ${number.format(Number(proposal.cash_weight) * 100)}%`;
+  elements.proposalCash.textContent = "정수 수량 기준 포트폴리오";
   for (const allocation of proposal.allocations) {
     const item = document.createElement("li");
     const instrument = document.createElement("strong");
     instrument.textContent = allocation.symbol;
     const market = document.createElement("span");
     market.textContent = `${allocation.market} · ${allocation.currency}`;
-    const weight = document.createElement("strong");
-    weight.textContent = `${number.format(Number(allocation.target_weight) * 100)}%`;
+    const target = document.createElement("strong");
+    target.textContent = Number.isInteger(allocation.target_quantity)
+      ? `${quantity(allocation.target_quantity)} 목표`
+      : `${number.format(Number(allocation.target_weight) * 100)}% · 이전 형식`;
+    const priceTolerance = document.createElement("span");
+    priceTolerance.textContent = Number.isFinite(Number(allocation.max_price_deviation_rate))
+      ? `주당 가격 변동 허용 ±${number.format(Number(allocation.max_price_deviation_rate) * 100)}%`
+      : "허용 가격 범위 없음";
     const rationale = document.createElement("span");
     rationale.textContent = allocation.rationale;
     const sources = document.createElement("span");
@@ -966,7 +969,7 @@ function renderProposal(proposal, decision) {
       link.textContent = `근거 ${index + 1}`;
       sources.append(link);
     }
-    item.append(instrument, market, weight, rationale, sources);
+    item.append(instrument, market, target, priceTolerance, rationale, sources);
     elements.proposalAllocations.append(item);
   }
 }
@@ -1001,7 +1004,7 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
       ? "승인할 목표 포트폴리오 제안이 없습니다."
       : analysis.result.decision === "hold"
         ? "HOLD 결정 완료 · 실행할 주문 없음"
-        : "변경 검토 완료 · 실행할 목표 비중 제안 없음";
+        : "변경 검토 완료 · 실행할 목표 수량 제안 없음";
     return;
   }
   if (
@@ -1013,6 +1016,9 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
     const failedOrders = orders.filter((order) => order.order_plan_id === currentOrderPlan.id
       && ["UNKNOWN", "REJECTED"].includes(order.state));
     const waitingOrders = planOrders.filter((order) => order.state === "RISK_APPROVED");
+    const priceWaitingOrders = waitingOrders.filter((order) =>
+      order.price_check_status === "BLOCKED"
+    );
     const submittedOrders = planOrders.filter((order) =>
       ["SUBMITTING", "SUBMITTED", "PARTIALLY_FILLED"].includes(order.state)
     );
@@ -1023,6 +1029,8 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
     elements.approvePortfolioChange.textContent = "승인 완료";
     if (failedOrders.length) {
       elements.approvalStatus.textContent = `주문 확인 필요 ${failedOrders.length}건 · 주문 상태에서 원인을 확인해 주세요.`;
+    } else if (priceWaitingOrders.length) {
+      elements.approvalStatus.textContent = `승인 완료 · ${priceWaitingOrders.length}건이 AI 허용 가격 범위 안으로 돌아오기를 기다리고 있습니다.`;
     } else if (waitingOrders.length) {
       elements.approvalStatus.textContent = `승인 완료 · 내부 주문 ${waitingOrders.length}건이 시장별 정규장 전송을 기다리고 있습니다.`;
     } else if (submittedOrders.length) {
@@ -1044,7 +1052,7 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
     return;
   }
   if (isPlanContextStale(analysis, snapshot)) {
-    elements.approvalStatus.textContent = "계좌가 동기화되었습니다. 보유 종목이 그대로면 이 목표 비중을 최신 잔고로 다시 계산해 승인할 수 있습니다.";
+    elements.approvalStatus.textContent = "계좌가 동기화되었습니다. 보유 종목이 그대로면 이 목표 수량을 최신 잔고로 다시 계산해 승인할 수 있습니다.";
     elements.approvePortfolioChange.dataset.analysisId = String(analysis.id);
     elements.approvePortfolioChange.disabled = false;
     return;
@@ -1111,8 +1119,9 @@ function renderOrderPlan(orderPlan, executionApproval, snapshot, orders = []) {
   const plan = orderPlan.plan || {};
   const blocked = orderPlan.status === "BLOCKED";
   const awaitingFx = orderPlan.status === "AWAITING_FX";
-  const wholeShareBlocked = (plan.blockers || []).some((message) =>
-    String(message).includes("정수 주문으로 실행할 수 없습니다")
+  const quantityPlanBlocked = (plan.blockers || []).some((message) =>
+    String(message).includes("이전 비중 형식")
+      || String(message).includes("목표 수량을 명시")
   );
   const snapshotCapturedAt = Date.parse(snapshot?.captured_at);
   const stale = !executionApproval
@@ -1123,7 +1132,7 @@ function renderOrderPlan(orderPlan, executionApproval, snapshot, orders = []) {
   elements.orderPlanMeta.textContent = orderPlan.preview
     ? "승인 전 미리보기 · 저장되지 않음"
     : `승인 #${orderPlan.approval_id} · ${new Date(orderPlan.created_at).toLocaleString("ko-KR")}`;
-  elements.orderPlanStatus.textContent = wholeShareBlocked ? "목표 재조정 필요" : awaitingFx ? "환전 대기" : stale ? "갱신 필요" : blocked ? "주문 보류" : "주문 준비안";
+  elements.orderPlanStatus.textContent = quantityPlanBlocked ? "새 수량 계획 필요" : awaitingFx ? "환전 대기" : stale ? "갱신 필요" : blocked ? "주문 보류" : "주문 준비안";
   elements.orderPlanStatus.className = `decision ${blocked || stale || awaitingFx ? "blocked" : "review"}`;
 
   for (const message of plan.blockers || []) {
@@ -1145,12 +1154,16 @@ function renderOrderPlan(orderPlan, executionApproval, snapshot, orders = []) {
       ? ""
       : ` · 환산 ${money(order.base_price, order.base_currency)}`;
     price.textContent = `${money(order.limit_price, order.currency)} 지정가${basePrice}`;
+    const priceRange = document.createElement("span");
+    priceRange.textContent = order.minimum_price && order.maximum_price
+      ? `AI 허용 ${money(order.minimum_price, order.currency)}~${money(order.maximum_price, order.currency)}`
+      : "AI 허용 가격 범위 없음";
     const transition = document.createElement("span");
     transition.textContent = `${quantity(order.current_quantity)} → ${quantity(order.target_quantity)}`;
     const session = document.createElement("span");
     session.className = "submission-session";
     session.textContent = submissionSessionLabel(order);
-    item.append(side, name, quantityValue, price, transition, session);
+    item.append(side, name, quantityValue, price, priceRange, transition, session);
     elements.orderPlanOrders.append(item);
   }
 
@@ -1171,8 +1184,8 @@ function renderOrderPlan(orderPlan, executionApproval, snapshot, orders = []) {
     return;
   }
   if (blocked) {
-    elements.executionApprovalStatus.textContent = wholeShareBlocked
-      ? "목표 금액이 1주 가격보다 작은 종목이 있어 주문 준비안을 만들지 않았습니다. 새 계획 생성 시 AI가 실행 가능한 비중으로 다시 계산합니다."
+    elements.executionApprovalStatus.textContent = quantityPlanBlocked
+      ? "이전 비중 제안 또는 목표 수량이 빠진 제안은 주문으로 만들지 않습니다. 새 계획을 생성해 주세요."
       : orderPlan.preview
       ? "미리보기에서 차단 사유가 확인됐습니다. 승인되지 않았습니다."
       : "통합 승인 중 주문 계획이 차단됐습니다.";
@@ -1248,6 +1261,13 @@ function renderOrderHistory(orders) {
     const fillPrice = fill > 0 && order.average_fill_price
       ? ` · 평균 ${money(order.average_fill_price, order.currency)}`
       : "";
+    const priceCheck = order.price_check_status === "BLOCKED"
+      ? `가격 대기 · ${order.price_check_reason || "AI 허용 범위 밖"}`
+      : order.price_check_status === "ALLOWED" && order.last_checked_price
+        ? `가격 확인 ${money(order.last_checked_price, order.currency)}`
+        : order.minimum_price && order.maximum_price
+          ? `AI 허용 ${money(order.minimum_price, order.currency)}~${money(order.maximum_price, order.currency)}`
+          : "AI 허용 가격 범위 없음";
     const values = [
       new Date(order.created_at).toLocaleString("ko-KR"),
       stateLabels[order.state] || order.state,
@@ -1255,6 +1275,7 @@ function renderOrderHistory(orders) {
       order.side === "BUY" ? "매수" : "매도",
       `${quantity(fill)} / ${quantity(order.quantity)}주`,
       `${money(order.limit_price, order.currency)} 지정가${fillPrice}`,
+      priceCheck,
       submissionSessionLabel(order),
     ];
     for (const value of values) {
@@ -1355,6 +1376,7 @@ function renderAuditHistory(events) {
     "order_plan.created": "주문 초안 생성",
     "order_execution.approved": "주문 실행 승인",
     "order.created": "내부 주문 생성",
+    "order.price_checked": "AI 허용 가격 확인",
     "order.state_changed": "주문 상태 변경",
     "order.reconciled": "체결 대조",
     "order_submission.enabled": "신규 주문 허용",
@@ -1380,6 +1402,10 @@ function renderAuditHistory(events) {
       detail = `주문 초안 #${payload.order_plan_id} · 리스크 검사 #${payload.risk_evaluation_id}`;
     } else if (event.event_type === "order.created") {
       detail = `${payload.symbol} · ${payload.side} · ${payload.state}`;
+    } else if (event.event_type === "order.price_checked") {
+      detail = payload.status === "ALLOWED"
+        ? `허용 · ${payload.current_price || "-"}`
+        : `대기 · ${payload.reason || "허용 범위 밖"}`;
     } else if (event.event_type === "order.state_changed") {
       detail = `${payload.from} → ${payload.to}`;
     } else if (event.event_type === "order.reconciled") {
@@ -1553,7 +1579,7 @@ async function loadDashboard() {
           elements.approvalStatus.textContent = `승인 전 해결이 필요합니다. ${previewBlockers.join(" · ")}`;
         } else if (result.status === "AWAITING_FX") {
           showAccountAction("계획 생성 완료 · 환전 필요", "success", "plan");
-          elements.approvalStatus.textContent = "표시된 외화를 환전하고 계좌 동기화한 뒤, 이 목표 비중 계획을 그대로 승인할 수 있습니다.";
+          elements.approvalStatus.textContent = "표시된 외화를 환전하고 계좌 동기화한 뒤, 이 목표 수량 계획을 그대로 승인할 수 있습니다.";
         } else {
           showAccountAction(
             `계획 생성 완료 · ${actionTime()}`,
