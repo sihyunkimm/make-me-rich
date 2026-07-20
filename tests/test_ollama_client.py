@@ -431,6 +431,7 @@ class OllamaClientTests(unittest.TestCase):
         snapshot = {
             "id": 9,
             "total_evaluation_amount": "9969960",
+            "cash_evaluation_amount": "9218087.888",
             "positions": [],
         }
         positions = {
@@ -438,12 +439,14 @@ class OllamaClientTests(unittest.TestCase):
                 "pdno": "005930",
                 "market": "KRX",
                 "currency": "KRW",
+                "evlu_amt": "255000",
                 "market_data": {"price": "255000"},
             },
             "AAPL": {
                 "pdno": "AAPL",
                 "market": "NASD",
                 "currency": "USD",
+                "krw_evaluation_amount": "496872.112",
                 "market_data": {
                     "price": "333.74",
                     "base_price": "496872.112",
@@ -474,6 +477,19 @@ class OllamaClientTests(unittest.TestCase):
             20,
             rows["AAPL"][columns.index("maximum_affordable_quantity")],
         )
+        self.assertAlmostEqual(
+            255000 / 9969960,
+            rows["005930"][columns.index("current_weight")],
+        )
+        self.assertAlmostEqual(
+            496872.112 / 9969960,
+            rows["AAPL"][columns.index("current_weight")],
+        )
+        self.assertAlmostEqual(
+            9218087.888 / 9969960,
+            compact["current_cash_weight"],
+        )
+        self.assertEqual("total assets including cash", compact["weight_basis"])
 
     def test_market_and_currency_are_normalized_from_allowed_candidate(self):
         result = {
@@ -1166,6 +1182,52 @@ class OllamaClientTests(unittest.TestCase):
 
         with self.assertRaisesRegex(OllamaApiError, "observations"):
             self.client._validate_analysis_result(result)
+
+    def test_rejects_ai_claim_that_risk_constraints_are_violated(self):
+        result = {
+            "decision": "review",
+            "summary": (
+                "삼성전자가 전체 자산의 100%이며 리스크 제약 조건에 위배됩니다."
+            ),
+            "confidence": 0.8,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": {
+                "status": "proposed",
+                "allocations": [
+                    {
+                        "symbol": "005930",
+                        "market": "KRX",
+                        "currency": "KRW",
+                        "target_quantity": 0,
+                        "max_price_deviation_rate": 0.1,
+                        "rationale": "집중도를 낮추기 위해 전량 매도합니다.",
+                        "source_urls": ["https://apiportal.koreainvestment.com/"],
+                    }
+                ],
+            },
+        }
+        snapshot = {
+            "total_evaluation_amount": "9958960",
+            "cash_evaluation_amount": "9714960",
+            "positions": [
+                {
+                    "pdno": "005930",
+                    "hldg_qty": "1",
+                    "evlu_amt": "244000",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {
+                        "source_url": "https://apiportal.koreainvestment.com/",
+                        "price": "244000",
+                    },
+                }
+            ],
+        }
+
+        with self.assertRaisesRegex(OllamaApiError, "리스크 제약 위반 여부"):
+            self.client._validate_analysis_result(result, snapshot)
 
     def test_validates_proposal_against_snapshot_and_sources(self):
         result = {

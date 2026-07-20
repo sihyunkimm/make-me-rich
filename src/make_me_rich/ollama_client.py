@@ -287,6 +287,10 @@ class OllamaClient:
                     "자료에 없는 시장 상황, 뉴스, 가격 전망을 만들지 않는다. 주문이나 매수·매도 지시를 "
                     "생성하지 않는다. proposal_required가 false인 분석에서는 hold 또는 review 중 하나를 "
                     "결정한다. 보유 주식이 없으면 이를 포지션 부재가 아니라 현금 100% 배분으로 해석한다. "
+                    "현재 비중은 현금을 포함한 total_evaluation_amount_krw를 분모로 계산한다. 주식만 놓고 "
+                    "계산한 비중을 전체 자산 비중이라고 표현하지 않는다. 리스크 정책 위반 여부는 "
+                    "애플리케이션이 계산하므로 요약, 관찰, 위험, 제안 근거에서 정책 위반·준수 여부를 "
+                    "단정하지 않고 투자 위험만 설명한다. "
                     "analysis_mode가 initial_portfolio이면 보유 종목이 없다는 이유만으로 hold하지 않는다. "
                     "후보 종목별 시세와 출처가 있으면 risk_constraints를 지키는 첫 목표 포트폴리오를 구성하고 "
                     "decision을 review, proposal.status를 proposed로 작성한다. 목표 수량에서 계산한 신규 투자액은 "
@@ -518,6 +522,17 @@ class OllamaClient:
                 if base_price_krw > 0 and total_value > 0
                 else None
             )
+            evaluation_amount = (
+                position.get("krw_evaluation_amount")
+                or position.get("evlu_amt")
+                or "0"
+            )
+            try:
+                current_weight = (
+                    float(evaluation_amount) / total_value if total_value > 0 else 0.0
+                )
+            except (TypeError, ValueError):
+                current_weight = 0.0
             rows.append(
                 [
                     symbol,
@@ -526,11 +541,8 @@ class OllamaClient:
                     str(position.get("currency") or ""),
                     "ETF" if "ETF" in name.upper() else "STOCK",
                     str(position.get("hldg_qty") or "0"),
-                    str(
-                        position.get("krw_evaluation_amount")
-                        or position.get("evlu_amt")
-                        or "0"
-                    ),
+                    str(evaluation_amount),
+                    current_weight,
                     str(market_data.get("price") or ""),
                     str(base_price or ""),
                     maximum_quantity,
@@ -539,12 +551,22 @@ class OllamaClient:
                     str(market_data.get("quote_status") or "current"),
                 ]
             )
+        try:
+            current_cash_weight = (
+                float(snapshot.get("cash_evaluation_amount") or 0) / total_value
+                if total_value > 0
+                else 0.0
+            )
+        except (TypeError, ValueError):
+            current_cash_weight = 0.0
         return {
             "id": snapshot.get("id"),
             "captured_at": snapshot.get("captured_at"),
             "environment": snapshot.get("environment"),
             "total_evaluation_amount_krw": snapshot.get("total_evaluation_amount"),
             "cash_evaluation_amount_krw": snapshot.get("cash_evaluation_amount"),
+            "current_cash_weight": current_cash_weight,
+            "weight_basis": "total assets including cash",
             "domestic_evaluation_amount_krw": snapshot.get(
                 "domestic_evaluation_amount"
             ),
@@ -560,6 +582,7 @@ class OllamaClient:
                 "instrument_kind",
                 "held_quantity",
                 "evaluation_amount_krw",
+                "current_weight",
                 "current_price",
                 "base_price_krw",
                 "maximum_affordable_quantity",
@@ -636,6 +659,8 @@ class OllamaClient:
             if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
                 raise OllamaApiError(f"Ollama 분석 {field} 형식이 올바르지 않습니다.")
 
+        OllamaClient._reject_policy_compliance_claims(result)
+
         proposal = result.get("proposal")
         if proposal_required and (
             result.get("decision") != "review"
@@ -659,6 +684,45 @@ class OllamaClient:
             snapshot or {},
             user_request_constraints or {},
         )
+
+    @staticmethod
+    def _reject_policy_compliance_claims(result: dict[str, Any]) -> None:
+        narratives = [str(result.get("summary") or "")]
+        narratives.extend(str(value) for value in result.get("risks") or [])
+        for observation in result.get("observations") or []:
+            narratives.extend(
+                (
+                    str(observation.get("title") or ""),
+                    str(observation.get("detail") or ""),
+                )
+            )
+        proposal = result.get("proposal")
+        if isinstance(proposal, dict):
+            narratives.extend(
+                str(allocation.get("rationale") or "")
+                for allocation in proposal.get("allocations") or []
+                if isinstance(allocation, dict)
+            )
+
+        policy_terms = ("리스크 제약", "리스크 한도", "risk constraint", "risk limit")
+        judgment_terms = (
+            "위반",
+            "위배",
+            "초과",
+            "준수",
+            "violat",
+            "breach",
+            "compli",
+        )
+        for narrative in narratives:
+            normalized = " ".join(narrative.lower().split())
+            if any(term in normalized for term in policy_terms) and any(
+                term in normalized for term in judgment_terms
+            ):
+                raise OllamaApiError(
+                    "리스크 제약 위반 여부는 애플리케이션이 계산합니다. "
+                    "정책 준수 단정을 제거하고 투자 위험만 설명하세요."
+                )
 
     @staticmethod
     def _validate_proposal(

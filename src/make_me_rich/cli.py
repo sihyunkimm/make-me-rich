@@ -508,6 +508,39 @@ def _run_shadow(
             store, args, operation_id, cancel_event
         )
         _raise_if_plan_canceled(cancel_event)
+        planning_client = None
+        universe_config = getattr(args, "universe_config", None)
+        if isinstance(universe_config, Path) and universe_config.exists():
+            store.update_operation(
+                operation_id, "enriching_market_data", snapshot_id=snapshot["id"]
+            )
+            add_universe_candidates(
+                snapshot["positions"], load_universe(universe_config)
+            )
+            planning_client = KisClient(KisSettings.from_env(args.env_file))
+            _run_cancellable(
+                lambda: _prepare_planning_market_context(
+                    planning_client,
+                    snapshot["positions"],
+                    user_request,
+                ),
+                cancel_event,
+            )
+            stored_context = store.latest_research_context()
+            _add_fx_valuation(
+                snapshot["positions"],
+                stored_context["content"] if stored_context else None,
+                snapshot.get("overseas_currencies") or [],
+            )
+            store.update_snapshot_positions(
+                snapshot["id"],
+                snapshot["positions"],
+                reason="reused_snapshot_universe_merge",
+            )
+            refreshed_snapshot = store.get_snapshot(snapshot["id"])
+            if not refreshed_snapshot:
+                raise OllamaApiError("후보군을 병합한 계좌 스냅샷을 읽을 수 없습니다.")
+            snapshot = refreshed_snapshot
         store.update_operation(operation_id, "analyzing", snapshot_id=snapshot["id"])
 
         def record_format_retry(_attempt: int, _error: OllamaApiError) -> None:
@@ -543,11 +576,12 @@ def _run_shadow(
             store.update_operation(
                 operation_id, "enriching_market_data", snapshot_id=snapshot["id"]
             )
-            settings = KisSettings.from_env(args.env_file)
+            if planning_client is None:
+                planning_client = KisClient(KisSettings.from_env(args.env_file))
             snapshot = _run_cancellable(
                 lambda: _refresh_proposal_market_context(
                     store,
-                    KisClient(settings),
+                    planning_client,
                     snapshot,
                     proposal,
                 ),

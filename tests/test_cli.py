@@ -927,6 +927,170 @@ allow_ai_policy_changes = false
 
             self.assertEqual(snapshot_id, snapshot["id"])
 
+    def test_shadow_run_merges_universe_into_reused_snapshot(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            root = Path(temporary_directory)
+            database = root / "shadow.db"
+            universe = root / "universe.toml"
+            universe.write_text(
+                """
+version = 1
+
+[[instruments]]
+symbol = "005930"
+name = "삼성전자"
+market = "KRX"
+currency = "KRW"
+
+[[instruments]]
+symbol = "AAPL"
+name = "Apple"
+market = "NASD"
+currency = "USD"
+""".strip(),
+                encoding="utf-8",
+            )
+            risk_policy = root / "risk.toml"
+            risk_policy.write_text(
+                """
+version = 1
+
+[portfolio]
+max_position_weight = 1.00
+max_country_weight = 1.00
+max_currency_weight = 1.00
+min_cash_weight = 0.00
+
+[trading]
+max_orders_per_trading_day = 10
+max_daily_turnover = 1.00
+allow_market_orders = false
+require_fresh_quote = true
+max_quote_age_minutes = 10
+
+[automation]
+default_mode = "shadow"
+require_source_attribution = true
+require_risk_approval = true
+allow_ai_policy_changes = false
+""".strip(),
+                encoding="utf-8",
+            )
+            store = SnapshotStore(database)
+            snapshot_id = store.save_balance(
+                {
+                    "positions": [
+                        {
+                            "pdno": "005930",
+                            "prdt_name": "삼성전자",
+                            "hldg_qty": "1",
+                            "evlu_amt": "244000",
+                            "market": "KRX",
+                            "currency": "KRW",
+                        }
+                    ],
+                    "summary": [{"tot_evlu_amt": "9958960"}],
+                },
+                "paper",
+            )
+            analysis = {
+                "response_id": "reused-with-universe",
+                "model": "qwen3:8b",
+                "result": {
+                    "decision": "review",
+                    "summary": "후보군을 포함해 검토했습니다.",
+                    "confidence": 0.8,
+                    "observations": [],
+                    "risks": [],
+                    "data_gaps": [],
+                    "proposal": {
+                        "status": "proposed",
+                        "allocations": [
+                            {
+                                "symbol": "005930",
+                                "market": "KRX",
+                                "currency": "KRW",
+                                "target_quantity": 1,
+                                "max_price_deviation_rate": 0.05,
+                                "rationale": "현재 보유 유지",
+                                "source_urls": [
+                                    "https://apiportal.koreainvestment.com/"
+                                ],
+                            },
+                            {
+                                "symbol": "AAPL",
+                                "market": "NASD",
+                                "currency": "USD",
+                                "target_quantity": 0,
+                                "max_price_deviation_rate": 0.05,
+                                "rationale": "후보 검토",
+                                "source_urls": [
+                                    "https://apiportal.koreainvestment.com/"
+                                ],
+                            },
+                        ],
+                    },
+                },
+            }
+
+            def prepare_market_context(_client, positions, _request):
+                captured_at = datetime.now(timezone.utc).isoformat()
+                for position in positions:
+                    position["market_data"] = {
+                        "source": "KIS Open API",
+                        "source_url": "https://apiportal.koreainvestment.com/",
+                        "captured_at": captured_at,
+                        "price": "244000" if position["pdno"] == "005930" else "333",
+                        "base_price": (
+                            None if position["pdno"] == "005930" else "496000"
+                        ),
+                    }
+
+            args = Mock(
+                db=database,
+                env_file=Path(".env"),
+                risk_policy=risk_policy,
+                universe_config=universe,
+                official_research_config=root / "missing-official.toml",
+                max_snapshot_age_minutes=30,
+                max_context_age_minutes=120,
+            )
+            with (
+                patch("make_me_rich.cli.ensure_ollama_running"),
+                patch(
+                    "make_me_rich.cli.OllamaSettings.from_env",
+                    return_value=OllamaSettings(),
+                ),
+                patch(
+                    "make_me_rich.cli.KisSettings.from_env",
+                    return_value=KisSettings("paper", "key", "secret", "12345678"),
+                ),
+                patch("make_me_rich.cli.KisClient"),
+                patch(
+                    "make_me_rich.cli._prepare_planning_market_context",
+                    side_effect=prepare_market_context,
+                ),
+                patch(
+                    "make_me_rich.cli._refresh_proposal_market_context",
+                    side_effect=lambda _store, _client, snapshot, _proposal: snapshot,
+                ),
+                patch("make_me_rich.cli.OllamaClient") as ollama_client,
+            ):
+                ollama_client.return_value.analyze_snapshot.return_value = analysis
+                _run_shadow(args)
+
+            analyzed_snapshot = ollama_client.return_value.analyze_snapshot.call_args.args[0]
+            analyzed_symbols = {
+                position["pdno"] for position in analyzed_snapshot["positions"]
+            }
+            stored_symbols = {
+                position["pdno"]
+                for position in store.get_snapshot(snapshot_id)["positions"]
+            }
+            self.assertTrue({"005930", "AAPL"} <= analyzed_symbols)
+            self.assertEqual(analyzed_symbols, stored_symbols)
+            self.assertGreater(len(analyzed_symbols), 1)
+
     def test_stale_research_is_recollected_independently_of_account(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -1167,6 +1331,8 @@ allow_ai_policy_changes = false
                         "shadow-run",
                         "--db",
                         str(database),
+                        "--universe-config",
+                        str(Path(temporary_directory) / "missing-universe.toml"),
                         "--official-research-config",
                         str(Path(temporary_directory) / "missing-official.toml"),
                     ]
