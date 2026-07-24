@@ -98,10 +98,21 @@ class RiskEngine:
 
     def evaluate(self, plan: dict[str, Any]) -> list[RiskViolation]:
         violations = self.evaluate_proposal(plan)
-        if self._number(plan, "order_count") > self.policy.max_orders_per_trading_day:
-            violations.append(RiskViolation("max_orders", "거래일 최대 주문 횟수를 초과합니다."))
-        if self._number(plan, "turnover") > self.policy.max_daily_turnover:
-            violations.append(RiskViolation("max_turnover", "거래일 최대 회전율을 초과합니다."))
+        order_count = self._number(plan, "order_count")
+        if order_count > self.policy.max_orders_per_trading_day:
+            violations.append(RiskViolation(
+                "max_orders",
+                "거래일 최대 주문 횟수를 초과합니다. "
+                f"(예상 {order_count:g}건, 한도 {self.policy.max_orders_per_trading_day}건)",
+            ))
+        turnover = self._number(plan, "turnover")
+        if turnover > self.policy.max_daily_turnover:
+            violations.append(RiskViolation(
+                "max_turnover",
+                "거래일 최대 회전율을 초과합니다. "
+                f"(예상 {turnover:.2%}, 한도 {self.policy.max_daily_turnover:.2%}; "
+                "회전율 = (당일 제출 주문금액 + 이번 계획 주문금액) ÷ 총자산)",
+            ))
         if not self.policy.allow_market_orders and plan.get("contains_market_order") is True:
             violations.append(RiskViolation("market_order", "시장가 주문은 허용되지 않습니다."))
         if not self.policy.allow_ai_policy_changes and plan.get("ai_policy_changed") is True:

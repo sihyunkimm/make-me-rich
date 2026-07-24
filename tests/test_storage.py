@@ -74,6 +74,7 @@ class SnapshotStoreTests(unittest.TestCase):
                 "quantity": 1,
                 "limit_price": "10000",
                 "reference_price": "10000",
+                "base_price": "10000",
                 "minimum_price": "9500",
                 "maximum_price": "10500",
                 "max_price_deviation_rate": 0.05,
@@ -164,6 +165,11 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual("10000000", snapshot["total_evaluation_amount"])
         self.assertEqual("0", snapshot["overseas_evaluation_amount"])
         self.assertEqual("390764500", snapshot["overseas_reported_total_amount"])
+        self.assertEqual(
+            "paper_virtual_buying_power_summary",
+            snapshot["overseas_data_status"],
+        )
+        self.assertFalse(snapshot["overseas_reported_total_included"])
         self.assertEqual("10000000", snapshot["cash_evaluation_amount"])
         self.assertEqual(1.0, snapshot["cash_weight"])
 
@@ -444,10 +450,10 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual(approval, self.store.latest_execution_approval())
         self.assertEqual("order_execution.approved", self.store.audit_history()[0]["event_type"])
         metrics = self.store.trading_activity_metrics()
-        self.assertEqual(1, metrics["approved_order_count"])
-        self.assertEqual(20000.0, metrics["approved_turnover_notional"])
+        self.assertEqual(0, metrics["submitted_order_count"])
+        self.assertEqual(0.0, metrics["submitted_turnover_notional"])
         self.assertEqual(
-            {"approved_order_count", "approved_turnover_notional"},
+            {"submitted_order_count", "submitted_turnover_notional"},
             set(metrics),
         )
         saved_order = self.store.order_history()[0]
@@ -457,6 +463,7 @@ class SnapshotStoreTests(unittest.TestCase):
             saved_order["id"], "RISK_APPROVED", "SUBMITTING"
         )
         self.assertIsNotNone(submitting["submission_started_at"])
+        self.assertEqual(0, self.store.trading_activity_metrics()["submitted_order_count"])
         submitted = self.store.transition_order(
             saved_order["id"],
             "SUBMITTING",
@@ -466,6 +473,9 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual("SUBMITTING", submitting["state"])
         self.assertEqual("SUBMITTED", submitted["state"])
         self.assertEqual("12345", submitted["broker_order_number"])
+        metrics = self.store.trading_activity_metrics()
+        self.assertEqual(1, metrics["submitted_order_count"])
+        self.assertEqual(20000.0, metrics["submitted_turnover_notional"])
         reconciled = self.store.reconcile_order(
             submitted["id"],
             "SUBMITTED",

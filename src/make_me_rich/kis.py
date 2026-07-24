@@ -260,6 +260,38 @@ class KisClient:
         self._ensure_success(response.body)
         return self._require_output_object(response.body)
 
+    def get_overseas_buying_power(
+        self,
+        exchange: str,
+        symbol: str,
+        price: str,
+    ) -> dict[str, Any]:
+        token = self.get_access_token()
+        response = self._request_json(
+            "GET",
+            "/uapi/overseas-stock/v1/trading/inquire-psamount",
+            headers={
+                "authorization": f"Bearer {token}",
+                "appkey": self.settings.app_key,
+                "appsecret": self.settings.app_secret,
+                "tr_id": (
+                    "VTTS3007R"
+                    if self.settings.environment == "paper"
+                    else "TTTS3007R"
+                ),
+                "custtype": "P",
+            },
+            query={
+                "CANO": self.settings.account_number,
+                "ACNT_PRDT_CD": self.settings.account_product_code,
+                "OVRS_EXCG_CD": exchange.upper(),
+                "OVRS_ORD_UNPR": str(price),
+                "ITEM_CD": symbol.upper(),
+            },
+        )
+        self._ensure_success(response.body)
+        return self._require_output_object(response.body)
+
     def submit_paper_order(self, order: dict[str, Any]) -> dict[str, Any]:
         if self.settings.environment != "paper":
             raise KisApiError("paper 환경에서만 모의주문을 제출할 수 있습니다.")
@@ -574,14 +606,21 @@ class KisClient:
     @staticmethod
     def _normalize_overseas_execution(row: dict[str, Any]) -> dict[str, Any]:
         status = str(row.get("prcs_stat_name") or "")
+        correction_type = str(row.get("rvse_cncl_dvsn_name") or "")
         return {
             "broker_order_number": str(row.get("odno") or ""),
+            "original_order_number": str(row.get("orgn_odno") or ""),
             "symbol": str(row.get("pdno") or ""),
             "ordered_quantity": int(row.get("ft_ord_qty") or 0),
             "filled_quantity": int(row.get("ft_ccld_qty") or 0),
             "average_fill_price": str(row.get("ft_ccld_unpr3") or "0"),
             "remaining_quantity": int(row.get("nccs_qty") or 0),
-            "canceled": "취소" in status,
+            "canceled": (
+                "취소" in status
+                or "취소" in correction_type
+                or "CANCEL" in status.upper()
+                or "CANCEL" in correction_type.upper()
+            ),
             "rejected": bool(row.get("rjct_rson")) or "거부" in status,
         }
 

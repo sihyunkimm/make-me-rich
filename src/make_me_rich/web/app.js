@@ -79,6 +79,18 @@ const money = (value, currency = "KRW") => {
   const amount = number.format(Number(value || 0));
   return currency === "KRW" ? `${amount}원` : `${currency} ${amount}`;
 };
+function foreignExchangeRequirement(plan) {
+  const requirements = (plan?.foreign_funding || [])
+    .filter((item) => Number(item.shortfall_amount || 0) > 0)
+    .map((item) => {
+      const currency = item.currency || "외화";
+      const shortfall = number.format(Number(item.shortfall_amount || 0));
+      const required = number.format(Number(item.required_amount || 0));
+      const available = number.format(Number(item.available_amount || 0));
+      return `${currency} ${shortfall} 추가 필요 (주문 필요 ${currency} ${required} · 현재 보유 ${currency} ${available})`;
+    });
+  return requirements.join(" · ") || "필요 외화 금액 확인 필요";
+}
 const quantity = (value) => `${number.format(Number(value || 0))}주`;
 const actionTime = () => new Date().toLocaleTimeString("ko-KR", {
   hour: "2-digit",
@@ -159,7 +171,7 @@ const riskPolicyFields = [
   { key: "max_country_weight", label: "한 국가 최대", type: "ratio", min: 0, max: 100, step: 1, unit: "%" },
   { key: "max_currency_weight", label: "한 통화 최대", type: "ratio", min: 0, max: 100, step: 1, unit: "%" },
   { key: "min_cash_weight", label: "최소 현금", type: "ratio", min: 0, max: 100, step: 0.5, unit: "%" },
-  { key: "max_daily_turnover", label: "하루 매매 한도", type: "ratio", min: 0, max: 100, step: 1, unit: "%" },
+  { key: "max_daily_turnover", label: "하루 주문금액/총자산 한도", type: "ratio", min: 0, max: 100, step: 1, unit: "%" },
   { key: "max_orders_per_trading_day", label: "하루 주문 수", type: "integer", min: 0, step: 1, unit: "건" },
   { key: "max_quote_age_minutes", label: "시세 최대 나이", type: "integer", min: 1, step: 1, unit: "분" },
 ];
@@ -644,7 +656,9 @@ function renderSnapshot(snapshot) {
   const overseasPositionCount = snapshot.positions.filter((item) => (
     item.scope === "overseas" && Number(item.hldg_qty || 0) !== 0
   )).length;
-  if (snapshot.overseas_data_status !== "legacy_unverified"
+  if (snapshot.overseas_data_status === "paper_virtual_buying_power_summary") {
+    elements.overseasValueNote.textContent = `KIS 모의 해외 주문한도 합계 ${money(snapshot.overseas_reported_total_amount)} · 실제 잔고와 총자산에서는 제외`;
+  } else if (snapshot.overseas_data_status !== "legacy_unverified"
     && overseasPositionCount === 0
     && Number(snapshot.overseas_evaluation_amount || 0) !== 0) {
     elements.overseasValueNote.textContent = "보유종목 0 · 외화 현금 원화 환산 포함";
@@ -1045,7 +1059,8 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
     return;
   }
   if (currentOrderPlan?.status === "AWAITING_FX") {
-    elements.approvalStatus.textContent = "환전 대기 계획이 보관되어 있습니다. KIS 환전과 계좌 동기화 후 같은 계획을 다시 승인할 수 있습니다.";
+    const funding = foreignExchangeRequirement(currentOrderPlan.plan);
+    elements.approvalStatus.textContent = `환전 대기 계획이 보관되어 있습니다. ${funding}. KIS 환전과 계좌 동기화 후 같은 계획을 다시 승인할 수 있습니다.`;
     elements.approvePortfolioChange.textContent = "환전 후 승인";
     elements.approvePortfolioChange.dataset.analysisId = String(analysis.id);
     elements.approvePortfolioChange.disabled = false;
@@ -1172,11 +1187,8 @@ function renderOrderPlan(orderPlan, executionApproval, snapshot, orders = []) {
     return;
   }
   if (awaitingFx) {
-    const currencies = (plan.foreign_funding || [])
-      .filter((item) => Number(item.shortfall_amount || 0) > 0)
-      .map((item) => `${item.currency} ${number.format(Number(item.shortfall_amount))}`)
-      .join(" · ");
-    elements.executionApprovalStatus.textContent = `이 계획은 보관됩니다. KIS에서 ${currencies} 환전 후 계좌 동기화하고 같은 계획을 승인해 주세요.`;
+    const funding = foreignExchangeRequirement(plan);
+    elements.executionApprovalStatus.textContent = `이 계획은 보관됩니다. ${funding}. KIS에서 환전 후 계좌 동기화하고 같은 계획을 승인해 주세요.`;
     return;
   }
   if (stale) {
@@ -1578,8 +1590,9 @@ async function loadDashboard() {
           );
           elements.approvalStatus.textContent = `승인 전 해결이 필요합니다. ${previewBlockers.join(" · ")}`;
         } else if (result.status === "AWAITING_FX") {
+          const funding = foreignExchangeRequirement(result.plan);
           showAccountAction("계획 생성 완료 · 환전 필요", "success", "plan");
-          elements.approvalStatus.textContent = "표시된 외화를 환전하고 계좌 동기화한 뒤, 이 목표 수량 계획을 그대로 승인할 수 있습니다.";
+          elements.approvalStatus.textContent = `${funding}. 해당 외화를 환전하고 계좌 동기화한 뒤, 이 목표 수량 계획을 그대로 승인할 수 있습니다.`;
         } else {
           showAccountAction(
             `계획 생성 완료 · ${actionTime()}`,
@@ -1805,8 +1818,9 @@ elements.approvePortfolioChange.addEventListener("click", async () => {
     }
     const orderCount = result.order_plan?.plan?.orders?.length || 0;
     const awaitingFx = result.order_plan?.status === "AWAITING_FX";
+    const funding = foreignExchangeRequirement(result.order_plan?.plan);
     const message = awaitingFx
-      ? "계획 보관 완료 · 필요한 외화를 환전하고 계좌 동기화한 뒤 같은 계획을 다시 승인해 주세요."
+      ? `계획 보관 완료 · ${funding}. 환전하고 계좌 동기화한 뒤 같은 계획을 다시 승인해 주세요.`
       : orderCount
       ? `승인 완료 · 내부 주문 ${orderCount}건 생성 · 시장별 정규장 전송 대기`
       : "승인 완료 · 실행할 주문 없음";

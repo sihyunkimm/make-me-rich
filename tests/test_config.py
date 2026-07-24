@@ -37,7 +37,7 @@ class OllamaSettingsTests(unittest.TestCase):
         self.assertEqual("qwen3:8b", settings.model)
         self.assertEqual(180, settings.timeout_seconds)
         self.assertEqual(16384, settings.context_length)
-        self.assertEqual(2048, settings.output_tokens)
+        self.assertEqual(4096, settings.output_tokens)
 
     def test_remote_ollama_url_is_rejected(self):
         with patch.dict(

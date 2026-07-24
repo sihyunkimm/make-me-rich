@@ -34,6 +34,49 @@ allow_ai_policy_changes = false
 
 
 class DashboardHandlerTests(unittest.TestCase):
+    def test_paper_plan_uses_kis_buying_power_instead_of_fx_balance(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.env_file = Path(".env")
+        draft = {
+            "status": "DRAFT",
+            "orders": [{
+                "symbol": "AAPL",
+                "market": "NASD",
+                "currency": "USD",
+                "side": "BUY",
+                "quantity": 1,
+                "limit_price": "200",
+            }],
+            "blockers": [],
+        }
+        settings = KisSettings("paper", "key", "secret", "12345678")
+
+        with (
+            patch(
+                "make_me_rich.dashboard.KisSettings.from_env",
+                return_value=settings,
+            ),
+            patch("make_me_rich.dashboard.KisClient") as client_class,
+        ):
+            client_class.return_value.get_overseas_buying_power.return_value = {
+                "tr_crcy_cd": "USD",
+                "ovrs_ord_psbl_amt": "100000",
+                "frcr_ord_psbl_amt1": "211514.98",
+                "echm_af_ord_psbl_amt": "100000",
+                "exrt": "1469.4",
+            }
+            refreshed = handler._refresh_draft_broker_funding(
+                draft,
+                {"environment": "paper"},
+            )
+
+        self.assertEqual("DRAFT", refreshed["status"])
+        self.assertFalse(refreshed["requires_foreign_exchange"])
+        client_class.return_value.get_overseas_buying_power.assert_called_once_with(
+            "NASD", "AAPL", "200"
+        )
+
     def test_risk_policy_payload_exposes_every_enforced_policy(self):
         with TemporaryDirectory() as temporary_directory:
             policy_path = Path(temporary_directory) / "risk.toml"
@@ -60,7 +103,13 @@ class DashboardHandlerTests(unittest.TestCase):
             payload["fixed_constraints"],
         )
         self.assertIn(
-            {"label": "환전", "value": "자동 환전 미지원, 환전 후 같은 계획 재검증"},
+            {
+                "label": "환전",
+                "value": (
+                    "모의계좌는 KIS 가상 주문자금 자동 적용, "
+                    "실계좌는 통합·환전 후 주문가능금액 확인"
+                ),
+            },
             payload["fixed_constraints"],
         )
         self.assertEqual("default", payload["investment_appetite"])
@@ -227,8 +276,8 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server = Mock()
         handler.server.risk_policy = Path("config/risk-policy.example.toml")
         handler.server.store.trading_activity_metrics.return_value = {
-            "approved_order_count": 0,
-            "approved_turnover_notional": 0.0,
+            "submitted_order_count": 0,
+            "submitted_turnover_notional": 0.0,
         }
         draft = {
             "status": "DRAFT",
@@ -1121,8 +1170,8 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server = Mock()
         handler.server.risk_policy = Path("config/risk-policy.example.toml")
         handler.server.store.trading_activity_metrics.return_value = {
-            "approved_order_count": 0,
-            "approved_turnover_notional": 0.0,
+            "submitted_order_count": 0,
+            "submitted_turnover_notional": 0.0,
         }
         handler.server.store.save_risk_evaluation.return_value = 11
         proposal_plan = {

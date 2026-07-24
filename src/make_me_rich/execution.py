@@ -264,9 +264,38 @@ def proposal_execution_violations(
 def refresh_order_draft_funding(
     draft: dict[str, Any],
     snapshot: dict[str, Any],
+    broker_buying_power: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    if broker_buying_power is not None:
+        return apply_broker_buying_power(
+            draft,
+            snapshot,
+            broker_buying_power,
+        )
+
     refreshed = dict(draft)
     foreign_funding = _foreign_buy_funding(snapshot, list(draft.get("orders") or []))
+    if str(snapshot.get("environment") or "").lower() == "paper":
+        paper_funding = [
+            {
+                **funding,
+                "available_amount": None,
+                "shortfall_amount": "0",
+                "funding_mode": "paper_broker_managed",
+            }
+            for funding in foreign_funding
+        ]
+        refreshed.update(
+            {
+                "status": "BLOCKED" if draft.get("blockers") else "DRAFT",
+                "foreign_funding": paper_funding,
+                "funding_mode": "paper_broker_managed",
+                "requires_foreign_exchange": False,
+                "foreign_exchange_actions": [],
+            }
+        )
+        return refreshed
+
     actions = []
     for funding in foreign_funding:
         shortfall = _decimal(funding["shortfall_amount"], "환전 필요 금액")
@@ -293,6 +322,139 @@ def refresh_order_draft_funding(
             "foreign_funding": foreign_funding,
             "requires_foreign_exchange": bool(actions),
             "foreign_exchange_actions": actions,
+        }
+    )
+    return refreshed
+
+
+def apply_broker_buying_power(
+    draft: dict[str, Any],
+    snapshot: dict[str, Any],
+    buying_power: list[dict[str, Any]],
+) -> dict[str, Any]:
+    environment = str(snapshot.get("environment") or "").lower()
+    required_by_currency: dict[str, Decimal] = {}
+    for order in draft.get("orders") or []:
+        currency = str(order.get("currency") or "KRW").upper()
+        if order.get("side") != "BUY" or currency == "KRW":
+            continue
+        required_by_currency[currency] = required_by_currency.get(
+            currency, Decimal("0")
+        ) + _decimal(order.get("limit_price"), "해외 주문 가격") * _decimal(
+            order.get("quantity"), "해외 주문 수량"
+        )
+
+    checks_by_currency: dict[str, list[dict[str, Any]]] = {}
+    for check in buying_power:
+        currency = str(check.get("tr_crcy_cd") or check.get("currency") or "").upper()
+        if currency:
+            checks_by_currency.setdefault(currency, []).append(check)
+
+    funding: list[dict[str, Any]] = []
+    blockers = list(draft.get("blockers") or [])
+    exchange_actions: list[dict[str, str]] = []
+    for currency, required in sorted(required_by_currency.items()):
+        checks = checks_by_currency.get(currency) or []
+        if not checks:
+            blockers.append(
+                f"{currency} 해외주식 주문가능금액을 KIS에서 확인하지 못했습니다."
+            )
+            continue
+        cash_available = min(
+            _decimal(check.get("ovrs_ord_psbl_amt") or 0, f"{currency} 외화 주문가능금액")
+            for check in checks
+        )
+        integrated_available = min(
+            _decimal(
+                check.get("frcr_ord_psbl_amt1")
+                or check.get("ovrs_ord_psbl_amt")
+                or 0,
+                f"{currency} 통합 주문가능금액",
+            )
+            for check in checks
+        )
+        after_exchange_available = min(
+            _decimal(
+                check.get("echm_af_ord_psbl_amt")
+                or check.get("ovrs_ord_psbl_amt")
+                or 0,
+                f"{currency} 환전 후 주문가능금액",
+            )
+            for check in checks
+        )
+        effective_available = max(cash_available, integrated_available)
+        shortfall = max(Decimal("0"), required - effective_available)
+        mode = (
+            "paper_virtual_cash"
+            if environment == "paper" and required <= cash_available
+            else "paper_virtual_integrated"
+            if environment == "paper" and required <= integrated_available
+            else "foreign_cash"
+            if required <= cash_available
+            else "integrated_margin"
+            if required <= integrated_available
+            else "paper_insufficient"
+            if environment == "paper"
+            else "manual_exchange_required"
+        )
+        funding.append(
+            {
+                "currency": currency,
+                "required_amount": format(required, "f"),
+                "available_amount": format(effective_available, "f"),
+                "cash_available_amount": format(cash_available, "f"),
+                "integrated_available_amount": format(integrated_available, "f"),
+                "after_exchange_available_amount": format(
+                    after_exchange_available, "f"
+                ),
+                "shortfall_amount": format(shortfall, "f"),
+                "funding_mode": mode,
+                "exchange_rate": str(checks[0].get("exrt") or ""),
+            }
+        )
+        if required <= effective_available:
+            continue
+        if environment == "paper":
+            blockers.append(
+                f"{currency} 모의 통합 주문가능금액이 부족합니다. "
+                f"필요 {format(required, 'f')}, 가능 {format(effective_available, 'f')}"
+            )
+            continue
+        if required <= after_exchange_available:
+            exchange_actions.append(
+                {
+                    "from_currency": "KRW",
+                    "to_currency": currency,
+                    "amount": format(shortfall, "f"),
+                    "reason": "foreign_buy_shortfall",
+                }
+            )
+            continue
+        blockers.append(
+            f"{currency} 주문가능금액이 환전 후에도 부족합니다. "
+            f"필요 {format(required, 'f')}, 환전 후 가능 "
+            f"{format(after_exchange_available, 'f')}"
+        )
+
+    refreshed = dict(draft)
+    refreshed.update(
+        {
+            "status": (
+                "BLOCKED"
+                if blockers
+                else "AWAITING_FX"
+                if exchange_actions
+                else "DRAFT"
+            ),
+            "blockers": blockers,
+            "foreign_funding": funding,
+            "funding_mode": (
+                "paper_broker_managed"
+                if environment == "paper"
+                else "live_broker_buying_power"
+            ),
+            "requires_foreign_exchange": bool(exchange_actions),
+            "foreign_exchange_actions": exchange_actions,
         }
     )
     return refreshed
@@ -431,9 +593,9 @@ def build_order_risk_plan(
         "evaluation_scope": "order_plan",
         "order_plan_id": order_plan.get("id"),
         "approval_id": order_plan.get("approval_id"),
-        "order_count": len(orders) + int(metrics.get("approved_order_count", 0)),
+        "order_count": len(orders) + int(metrics.get("submitted_order_count", 0)),
         "turnover": float(
-            (notional + _decimal(metrics.get("approved_turnover_notional", 0), "기승인 회전금액"))
+            (notional + _decimal(metrics.get("submitted_turnover_notional", 0), "기제출 주문금액"))
             / total
         ),
         "contains_market_order": any(

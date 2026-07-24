@@ -15,9 +15,14 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from make_me_rich.config import OllamaSettings
+from make_me_rich.risk import MARKET_COUNTRIES
 
 
 class OllamaApiError(RuntimeError):
+    pass
+
+
+class OllamaConstraintError(OllamaApiError):
     pass
 
 
@@ -42,8 +47,13 @@ def ensure_ollama_running(
             if local_app_data
             else None
         )
-        if candidate and candidate.exists():
-            executable = str(candidate)
+        try:
+            if candidate and candidate.exists():
+                executable = str(candidate)
+        except PermissionError as exc:
+            raise OllamaApiError(
+                "Ollama 실행 파일에 접근할 수 없어요. Windows 실행 권한을 확인해 주세요."
+            ) from exc
     if not executable:
         raise OllamaApiError(
             "Ollama가 설치되어 있지 않아요. Ollama를 설치한 뒤 다시 시도해 주세요."
@@ -92,28 +102,38 @@ ANALYSIS_SCHEMA = {
     "type": "object",
     "properties": {
         "decision": {"type": "string", "enum": ["hold", "review"]},
-        "summary": {"type": "string"},
+        "summary": {"type": "string", "maxLength": 240},
         "confidence": {"type": "number", "minimum": 0, "maximum": 1},
         "observations": {
             "type": "array",
+            "maxItems": 4,
             "items": {
                 "type": "object",
                 "properties": {
-                    "title": {"type": "string"},
-                    "detail": {"type": "string"},
+                    "title": {"type": "string", "maxLength": 80},
+                    "detail": {"type": "string", "maxLength": 320},
                 },
                 "required": ["title", "detail"],
                 "additionalProperties": False,
             },
         },
-        "risks": {"type": "array", "items": {"type": "string"}},
-        "data_gaps": {"type": "array", "items": {"type": "string"}},
+        "risks": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {"type": "string", "maxLength": 240},
+        },
+        "data_gaps": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {"type": "string", "maxLength": 240},
+        },
         "proposal": {
             "type": "object",
             "properties": {
                 "status": {"type": "string", "enum": ["none", "proposed"]},
                 "allocations": {
                     "type": "array",
+                    "maxItems": 10,
                     "items": {
                         "type": "object",
                         "properties": {
@@ -129,10 +149,11 @@ ANALYSIS_SCHEMA = {
                                 "minimum": 0,
                                 "maximum": 1,
                             },
-                            "rationale": {"type": "string"},
+                            "rationale": {"type": "string", "maxLength": 180},
                             "source_urls": {
                                 "type": "array",
-                                "items": {"type": "string"},
+                                "maxItems": 3,
+                                "items": {"type": "string", "maxLength": 500},
                             },
                         },
                         "required": [
@@ -212,6 +233,9 @@ class OllamaClient:
         }
         allowed_proposal_symbols = sorted(allowed_positions)
         response_schema = deepcopy(ANALYSIS_SCHEMA)
+        response_schema["properties"]["proposal"]["properties"]["allocations"][
+            "maxItems"
+        ] = max(10, len(held_positions))
         if allowed_proposal_symbols:
             response_schema["properties"]["proposal"]["properties"]["allocations"][
                 "items"
@@ -233,6 +257,174 @@ class OllamaClient:
         user_request_constraints = self._parse_user_request_constraints(
             normalized_user_request
         )
+        position_targets = self._position_target_constraints(
+            normalized_user_request,
+            allowed_positions,
+        )
+        if position_targets:
+            user_request_constraints["target_symbols"] = position_targets
+        if (
+            position_targets
+            and not user_request_constraints.get("target_buckets")
+            and not user_request_constraints.get("target_groups")
+        ):
+            focused_symbols = {
+                str(position.get("pdno") or "")
+                for position in held_positions
+                if position.get("pdno")
+            }
+            focused_symbols.update(
+                str(target.get("symbol") or "") for target in position_targets
+            )
+            allowed_positions = {
+                symbol: position
+                for symbol, position in allowed_positions.items()
+                if symbol in focused_symbols
+            }
+            allowed_proposal_symbols = sorted(allowed_positions)
+            response_schema["properties"]["proposal"]["properties"]["allocations"][
+                "items"
+            ]["properties"]["symbol"]["enum"] = allowed_proposal_symbols
+        individual_cap = user_request_constraints.get("max_individual_stock_weight")
+        if not isinstance(individual_cap, bool) and isinstance(
+            individual_cap, (int, float)
+        ):
+            effective_individual_cap = float(individual_cap)
+            risk_position_cap = (risk_constraints or {}).get("max_position_weight")
+            if not isinstance(risk_position_cap, bool) and isinstance(
+                risk_position_cap, (int, float)
+            ):
+                effective_individual_cap = min(
+                    effective_individual_cap,
+                    float(risk_position_cap),
+                )
+            try:
+                total_value = float(snapshot.get("total_evaluation_amount") or 0)
+            except (TypeError, ValueError):
+                total_value = 0
+            affordable_capacities = []
+            for symbol, position in allowed_positions.items():
+                if self._allocation_bucket(symbol, position) != "individual_stocks":
+                    continue
+                market_data = position.get("market_data") or {}
+                raw_price = (
+                    market_data.get("price")
+                    if str(position.get("currency") or "KRW") == "KRW"
+                    else market_data.get("base_price")
+                )
+                try:
+                    one_share_weight = float(raw_price or 0) / total_value
+                except (TypeError, ValueError, ZeroDivisionError):
+                    continue
+                if 0 < one_share_weight <= effective_individual_cap + 0.0001:
+                    maximum_quantity = math.floor(
+                        effective_individual_cap / one_share_weight
+                    )
+                    affordable_capacities.append(
+                        {
+                            "symbol": symbol,
+                            "country": MARKET_COUNTRIES.get(
+                                str(position.get("market") or ""),
+                                "UNKNOWN",
+                            ),
+                            "one_share_weight": one_share_weight,
+                            "maximum_weight": one_share_weight * maximum_quantity,
+                        }
+                    )
+            affordable_capacities.sort(
+                key=lambda value: value["maximum_weight"],
+                reverse=True,
+            )
+            user_request_constraints["individual_stock_symbols_within_cap"] = sorted(
+                item["symbol"] for item in affordable_capacities
+            )
+            user_request_constraints["individual_stock_capacities"] = [
+                {
+                    "symbol": item["symbol"],
+                    "country": item["country"],
+                    "one_share_weight": round(item["one_share_weight"], 6),
+                    "maximum_weight": round(item["maximum_weight"], 6),
+                }
+                for item in affordable_capacities
+            ]
+            individual_target = next(
+                (
+                    float(target["target_weight"])
+                    for target in user_request_constraints.get("target_buckets") or []
+                    if target.get("bucket") == "individual_stocks"
+                ),
+                None,
+            )
+            if individual_target is not None:
+                accumulated = 0.0
+                required_count = 0
+                for item in affordable_capacities:
+                    accumulated += item["maximum_weight"]
+                    required_count += 1
+                    if accumulated + 0.0001 >= individual_target:
+                        break
+                if accumulated + 0.0001 >= individual_target:
+                    user_request_constraints["minimum_individual_stock_count"] = max(
+                        int(
+                            user_request_constraints.get(
+                                "minimum_individual_stock_count", 0
+                            )
+                        ),
+                        required_count,
+                    )
+            country_minimums = []
+            for target in user_request_constraints.get("target_groups") or []:
+                if target.get("bucket") != "individual_stocks":
+                    continue
+                country = str(target.get("country") or "")
+                target_weight = target.get("target_weight")
+                if (
+                    not country
+                    or isinstance(target_weight, bool)
+                    or not isinstance(target_weight, (int, float))
+                ):
+                    continue
+                country_capacities = [
+                    item
+                    for item in affordable_capacities
+                    if item["country"] == country
+                ]
+                maximum_weight = sum(
+                    item["maximum_weight"] for item in country_capacities
+                )
+                tolerance = (
+                    max(
+                        (
+                            item["one_share_weight"]
+                            for item in country_capacities
+                        ),
+                        default=0.0,
+                    )
+                    / 2
+                )
+                if maximum_weight + tolerance + 0.0001 < float(target_weight):
+                    raise OllamaConstraintError(
+                        f"현재 허용 후보로는 {country} 개별주 목표를 종목별 상한 안에서 "
+                        f"구성할 수 없습니다: 요청 {float(target_weight):.2%}, "
+                        f"정수 주식 기준 최대 {maximum_weight:.2%}."
+                    )
+                accumulated = 0.0
+                required_count = 0
+                for item in country_capacities:
+                    accumulated += item["maximum_weight"]
+                    required_count += 1
+                    if accumulated + tolerance + 0.0001 >= float(target_weight):
+                        break
+                country_minimums.append(
+                    {
+                        "country": country,
+                        "minimum_count": required_count,
+                    }
+                )
+            if country_minimums:
+                user_request_constraints[
+                    "minimum_individual_stock_counts_by_country"
+                ] = country_minimums
         analysis_input = {
             "analysis_mode": analysis_mode,
             "account_snapshot": self._compact_account_snapshot(
@@ -274,8 +466,11 @@ class OllamaClient:
                     "copy symbol, market, and currency from the same input row",
                     "use only input source URLs",
                     "set an integer target_quantity for every selected or currently held symbol",
+                    "never exceed each row's maximum_affordable_quantity",
                     "set max_price_deviation_rate for every allocation",
                     "keep total target cost within account value and the risk cash reserve",
+                    "when proposal_required is true, change at least one target quantity",
+                    "apply every required correction in risk_feedback before claiming completion",
                     "return every required key even when its array is empty",
                 ],
             },
@@ -290,7 +485,7 @@ class OllamaClient:
                     "현재 비중은 현금을 포함한 total_evaluation_amount_krw를 분모로 계산한다. 주식만 놓고 "
                     "계산한 비중을 전체 자산 비중이라고 표현하지 않는다. 리스크 정책 위반 여부는 "
                     "애플리케이션이 계산하므로 요약, 관찰, 위험, 제안 근거에서 정책 위반·준수 여부를 "
-                    "단정하지 않고 투자 위험만 설명한다. "
+                    "단정하지 않는다. 투자 제한 조건이나 시장 참여 제한을 만들지 않고 투자 위험만 설명한다. "
                     "analysis_mode가 initial_portfolio이면 보유 종목이 없다는 이유만으로 hold하지 않는다. "
                     "후보 종목별 시세와 출처가 있으면 risk_constraints를 지키는 첫 목표 포트폴리오를 구성하고 "
                     "decision을 review, proposal.status를 proposed로 작성한다. 목표 수량에서 계산한 신규 투자액은 "
@@ -303,7 +498,9 @@ class OllamaClient:
                     "입력에 있는 source URL을 근거로 포함한다. "
                     "제안이 없으면 proposal.status를 none, allocations를 빈 배열로 작성한다. "
                     "risk_feedback이 있으면 이전 제안이 사전 검사에서 막힌 이유다. 같은 위반을 반복하지 말고 "
-                    "risk_constraints 안에서 목표 수량과 허용 가격 변동률을 수정한 새 제안을 작성한다. "
+                    "각 검사 결과와 필수 수정을 모두 반영해 risk_constraints 안에서 목표 수량과 허용 가격 "
+                    "변동률을 처음부터 다시 계산한 완전한 새 제안을 작성한다. 정책을 준수한다는 설명만 "
+                    "추가하거나 일부 위반만 수정하지 않는다. "
                     "proposal은 주문이 아니며 목표 보유 수량만 제안한다. 매수·매도 증감 수량이나 주문 유형을 생성하지 않는다. "
                     "proposal_required가 false일 때만 근거가 실제로 부족하면 hold를 선택할 수 있다. "
                     "결과는 한국어로 작성한다."
@@ -316,7 +513,8 @@ class OllamaClient:
             "account_snapshot.position_columns describes each compact position row. "
             "Each allocation.symbol must exactly match a symbol in those rows and the "
             "response schema enum. Copy market and currency from the same row; do not "
-            "infer or change them. Use only URLs listed in market_data_sources or the "
+            "infer or change them. target_quantity must not exceed that row's "
+            "maximum_affordable_quantity. Use only URLs listed in market_data_sources or the "
             "research context as source_urls. "
             "When risk_constraints.require_source_attribution is true, every allocation "
             "must include at least one verified source URL. "
@@ -337,7 +535,15 @@ class OllamaClient:
             "derived values approximate every listed target_weight. "
             "If it includes max_individual_stock_weight, every ordinary stock allocation "
             "must be at or below that weight. If it includes minimum_individual_stock_count, "
-            "include at least that many distinct ordinary stock symbols. Never duplicate "
+            "include at least that many distinct ordinary stock symbols with positive quantities. "
+            "When individual_stock_symbols_within_cap is present, choose positive individual-stock "
+            "targets only from that list; symbols outside it cannot fit even one share under the "
+            "requested cap. individual_stock_capacities gives each eligible symbol's one-share "
+            "weight and maximum achievable weight after whole-share rounding. When an individual-stock "
+            "bucket target is present, select enough symbols whose maximum_weight sum reaches that "
+            "target, preferring higher-capacity symbols when necessary. "
+            "minimum_individual_stock_counts_by_country gives the minimum positive symbol count "
+            "required for each country-specific stock target. Never duplicate "
             "an allocation symbol. For each allocation independently choose a "
             "max_price_deviation_rate between 0 and 1. It is the maximum acceptable "
             "upward or downward move from the supplied current_price before submission. "
@@ -379,6 +585,14 @@ class OllamaClient:
         except json.JSONDecodeError as exc:
             raise OllamaApiError("Ollama가 유효한 분석 JSON을 반환하지 않았습니다.") from exc
         self._normalize_proposal_instruments(result, allowed_positions)
+        self._ensure_held_positions_in_proposal(result, held_positions)
+        self._deduplicate_proposal_allocations(result)
+        self._normalize_user_request_quantities(
+            result,
+            snapshot,
+            user_request_constraints,
+        )
+        self._normalize_proposal_quantities(result, snapshot, risk_constraints)
         self._validate_analysis_result(
             result,
             snapshot,
@@ -410,7 +624,18 @@ class OllamaClient:
 
         target_buckets = []
         bucket_keywords = (
-            ("s_and_p_500", ("s&p 500", "s&p500", "sp500", "snp500", "snp 500")),
+            (
+                "s_and_p_500",
+                (
+                    "s&p 500",
+                    "s&p500",
+                    "s&p etf",
+                    "s&p 지수 etf",
+                    "sp500",
+                    "snp500",
+                    "snp 500",
+                ),
+            ),
             (
                 "short_term_bond_etf",
                 ("단기채 etf", "단기채권 etf", "short term bond", "short-term bond"),
@@ -422,12 +647,41 @@ class OllamaClient:
             if weight is not None:
                 target_buckets.append({"bucket": bucket, "target_weight": weight})
 
+        target_groups = []
+        for country, keywords in (
+            ("KR", ("한국 개별주", "국내 개별주", "korean stocks")),
+            ("US", ("미국 개별주", "미국 주식", "us stocks")),
+        ):
+            weight = OllamaClient._weight_near_keywords(text, keywords)
+            if weight is not None:
+                target_groups.append(
+                    {
+                        "country": country,
+                        "bucket": "individual_stocks",
+                        "target_weight": weight,
+                    }
+                )
+        if target_groups:
+            target_buckets = [
+                target
+                for target in target_buckets
+                if target["bucket"] != "individual_stocks"
+            ]
+
         constraints: dict[str, Any] = {}
         if target_buckets:
             constraints["target_buckets"] = target_buckets
             constraints["target_bucket_weight_sum"] = sum(
                 item["target_weight"] for item in target_buckets
             )
+        if target_groups:
+            constraints["target_groups"] = target_groups
+        cash_weight = OllamaClient._weight_near_keywords(
+            text,
+            ("현금", "cash"),
+        )
+        if cash_weight is not None:
+            constraints["target_cash_weight"] = cash_weight
         individual_cap = OllamaClient._individual_stock_cap(text)
         if individual_cap is not None:
             constraints["max_individual_stock_weight"] = individual_cap
@@ -451,6 +705,35 @@ class OllamaClient:
         ) and ("개별" in text or "individual" in text):
             constraints["include_current_holdings_in_bucket"] = "individual_stocks"
         return constraints
+
+    @staticmethod
+    def _position_target_constraints(
+        user_request: str,
+        allowed_positions: dict[str, dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        text = " ".join(str(user_request or "").lower().split())
+        targets = []
+        for symbol, position in sorted(allowed_positions.items()):
+            aliases = {
+                str(symbol or "").strip().lower(),
+                str(position.get("prdt_name") or "").strip().lower(),
+            }
+            weight = None
+            for alias in sorted(aliases, key=len, reverse=True):
+                if len(alias) < 2:
+                    continue
+                match = re.search(
+                    rf"(?<![0-9a-z]){re.escape(alias)}(?![0-9a-z]).{{0,40}}?"
+                    rf"{_PERCENT_PATTERN.pattern}",
+                    text,
+                    re.IGNORECASE,
+                )
+                if match:
+                    weight = float(match.group(1)) / 100
+                    break
+            if weight is not None:
+                targets.append({"symbol": symbol, "target_weight": weight})
+        return targets
 
     @staticmethod
     def _weight_near_keywords(
@@ -622,6 +905,582 @@ class OllamaClient:
                 allocation["source_urls"] = [source_url]
 
     @staticmethod
+    def _ensure_held_positions_in_proposal(
+        result: Any,
+        held_positions: list[dict[str, Any]],
+    ) -> None:
+        if not isinstance(result, dict):
+            return
+        proposal = result.get("proposal")
+        if not isinstance(proposal, dict) or proposal.get("status") != "proposed":
+            return
+        allocations = proposal.get("allocations") if isinstance(proposal, dict) else None
+        if not isinstance(allocations, list):
+            return
+        proposed_symbols = {
+            str(allocation.get("symbol") or "")
+            for allocation in allocations
+            if isinstance(allocation, dict)
+        }
+        for position in held_positions:
+            symbol = str(position.get("pdno") or "")
+            if not symbol or symbol in proposed_symbols:
+                continue
+            try:
+                quantity = float(position.get("hldg_qty") or 0)
+            except (TypeError, ValueError):
+                continue
+            if quantity <= 0 or not quantity.is_integer():
+                continue
+            source_url = str(position.get("market_data", {}).get("source_url") or "")
+            allocations.append(
+                {
+                    "symbol": symbol,
+                    "market": str(position.get("market") or ""),
+                    "currency": str(position.get("currency") or ""),
+                    "target_quantity": int(quantity),
+                    "max_price_deviation_rate": 0.05,
+                    "rationale": "누락된 현재 보유 종목을 기존 수량으로 유지합니다.",
+                    "source_urls": [source_url] if source_url else [],
+                }
+            )
+            proposed_symbols.add(symbol)
+
+    @staticmethod
+    def _deduplicate_proposal_allocations(result: Any) -> None:
+        if not isinstance(result, dict):
+            return
+        proposal = result.get("proposal")
+        allocations = proposal.get("allocations") if isinstance(proposal, dict) else None
+        if not isinstance(allocations, list):
+            return
+
+        deduplicated = []
+        indexes: dict[str, int] = {}
+        for allocation in allocations:
+            if not isinstance(allocation, dict):
+                deduplicated.append(allocation)
+                continue
+            symbol = str(allocation.get("symbol") or "")
+            if not symbol or symbol not in indexes:
+                if symbol:
+                    indexes[symbol] = len(deduplicated)
+                deduplicated.append(allocation)
+                continue
+
+            index = indexes[symbol]
+            existing = deduplicated[index]
+            existing_quantity = existing.get("target_quantity")
+            duplicate_quantity = allocation.get("target_quantity")
+            use_duplicate = (
+                isinstance(duplicate_quantity, int)
+                and not isinstance(duplicate_quantity, bool)
+                and (
+                    not isinstance(existing_quantity, int)
+                    or isinstance(existing_quantity, bool)
+                    or duplicate_quantity > existing_quantity
+                )
+            )
+            merged = deepcopy(allocation if use_duplicate else existing)
+            deviations = [
+                value
+                for value in (
+                    existing.get("max_price_deviation_rate"),
+                    allocation.get("max_price_deviation_rate"),
+                )
+                if isinstance(value, (int, float)) and not isinstance(value, bool)
+            ]
+            if deviations:
+                merged["max_price_deviation_rate"] = min(deviations)
+            merged["source_urls"] = list(
+                dict.fromkeys(
+                    [
+                        url
+                        for item in (existing, allocation)
+                        for url in item.get("source_urls") or []
+                        if isinstance(url, str)
+                    ]
+                )
+            )[:3]
+            rationale = str(merged.get("rationale") or "").strip()
+            merged["rationale"] = (
+                f"{rationale} 동일 종목의 중복 제안을 하나의 최종 목표로 통합했습니다."
+            ).strip()
+            deduplicated[index] = merged
+
+        proposal["allocations"] = deduplicated
+
+    @staticmethod
+    def _normalize_user_request_quantities(
+        result: Any,
+        snapshot: dict[str, Any],
+        user_request_constraints: dict[str, Any],
+    ) -> None:
+        if not isinstance(result, dict) or not user_request_constraints:
+            return
+        proposal = result.get("proposal")
+        allocations = proposal.get("allocations") if isinstance(proposal, dict) else None
+        if not isinstance(allocations, list):
+            return
+        try:
+            total_value = float(snapshot.get("total_evaluation_amount") or 0)
+        except (TypeError, ValueError):
+            return
+        if total_value <= 0:
+            return
+        positions = {
+            str(position.get("pdno") or ""): position
+            for position in snapshot.get("positions") or []
+        }
+        target_sets = []
+        for target in user_request_constraints.get("target_buckets") or []:
+            bucket = str(target.get("bucket") or "")
+            target_sets.append(
+                (
+                    target,
+                    lambda symbol, position, expected=bucket: (
+                        OllamaClient._allocation_bucket(symbol, position) == expected
+                    ),
+                )
+            )
+        for target in user_request_constraints.get("target_groups") or []:
+            bucket = str(target.get("bucket") or "")
+            country = str(target.get("country") or "")
+            target_sets.append(
+                (
+                    target,
+                    lambda symbol, position, expected_bucket=bucket, expected_country=country: (
+                        OllamaClient._allocation_bucket(symbol, position)
+                        == expected_bucket
+                        and MARKET_COUNTRIES.get(
+                            str(position.get("market") or ""), "UNKNOWN"
+                        )
+                        == expected_country
+                    ),
+                )
+            )
+        for target in user_request_constraints.get("target_symbols") or []:
+            target_symbol = str(target.get("symbol") or "")
+            target_sets.append(
+                (
+                    target,
+                    lambda symbol, _position, expected=target_symbol: symbol == expected,
+                )
+            )
+
+        for target, matches_target in target_sets:
+            target_weight = target.get("target_weight")
+            if (
+                isinstance(target_weight, bool)
+                or not isinstance(target_weight, (int, float))
+            ):
+                continue
+            priced_allocations = []
+            for allocation in allocations:
+                if not isinstance(allocation, dict):
+                    continue
+                symbol = str(allocation.get("symbol") or "")
+                position = positions.get(symbol)
+                if not position or not matches_target(symbol, position):
+                    continue
+                market_data = position.get("market_data") or {}
+                raw_price = (
+                    market_data.get("price")
+                    if str(position.get("currency") or "KRW") == "KRW"
+                    else market_data.get("base_price")
+                )
+                try:
+                    price = float(raw_price or 0)
+                except (TypeError, ValueError):
+                    continue
+                if price > 0:
+                    priced_allocations.append((allocation, price))
+            if not priced_allocations:
+                continue
+            target_notional = total_value * max(0.0, float(target_weight))
+            OllamaClient._set_closest_target_quantities(
+                priced_allocations,
+                target_notional,
+            )
+            for allocation, price in priced_allocations:
+                quantity = allocation["target_quantity"]
+                rationale = str(allocation.get("rationale") or "").strip()
+                adjustment = (
+                    "애플리케이션이 사용자 요청 비중으로 목표 수량을 "
+                    f"{quantity}주로 계산했습니다."
+                )
+                allocation["rationale"] = f"{rationale} {adjustment}".strip()
+
+        individual_cap = user_request_constraints.get("max_individual_stock_weight")
+        if not isinstance(individual_cap, bool) and isinstance(
+            individual_cap, (int, float)
+        ):
+            for allocation in allocations:
+                if not isinstance(allocation, dict):
+                    continue
+                symbol = str(allocation.get("symbol") or "")
+                position = positions.get(symbol)
+                if (
+                    not position
+                    or OllamaClient._allocation_bucket(symbol, position)
+                    != "individual_stocks"
+                ):
+                    continue
+                market_data = position.get("market_data") or {}
+                raw_price = (
+                    market_data.get("price")
+                    if str(position.get("currency") or "KRW") == "KRW"
+                    else market_data.get("base_price")
+                )
+                try:
+                    price = float(raw_price or 0)
+                except (TypeError, ValueError):
+                    continue
+                if price <= 0:
+                    continue
+                maximum_quantity = math.floor(
+                    total_value * max(0.0, float(individual_cap)) / price
+                )
+                allocation["target_quantity"] = min(
+                    int(allocation.get("target_quantity") or 0),
+                    maximum_quantity,
+                )
+
+        target_cash_weight = user_request_constraints.get("target_cash_weight")
+        if not isinstance(target_cash_weight, bool) and isinstance(
+            target_cash_weight, (int, float)
+        ):
+            target_invested = max(0.0, 1.0 - float(target_cash_weight))
+        elif user_request_constraints.get("target_buckets"):
+            target_invested = sum(
+                float(target.get("target_weight") or 0)
+                for target in user_request_constraints["target_buckets"]
+            )
+        elif user_request_constraints.get("target_groups"):
+            target_invested = sum(
+                float(target.get("target_weight") or 0)
+                for target in user_request_constraints["target_groups"]
+            )
+        elif user_request_constraints.get("target_symbols"):
+            target_invested = sum(
+                float(target.get("target_weight") or 0)
+                for target in user_request_constraints["target_symbols"]
+            )
+        else:
+            target_invested = None
+        if target_invested is not None:
+            OllamaClient._reduce_target_overflow(
+                allocations,
+                positions,
+                total_value,
+                min(1.0, target_invested),
+                target_sets,
+                allow_nearest_overflow=(
+                    target_invested < 1.0
+                ),
+                max_individual_stock_weight=individual_cap,
+            )
+
+    @staticmethod
+    def _set_closest_target_quantities(
+        priced_allocations: list[tuple[dict[str, Any], float]],
+        target_notional: float,
+    ) -> None:
+        target_per_allocation = target_notional / len(priced_allocations)
+        for allocation, price in priced_allocations:
+            allocation["target_quantity"] = max(
+                0,
+                math.floor(target_per_allocation / price + 0.5),
+            )
+
+        while True:
+            current = sum(
+                price * int(allocation["target_quantity"])
+                for allocation, price in priced_allocations
+            )
+            current_error = abs(current - target_notional)
+            best_change = None
+            best_error = current_error
+            for allocation, price in priced_allocations:
+                quantity = int(allocation["target_quantity"])
+                for delta in (-1, 1):
+                    if quantity + delta < 0:
+                        continue
+                    candidate_error = abs(current + price * delta - target_notional)
+                    if candidate_error + 1e-9 < best_error:
+                        best_error = candidate_error
+                        best_change = (allocation, quantity + delta)
+            if best_change is None:
+                return
+            best_change[0]["target_quantity"] = best_change[1]
+
+    @staticmethod
+    def _reduce_target_overflow(
+        allocations: list[dict[str, Any]],
+        positions: dict[str, dict[str, Any]],
+        total_value: float,
+        target_invested_weight: float,
+        target_sets: list[tuple[dict[str, Any], Any]],
+        *,
+        allow_nearest_overflow: bool,
+        max_individual_stock_weight: Any = None,
+    ) -> None:
+        priced = []
+        for allocation in allocations:
+            symbol = str(allocation.get("symbol") or "")
+            position = positions.get(symbol)
+            if not position:
+                continue
+            market_data = position.get("market_data") or {}
+            raw_price = (
+                market_data.get("price")
+                if str(position.get("currency") or "KRW") == "KRW"
+                else market_data.get("base_price")
+            )
+            try:
+                price = float(raw_price or 0)
+            except (TypeError, ValueError):
+                continue
+            if price > 0:
+                priced.append((allocation, symbol, position, price))
+
+        maximum_notional = total_value * target_invested_weight
+
+        def notional() -> float:
+            return sum(
+                price * int(allocation.get("target_quantity") or 0)
+                for allocation, _symbol, _position, price in priced
+            )
+
+        def request_error() -> float:
+            error = (notional() / total_value - target_invested_weight) ** 2
+            for target, matches_target in target_sets:
+                target_weight = float(target.get("target_weight") or 0)
+                actual = sum(
+                    price * int(allocation.get("target_quantity") or 0)
+                    for allocation, symbol, position, price in priced
+                    if matches_target(symbol, position)
+                ) / total_value
+                error += (actual - target_weight) ** 2
+            return error
+
+        def targets_within_tolerance() -> bool:
+            for target, matches_target in target_sets:
+                target_weight = float(target.get("target_weight") or 0)
+                matching = [
+                    (allocation, price)
+                    for allocation, symbol, position, price in priced
+                    if matches_target(symbol, position)
+                ]
+                actual = sum(
+                    price * int(allocation.get("target_quantity") or 0)
+                    for allocation, price in matching
+                ) / total_value
+                granularities = [price / total_value for _allocation, price in matching]
+                factor = 0.5 if target.get("symbol") else 1.5
+                tolerance = max(granularities, default=0.0) * factor + 0.0001
+                if abs(actual - target_weight) > tolerance:
+                    return False
+            return True
+
+        while notional() > maximum_notional + 1e-6:
+            best_allocation = None
+            best_quantity = None
+            best_error = request_error() if allow_nearest_overflow else float("inf")
+            overflow = notional() - maximum_notional
+            for allocation, _symbol, _position, price in priced:
+                quantity = int(allocation.get("target_quantity") or 0)
+                if quantity <= 0:
+                    continue
+                reduction = (
+                    1
+                    if allow_nearest_overflow
+                    else min(quantity, max(1, math.ceil(overflow / price)))
+                )
+                allocation["target_quantity"] = quantity - reduction
+                candidate_error = request_error()
+                candidate_is_valid = targets_within_tolerance()
+                allocation["target_quantity"] = quantity
+                if not candidate_is_valid:
+                    continue
+                if candidate_error < best_error:
+                    best_error = candidate_error
+                    best_allocation = allocation
+                    best_quantity = quantity - reduction
+            if best_allocation is None:
+                break
+            best_allocation["target_quantity"] = best_quantity
+
+        while True:
+            current_error = request_error()
+            current_distance = abs(notional() - maximum_notional)
+            best_allocation = None
+            best_error = current_error
+            best_distance = current_distance
+            for allocation, symbol, position, price in priced:
+                candidate_notional = notional() + price
+                if (
+                    candidate_notional > maximum_notional + 1e-6
+                    and (
+                        not allow_nearest_overflow
+                        or candidate_notional - maximum_notional > price / 2 + 1e-6
+                    )
+                ):
+                    continue
+                quantity = int(allocation.get("target_quantity") or 0)
+                if (
+                    OllamaClient._allocation_bucket(symbol, position)
+                    == "individual_stocks"
+                    and not isinstance(max_individual_stock_weight, bool)
+                    and isinstance(max_individual_stock_weight, (int, float))
+                    and price * (quantity + 1) / total_value
+                    > float(max_individual_stock_weight) + 0.0001
+                ):
+                    continue
+                allocation["target_quantity"] = quantity + 1
+                candidate_error = request_error()
+                candidate_is_valid = targets_within_tolerance()
+                allocation["target_quantity"] = quantity
+                if not candidate_is_valid:
+                    continue
+                candidate_distance = abs(candidate_notional - maximum_notional)
+                if (
+                    candidate_error + 1e-12 < best_error
+                    or (
+                        abs(candidate_error - best_error) <= 1e-12
+                        and candidate_distance + 1e-6 < best_distance
+                    )
+                ):
+                    best_distance = candidate_distance
+                    best_error = candidate_error
+                    best_allocation = allocation
+            if best_allocation is None:
+                return
+            best_allocation["target_quantity"] = (
+                int(best_allocation.get("target_quantity") or 0) + 1
+            )
+
+    @staticmethod
+    def _normalize_proposal_quantities(
+        result: Any,
+        snapshot: dict[str, Any],
+        risk_constraints: dict[str, Any] | None,
+    ) -> None:
+        if not isinstance(result, dict) or not isinstance(risk_constraints, dict):
+            return
+        proposal = result.get("proposal")
+        allocations = proposal.get("allocations") if isinstance(proposal, dict) else None
+        if not isinstance(allocations, list):
+            return
+        try:
+            total_value = float(snapshot.get("total_evaluation_amount") or 0)
+            max_position_weight = float(
+                risk_constraints.get("max_position_weight", 1)
+            )
+            max_country_weight = float(
+                risk_constraints.get("max_country_weight", 1)
+            )
+            max_currency_weight = float(
+                risk_constraints.get("max_currency_weight", 1)
+            )
+            min_cash_weight = float(risk_constraints.get("min_cash_weight", 0))
+        except (TypeError, ValueError):
+            return
+        if total_value <= 0:
+            return
+
+        positions = {
+            str(position.get("pdno") or ""): position
+            for position in snapshot.get("positions") or []
+        }
+        entries = []
+        for allocation in allocations:
+            if not isinstance(allocation, dict):
+                continue
+            symbol = str(allocation.get("symbol") or "")
+            position = positions.get(symbol)
+            quantity = allocation.get("target_quantity")
+            if (
+                not position
+                or isinstance(quantity, bool)
+                or not isinstance(quantity, int)
+                or quantity < 0
+            ):
+                continue
+            market_data = position.get("market_data") or {}
+            raw_price = (
+                market_data.get("price")
+                if str(position.get("currency") or "KRW") == "KRW"
+                else market_data.get("base_price")
+            )
+            try:
+                price = float(raw_price or 0)
+            except (TypeError, ValueError):
+                continue
+            if price <= 0:
+                continue
+            maximum_quantity = math.floor(
+                total_value * max(0.0, max_position_weight) / price
+            )
+            capped_quantity = min(quantity, maximum_quantity)
+            allocation["target_quantity"] = capped_quantity
+            entries.append(
+                {
+                    "allocation": allocation,
+                    "original_quantity": quantity,
+                    "quantity": capped_quantity,
+                    "price": price,
+                    "country": MARKET_COUNTRIES.get(
+                        str(position.get("market") or ""), "UNKNOWN"
+                    ),
+                    "currency": str(position.get("currency") or "UNKNOWN"),
+                }
+            )
+        if not entries:
+            return
+
+        scales = [1.0] * len(entries)
+        total_notional = sum(
+            entry["price"] * entry["quantity"] for entry in entries
+        )
+        investable = total_value * max(0.0, 1.0 - min_cash_weight)
+        if total_notional > investable and total_notional > 0:
+            total_scale = investable / total_notional
+            scales = [min(scale, total_scale) for scale in scales]
+
+        for group_key, group_limit in (
+            ("country", max_country_weight),
+            ("currency", max_currency_weight),
+        ):
+            group_totals: dict[str, float] = {}
+            for entry in entries:
+                group = str(entry[group_key])
+                group_totals[group] = group_totals.get(group, 0.0) + (
+                    entry["price"] * entry["quantity"]
+                )
+            for group, group_total in group_totals.items():
+                maximum = total_value * max(0.0, group_limit)
+                if group_total <= maximum or group_total <= 0:
+                    continue
+                group_scale = maximum / group_total
+                for index, entry in enumerate(entries):
+                    if entry[group_key] == group:
+                        scales[index] = min(scales[index], group_scale)
+
+        for entry, scale in zip(entries, scales):
+            quantity = math.floor(entry["quantity"] * max(0.0, scale))
+            allocation = entry["allocation"]
+            allocation["target_quantity"] = quantity
+            if quantity == entry["original_quantity"]:
+                continue
+            rationale = str(allocation.get("rationale") or "").strip()
+            adjustment = (
+                "애플리케이션이 계좌 총자산과 리스크 한도로 목표 수량을 "
+                f"{quantity}주로 조정했습니다."
+            )
+            allocation["rationale"] = f"{rationale} {adjustment}".strip()
+
+    @staticmethod
     def _validate_analysis_result(
         result: Any,
         snapshot: dict[str, Any] | None = None,
@@ -659,9 +1518,9 @@ class OllamaClient:
             if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
                 raise OllamaApiError(f"Ollama 분석 {field} 형식이 올바르지 않습니다.")
 
-        OllamaClient._reject_policy_compliance_claims(result)
-
         proposal = result.get("proposal")
+        if OllamaClient._sanitize_policy_compliance_claims(result):
+            OllamaClient._preserve_reduced_holdings(proposal, snapshot or {})
         if proposal_required and (
             result.get("decision") != "review"
             or not isinstance(proposal, dict)
@@ -679,6 +1538,14 @@ class OllamaClient:
             research_context,
             require_source_attribution=require_source_attribution,
         )
+        if proposal_required and not OllamaClient._proposal_changes_quantities(
+            proposal,
+            snapshot or {},
+        ):
+            raise OllamaApiError(
+                "모든 목표 수량이 현재 보유 수량과 모두 같습니다. "
+                "허용 후보와 시세를 사용해 실제 수량 변경이 있는 새 제안을 작성하세요."
+            )
         OllamaClient._validate_user_request_constraints(
             proposal,
             snapshot or {},
@@ -686,43 +1553,151 @@ class OllamaClient:
         )
 
     @staticmethod
-    def _reject_policy_compliance_claims(result: dict[str, Any]) -> None:
-        narratives = [str(result.get("summary") or "")]
-        narratives.extend(str(value) for value in result.get("risks") or [])
-        for observation in result.get("observations") or []:
-            narratives.extend(
-                (
-                    str(observation.get("title") or ""),
-                    str(observation.get("detail") or ""),
+    def _proposal_changes_quantities(
+        proposal: Any,
+        snapshot: dict[str, Any],
+    ) -> bool:
+        if not isinstance(proposal, dict):
+            return False
+        current_quantities = {}
+        for position in snapshot.get("positions") or []:
+            try:
+                current_quantities[str(position.get("pdno") or "")] = int(
+                    float(position.get("hldg_qty") or 0)
                 )
+            except (TypeError, ValueError):
+                continue
+        return any(
+            isinstance(allocation, dict)
+            and isinstance(allocation.get("target_quantity"), int)
+            and not isinstance(allocation.get("target_quantity"), bool)
+            and allocation["target_quantity"]
+            != current_quantities.get(str(allocation.get("symbol") or ""), 0)
+            for allocation in proposal.get("allocations") or []
+        )
+
+    @staticmethod
+    def _sanitize_policy_compliance_claims(result: dict[str, Any]) -> bool:
+        removed_claim = False
+        summary = str(result.get("summary") or "")
+        result["summary"] = OllamaClient._without_policy_compliance_claims(
+            summary,
+            "투자 위험과 목표 포트폴리오를 검토했습니다.",
+        )
+        removed_claim = result["summary"] != summary.strip()
+        for observation in result.get("observations") or []:
+            title = str(observation.get("title") or "")
+            detail = str(observation.get("detail") or "")
+            observation["title"] = OllamaClient._without_policy_compliance_claims(
+                title,
+                "투자 위험 검토",
             )
+            observation["detail"] = OllamaClient._without_policy_compliance_claims(
+                detail,
+                "정책 판단과 별도로 투자 위험을 검토했습니다.",
+            )
+            removed_claim = removed_claim or observation["title"] != title.strip()
+            removed_claim = removed_claim or observation["detail"] != detail.strip()
+        for field in ("risks", "data_gaps"):
+            sanitized_values = []
+            for value in result.get(field) or []:
+                original = str(value)
+                sanitized = OllamaClient._without_policy_compliance_claims(
+                    original, ""
+                )
+                removed_claim = removed_claim or sanitized != original.strip()
+                if sanitized:
+                    sanitized_values.append(sanitized)
+            result[field] = sanitized_values
         proposal = result.get("proposal")
         if isinstance(proposal, dict):
-            narratives.extend(
-                str(allocation.get("rationale") or "")
-                for allocation in proposal.get("allocations") or []
-                if isinstance(allocation, dict)
-            )
+            for allocation in proposal.get("allocations") or []:
+                if isinstance(allocation, dict):
+                    rationale = str(allocation.get("rationale") or "")
+                    allocation["rationale"] = (
+                        OllamaClient._without_policy_compliance_claims(
+                            rationale,
+                            "투자 위험과 목표 포트폴리오 구성을 고려했습니다.",
+                        )
+                    )
+                    removed_claim = (
+                        removed_claim
+                        or allocation["rationale"] != rationale.strip()
+                    )
+        return removed_claim
 
-        policy_terms = ("리스크 제약", "리스크 한도", "risk constraint", "risk limit")
+    @staticmethod
+    def _preserve_reduced_holdings(
+        proposal: Any,
+        snapshot: dict[str, Any],
+    ) -> None:
+        if not isinstance(proposal, dict):
+            return
+        current_quantities = {}
+        for position in snapshot.get("positions") or []:
+            try:
+                quantity = float(position.get("hldg_qty") or 0)
+            except (TypeError, ValueError):
+                continue
+            if quantity > 0 and quantity.is_integer():
+                current_quantities[str(position.get("pdno") or "")] = int(quantity)
+        for allocation in proposal.get("allocations") or []:
+            if not isinstance(allocation, dict):
+                continue
+            current_quantity = current_quantities.get(
+                str(allocation.get("symbol") or "")
+            )
+            target_quantity = allocation.get("target_quantity")
+            if (
+                current_quantity is not None
+                and isinstance(target_quantity, int)
+                and not isinstance(target_quantity, bool)
+                and target_quantity < current_quantity
+            ):
+                allocation["target_quantity"] = current_quantity
+                allocation["rationale"] = (
+                    "AI의 정책 준수 단정을 제거하여 현재 보유 수량을 유지합니다."
+                )
+
+    @staticmethod
+    def _without_policy_compliance_claims(text: str, fallback: str) -> str:
+        policy_terms = (
+            "리스크 제약",
+            "리스크 한도",
+            "리스크 관리 기준",
+            "투자 제한 조건",
+            "시장 참여 제한",
+            "risk constraint",
+            "risk limit",
+            "risk policy",
+            "investment restriction",
+        )
         judgment_terms = (
             "위반",
             "위배",
             "초과",
             "준수",
+            "제한",
+            "불가",
+            "금지",
             "violat",
             "breach",
             "compli",
+            "restrict",
+            "prohibit",
         )
-        for narrative in narratives:
-            normalized = " ".join(narrative.lower().split())
-            if any(term in normalized for term in policy_terms) and any(
+        sentences = re.split(r"(?<=[.!?])\s+|[\r\n]+", text.strip())
+        kept = []
+        for sentence in sentences:
+            normalized = " ".join(sentence.lower().split())
+            is_policy_judgment = any(
+                term in normalized for term in policy_terms
+            ) and any(
                 term in normalized for term in judgment_terms
-            ):
-                raise OllamaApiError(
-                    "리스크 제약 위반 여부는 애플리케이션이 계산합니다. "
-                    "정책 준수 단정을 제거하고 투자 위험만 설명하세요."
-                )
+            )
+            if normalized and not is_policy_judgment:
+                kept.append(sentence.strip())
+        return " ".join(kept).strip() or fallback
 
     @staticmethod
     def _validate_proposal(
@@ -860,8 +1835,10 @@ class OllamaClient:
                     bucket_weights.get(bucket, 0.0) + allocation_weights[symbol]
                 )
                 bucket_tolerances[bucket] = (
-                    bucket_tolerances.get(bucket, 0.0)
-                    + one_share_weights.get(symbol, 0.0)
+                    max(
+                        bucket_tolerances.get(bucket, 0.0),
+                        one_share_weights.get(symbol, 0.0),
+                    )
                 )
 
         for target in constraints.get("target_buckets") or []:
@@ -881,11 +1858,185 @@ class OllamaClient:
             if any(symbol not in allocation_weights for symbol in bucket_symbols):
                 continue
             actual = bucket_weights.get(bucket, 0.0)
-            tolerance = max(0.0001, bucket_tolerances.get(bucket, 0.0))
+            tolerance = max(
+                0.0001,
+                bucket_tolerances.get(bucket, 0.0) * 1.5 + 0.0001,
+            )
             if abs(actual - float(target_weight)) > tolerance:
                 raise OllamaApiError(
                     f"{OllamaClient._bucket_label(bucket)} 목표 비중이 요청과 다릅니다: "
                     f"요청 {float(target_weight):.2%}, 제안 {actual:.2%}"
+                )
+
+        for target in constraints.get("target_groups") or []:
+            country = str(target.get("country") or "")
+            bucket = str(target.get("bucket") or "")
+            target_weight = target.get("target_weight")
+            if (
+                not country
+                or not bucket
+                or isinstance(target_weight, bool)
+                or not isinstance(target_weight, (int, float))
+            ):
+                continue
+            group_symbols = [
+                symbol
+                for symbol, allocation_bucket in allocation_buckets.items()
+                if allocation_bucket == bucket
+                and MARKET_COUNTRIES.get(
+                    str(positions.get(symbol, {}).get("market") or ""), "UNKNOWN"
+                )
+                == country
+            ]
+            actual = sum(allocation_weights.get(symbol, 0.0) for symbol in group_symbols)
+            granularities = [
+                one_share_weights[symbol]
+                for symbol in group_symbols
+                if symbol in one_share_weights
+            ]
+            tolerance = max(
+                0.0001,
+                (max(granularities) * 1.5 + 0.0001)
+                if granularities
+                else 0.0001,
+            )
+            if abs(actual - float(target_weight)) > tolerance:
+                raise OllamaApiError(
+                    f"{country} {OllamaClient._bucket_label(bucket)} 목표 비중이 요청과 다릅니다: "
+                    f"요청 {float(target_weight):.2%}, 제안 {actual:.2%}"
+                )
+
+        for target in constraints.get("target_symbols") or []:
+            symbol = str(target.get("symbol") or "")
+            target_weight = target.get("target_weight")
+            if (
+                not symbol
+                or isinstance(target_weight, bool)
+                or not isinstance(target_weight, (int, float))
+            ):
+                continue
+            if symbol not in allocation_weights:
+                raise OllamaApiError(f"요청한 종목이 목표 포트폴리오에서 빠졌습니다: {symbol}")
+            actual = allocation_weights[symbol]
+            tolerance = max(0.0001, one_share_weights[symbol] / 2 + 0.0001)
+            if abs(actual - float(target_weight)) > tolerance:
+                raise OllamaApiError(
+                    f"{symbol} 목표 비중이 요청과 다릅니다: "
+                    f"요청 {float(target_weight):.2%}, 제안 {actual:.2%}"
+                )
+
+        individual_cap = constraints.get("max_individual_stock_weight")
+        individual_target = next(
+            (
+                float(target.get("target_weight"))
+                for target in constraints.get("target_buckets") or []
+                if target.get("bucket") == "individual_stocks"
+                and not isinstance(target.get("target_weight"), bool)
+                and isinstance(target.get("target_weight"), (int, float))
+            ),
+            None,
+        )
+        if (
+            individual_target is not None
+            and not isinstance(individual_cap, bool)
+            and isinstance(individual_cap, (int, float))
+        ):
+            selected_individual_symbols = [
+                symbol
+                for symbol, bucket in allocation_buckets.items()
+                if bucket == "individual_stocks" and symbol in one_share_weights
+            ]
+            selected_capacities = [
+                one_share_weights[symbol]
+                * math.floor(float(individual_cap) / one_share_weights[symbol])
+                for symbol in selected_individual_symbols
+                if 0 < one_share_weights[symbol] <= float(individual_cap) + 0.0001
+            ]
+            selected_maximum = sum(selected_capacities)
+            selected_tolerance = (
+                max(
+                    (
+                        one_share_weights[symbol]
+                        for symbol in selected_individual_symbols
+                        if symbol in one_share_weights
+                    ),
+                    default=0.0,
+                )
+                / 2
+            )
+            if selected_maximum + selected_tolerance + 0.0001 < individual_target:
+                try:
+                    total_value = float(snapshot.get("total_evaluation_amount") or 0)
+                except (TypeError, ValueError):
+                    total_value = 0.0
+                candidate_capacities = []
+                if total_value > 0:
+                    for symbol, position in positions.items():
+                        if (
+                            OllamaClient._allocation_bucket(symbol, position)
+                            != "individual_stocks"
+                        ):
+                            continue
+                        market_data = position.get("market_data") or {}
+                        raw_price = (
+                            market_data.get("price")
+                            if str(position.get("currency") or "KRW") == "KRW"
+                            else market_data.get("base_price")
+                        )
+                        try:
+                            one_share = float(raw_price or 0) / total_value
+                        except (TypeError, ValueError, ZeroDivisionError):
+                            continue
+                        if not 0 < one_share <= float(individual_cap) + 0.0001:
+                            continue
+                        maximum = one_share * math.floor(
+                            float(individual_cap) / one_share
+                        )
+                        candidate_capacities.append((maximum, symbol))
+                suggestions = ", ".join(
+                    f"{symbol}({maximum:.2%})"
+                    for maximum, symbol in sorted(
+                        candidate_capacities,
+                        reverse=True,
+                    )[:8]
+                )
+                raise OllamaApiError(
+                    "선택한 개별주만으로는 종목별 상한을 지키며 목표 비중을 채울 수 "
+                    f"없습니다: 목표 {individual_target:.2%}, 선택 종목의 최대 합계 "
+                    f"{selected_maximum:.2%}. 최대 가능 비중이 큰 허용 후보를 "
+                    f"추가하거나 교체하세요: {suggestions}"
+                )
+
+        cash_target = constraints.get("target_cash_weight")
+        if not isinstance(cash_target, bool) and isinstance(cash_target, (int, float)):
+            actual_cash = 1.0 - sum(allocation_weights.values())
+            granularities = list(one_share_weights.values())
+            target_set_count = sum(
+                len(constraints.get(key) or [])
+                for key in ("target_buckets", "target_groups", "target_symbols")
+            )
+            cash_granularity_factor = 1.0 if target_set_count > 1 else 0.5
+            tolerance = max(
+                0.0001,
+                (min(granularities) * cash_granularity_factor + 0.0001)
+                if granularities
+                else 0.0001,
+            )
+            cash_error = abs(actual_cash - float(cash_target))
+            locally_closest = OllamaClient._cash_target_is_locally_closest(
+                allocations,
+                allocation_weights,
+                one_share_weights,
+                allocation_buckets,
+                float(cash_target),
+                constraints.get("max_individual_stock_weight"),
+                constraints,
+                positions,
+            )
+            if cash_error > tolerance and not locally_closest:
+                raise OllamaApiError(
+                    "현금 목표 비중이 요청과 다릅니다: "
+                    f"요청 {float(cash_target):.2%}, 제안 {actual_cash:.2%}"
                 )
 
         cap = constraints.get("max_individual_stock_weight")
@@ -902,6 +2053,27 @@ class OllamaClient:
                         f"{symbol} 개별주 목표 비중 {weight:.2%}가 요청 한도 "
                         f"{float(cap):.2%}를 초과합니다."
                     )
+
+        minimum_individual_count = constraints.get("minimum_individual_stock_count")
+        if (
+            not isinstance(minimum_individual_count, bool)
+            and isinstance(minimum_individual_count, int)
+        ):
+            positive_individual_count = sum(
+                1
+                for allocation in allocations
+                if isinstance(allocation, dict)
+                and allocation_buckets.get(str(allocation.get("symbol") or ""))
+                == "individual_stocks"
+                and isinstance(allocation.get("target_quantity"), int)
+                and not isinstance(allocation.get("target_quantity"), bool)
+                and allocation["target_quantity"] > 0
+            )
+            if positive_individual_count < minimum_individual_count:
+                raise OllamaApiError(
+                    "개별주 종목 수가 요청을 충족하지 못합니다: "
+                    f"최소 {minimum_individual_count}개, 제안 {positive_individual_count}개"
+                )
 
         include_bucket = constraints.get("include_current_holdings_in_bucket")
         if include_bucket:
@@ -920,6 +2092,124 @@ class OllamaClient:
                     "현재 보유 종목이 요청한 자산군에 포함되지 않았습니다: "
                     + ", ".join(missing)
                 )
+
+    @staticmethod
+    def _cash_target_is_locally_closest(
+        allocations: list[dict[str, Any]],
+        allocation_weights: dict[str, float],
+        one_share_weights: dict[str, float],
+        allocation_buckets: dict[str, str],
+        cash_target: float,
+        individual_cap: Any,
+        constraints: dict[str, Any] | None = None,
+        positions: dict[str, dict[str, Any]] | None = None,
+    ) -> bool:
+        actual_cash = 1.0 - sum(allocation_weights.values())
+        current_error = abs(actual_cash - cash_target)
+        for allocation in allocations:
+            if not isinstance(allocation, dict):
+                continue
+            symbol = str(allocation.get("symbol") or "")
+            granularity = one_share_weights.get(symbol)
+            if not granularity:
+                continue
+            quantity = allocation.get("target_quantity")
+            if (
+                not isinstance(quantity, int)
+                or isinstance(quantity, bool)
+                or quantity < 0
+            ):
+                continue
+            for delta in (-1, 1):
+                if quantity + delta < 0:
+                    continue
+                candidate_weight = allocation_weights.get(symbol, 0.0) + (
+                    granularity * delta
+                )
+                if candidate_weight < -0.0001:
+                    continue
+                if (
+                    delta > 0
+                    and allocation_buckets.get(symbol) == "individual_stocks"
+                    and not isinstance(individual_cap, bool)
+                    and isinstance(individual_cap, (int, float))
+                    and candidate_weight > float(individual_cap) + 0.0001
+                ):
+                    continue
+                candidate_cash = actual_cash - granularity * delta
+                if abs(candidate_cash - cash_target) + 1e-9 < current_error:
+                    candidate_weights = dict(allocation_weights)
+                    candidate_weights[symbol] = candidate_weight
+                    if not OllamaClient._allocation_weights_meet_targets(
+                        candidate_weights,
+                        one_share_weights,
+                        allocation_buckets,
+                        positions or {},
+                        constraints or {},
+                    ):
+                        continue
+                    return False
+        return True
+
+    @staticmethod
+    def _allocation_weights_meet_targets(
+        allocation_weights: dict[str, float],
+        one_share_weights: dict[str, float],
+        allocation_buckets: dict[str, str],
+        positions: dict[str, dict[str, Any]],
+        constraints: dict[str, Any],
+    ) -> bool:
+        for target in constraints.get("target_buckets") or []:
+            bucket = str(target.get("bucket") or "")
+            target_weight = float(target.get("target_weight") or 0)
+            symbols = [
+                symbol
+                for symbol, allocation_bucket in allocation_buckets.items()
+                if allocation_bucket == bucket
+            ]
+            actual = sum(allocation_weights.get(symbol, 0.0) for symbol in symbols)
+            tolerance = (
+                max(
+                    (one_share_weights.get(symbol, 0.0) for symbol in symbols),
+                    default=0.0,
+                )
+                * 1.5
+                + 0.0001
+            )
+            if abs(actual - target_weight) > tolerance:
+                return False
+        for target in constraints.get("target_groups") or []:
+            bucket = str(target.get("bucket") or "")
+            country = str(target.get("country") or "")
+            target_weight = float(target.get("target_weight") or 0)
+            symbols = [
+                symbol
+                for symbol, allocation_bucket in allocation_buckets.items()
+                if allocation_bucket == bucket
+                and MARKET_COUNTRIES.get(
+                    str(positions.get(symbol, {}).get("market") or ""),
+                    "UNKNOWN",
+                )
+                == country
+            ]
+            actual = sum(allocation_weights.get(symbol, 0.0) for symbol in symbols)
+            tolerance = (
+                max(
+                    (one_share_weights.get(symbol, 0.0) for symbol in symbols),
+                    default=0.0,
+                )
+                * 1.5
+                + 0.0001
+            )
+            if abs(actual - target_weight) > tolerance:
+                return False
+        for target in constraints.get("target_symbols") or []:
+            symbol = str(target.get("symbol") or "")
+            target_weight = float(target.get("target_weight") or 0)
+            tolerance = one_share_weights.get(symbol, 0.0) / 2 + 0.0001
+            if abs(allocation_weights.get(symbol, 0.0) - target_weight) > tolerance:
+                return False
+        return True
 
     @staticmethod
     def _proposal_allocation_weights(

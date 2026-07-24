@@ -173,6 +173,37 @@ class KisClientTests(unittest.TestCase):
         self.assertEqual("AAPL", request.kwargs["query"]["SYMB"])
         self.assertEqual("210.5", quote["last"])
 
+    def test_overseas_buying_power_uses_paper_tr_id(self):
+        self.client.get_access_token = Mock(return_value="token")
+        self.client._request_json = Mock(
+            return_value=KisResponse(
+                {
+                    "rt_cd": "0",
+                    "output": {
+                        "tr_crcy_cd": "USD",
+                        "ovrs_ord_psbl_amt": "100000.00",
+                        "frcr_ord_psbl_amt1": "211514.98",
+                    },
+                },
+                {},
+            )
+        )
+
+        result = self.client.get_overseas_buying_power(
+            "nasd", "aapl", "333.01"
+        )
+
+        request = self.client._request_json.call_args
+        self.assertEqual(
+            "/uapi/overseas-stock/v1/trading/inquire-psamount",
+            request.args[1],
+        )
+        self.assertEqual("VTTS3007R", request.kwargs["headers"]["tr_id"])
+        self.assertEqual("NASD", request.kwargs["query"]["OVRS_EXCG_CD"])
+        self.assertEqual("AAPL", request.kwargs["query"]["ITEM_CD"])
+        self.assertEqual("333.01", request.kwargs["query"]["OVRS_ORD_UNPR"])
+        self.assertEqual("211514.98", result["frcr_ord_psbl_amt1"])
+
     def test_domestic_paper_buy_uses_limit_order_endpoint(self):
         self.client.get_access_token = Mock(return_value="token")
         self.client._request_json = Mock(
@@ -399,6 +430,23 @@ class KisClientTests(unittest.TestCase):
         self.assertEqual("", request.kwargs["query"]["OVRS_EXCG_CD"])
         self.assertEqual("", request.kwargs["query"]["ODNO"])
         self.assertEqual(2, result[0]["filled_quantity"])
+
+    def test_overseas_cancel_history_links_to_original_order(self):
+        normalized = self.client._normalize_overseas_execution(
+            {
+                "odno": "53411",
+                "orgn_odno": "53410",
+                "pdno": "AAPL",
+                "ft_ord_qty": "600",
+                "ft_ccld_qty": "0",
+                "nccs_qty": "0",
+                "prcs_stat_name": "",
+                "rvse_cncl_dvsn_name": "취소",
+            }
+        )
+
+        self.assertEqual("53410", normalized["original_order_number"])
+        self.assertTrue(normalized["canceled"])
 
     def test_paper_requests_are_spaced_at_least_one_second_apart(self):
         clock = Mock(side_effect=[0.0, 0.0, 1.25])

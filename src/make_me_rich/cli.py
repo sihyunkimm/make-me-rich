@@ -30,6 +30,7 @@ from make_me_rich.order_submission import submit_ready_orders, submit_ready_pape
 from make_me_rich.ollama_client import (
     OllamaApiError,
     OllamaClient,
+    OllamaConstraintError,
     OllamaTransientError,
     ensure_ollama_running,
 )
@@ -131,8 +132,10 @@ def _print_overseas_balance(result: dict[str, Any]) -> None:
         )
 
 
-ANALYSIS_FORMAT_ATTEMPTS = 5
+ANALYSIS_FORMAT_ATTEMPTS = 8
 ANALYSIS_TRANSPORT_ATTEMPTS = 2
+ANALYSIS_RISK_ATTEMPTS = 8
+ANALYSIS_STALLED_RISK_ATTEMPTS = 3
 PLANNING_QUOTE_CANDIDATE_LIMIT = 12
 KIS_MARKET_DATA_SOURCE_URL = "https://apiportal.koreainvestment.com/"
 
@@ -303,6 +306,8 @@ def _save_analysis(
                     "추가 요구사항이 없어도 허용 후보와 리스크 한도로 완전한 제안을 작성하세요."
                 )
             break
+        except OllamaConstraintError:
+            raise
         except OllamaTransientError as exc:
             transport_attempt += 1
             if transport_attempt >= ANALYSIS_TRANSPORT_ATTEMPTS:
@@ -486,6 +491,177 @@ def _proposal_uses_deferred_quote(
     )
 
 
+def _risk_retry_feedback(
+    violations: list[dict[str, Any]],
+    policy: RiskPolicy,
+    retry_number: int,
+    used_deferred_quote: bool,
+) -> list[dict[str, str]]:
+    corrections = {
+        "max_position_weight": (
+            "각 allocation의 target_quantity를 다시 계산해 종목별 목표 비중을 "
+            f"{policy.max_position_weight:.2%} 이하로 낮추세요."
+        ),
+        "max_country_weight": (
+            "같은 국가 종목의 target_quantity 합계를 줄여 국가별 목표 비중을 "
+            f"{policy.max_country_weight:.2%} 이하로 낮추세요."
+        ),
+        "max_currency_weight": (
+            "같은 통화 종목의 target_quantity 합계를 줄여 통화별 목표 비중을 "
+            f"{policy.max_currency_weight:.2%} 이하로 낮추세요."
+        ),
+        "min_cash_weight": (
+            "전체 매수 목표 수량을 줄여 계산 후 남는 현금 비중을 "
+            f"{policy.min_cash_weight:.2%} 이상으로 확보하세요."
+        ),
+        "cash_weight_range": (
+            "모든 target_quantity의 원화 평가금액 합계를 총자산 이하로 줄이고 "
+            f"현금을 {policy.min_cash_weight:.2%} 이상 남기세요."
+        ),
+        "allocation_total": (
+            "모든 보유 종목의 최종 target_quantity를 빠짐없이 명시하고, "
+            "목표 평가금액과 잔여 현금의 합이 총자산과 일치하도록 다시 계산하세요."
+        ),
+        "max_orders": (
+            "현재 수량과 다른 target_quantity를 가진 종목 수를 "
+            f"{policy.max_orders_per_trading_day}개 이하로 줄이세요. 같은 자산군의 "
+            "여러 종목은 더 적은 종목으로 통합하고, 현재 보유종목이 요청 자산군에 "
+            "해당하면 그 종목을 우선 사용해 매도와 신규매수를 동시에 만들지 마세요."
+        ),
+        "max_turnover": (
+            "현재 수량 대비 매수·매도 평가금액 합계를 총자산의 "
+            f"{policy.max_daily_turnover:.2%} 이하로 줄이세요. 목표 비중을 유지할 수 없는 "
+            "경우 기존 보유 수량에 더 가까운 정수 target_quantity를 선택하세요."
+        ),
+        "stale_quote": (
+            "현재 입력에 갱신된 시세가 있는 종목만 선택하고 그 가격으로 "
+            "target_quantity를 다시 계산하세요."
+        ),
+        "source_attribution": (
+            "각 allocation.source_urls에 입력으로 제공된 검증 가능한 URL을 "
+            "하나 이상 포함하세요."
+        ),
+        "quantity_proposal_required": (
+            "해당 종목에 정수 target_quantity와 0~1 범위의 "
+            "max_price_deviation_rate를 모두 명시하세요."
+        ),
+        "invalid_quantity_proposal": (
+            "target_quantity는 0 이상의 정수로, max_price_deviation_rate는 "
+            "0~1 범위 숫자로 다시 작성하세요."
+        ),
+        "proposal_symbol_missing": (
+            "계좌 스냅샷의 허용 후보에 있는 symbol만 사용하고 market과 currency를 "
+            "같은 입력 행에서 그대로 복사하세요."
+        ),
+        "explicit_holding_target_required": (
+            "현재 보유 종목을 allocations에서 누락하지 말고, 전량 매도하려면 "
+            "target_quantity를 0으로 명시하세요."
+        ),
+        "quantity_after_quote_refresh": (
+            "이번 입력에 갱신된 현재가와 원화 환산 가격을 사용해 모든 "
+            "target_quantity와 허용 가격 변동률을 다시 계산하세요."
+        ),
+    }
+    feedback = [
+        {
+            "code": "risk_retry_context",
+            "message": (
+                f"리스크 검사 수정 요청 {retry_number}/{ANALYSIS_RISK_ATTEMPTS - 1}. "
+                "아래 모든 위반을 동시에 수정한 완전한 새 제안을 반환하세요. "
+                "정책 준수 문구만 추가하지 말고 target_quantity를 실제로 다시 계산하세요. "
+                "통과 여부는 애플리케이션이 재검사합니다."
+            ),
+        }
+    ]
+    for item in violations:
+        code = str(item.get("code") or "risk_violation")
+        message = str(item.get("message") or "리스크 기준 위반")
+        correction = corrections.get(
+            code,
+            "위반 원인이 없어지도록 전체 목표 수량과 제안 필드를 다시 계산하세요.",
+        )
+        feedback.append(
+            {
+                "code": code,
+                "message": f"검사 결과: {message} 필수 수정: {correction}",
+            }
+        )
+    if used_deferred_quote:
+        feedback.append(
+            {
+                "code": "quantity_after_quote_refresh",
+                "message": (
+                    "검사 결과: 선택 종목의 현재가와 원화 환산 가격이 갱신되었습니다. "
+                    f"필수 수정: {corrections['quantity_after_quote_refresh']}"
+                ),
+            }
+        )
+    if len(feedback) == 1:
+        feedback.append(
+            {
+                "code": "risk_evaluation_missing",
+                "message": (
+                    "검사 결과를 확인할 수 없습니다. 필수 수정: risk_constraints를 "
+                    "처음부터 다시 적용해 전체 목표 포트폴리오를 재계산하세요."
+                ),
+            }
+        )
+    return feedback
+
+
+def _risk_failure_fingerprint(
+    proposal: dict[str, Any],
+    evaluation: dict[str, Any] | None,
+    used_deferred_quote: bool,
+) -> str:
+    allocations = sorted(
+        (
+            str(item.get("symbol") or ""),
+            item.get("target_quantity"),
+        )
+        for item in proposal.get("allocations", [])
+        if isinstance(item, dict)
+    )
+    violations = sorted(
+        (
+            str(item.get("code") or ""),
+            str(item.get("message") or ""),
+        )
+        for item in (evaluation or {}).get("violations", [])
+        if isinstance(item, dict)
+    )
+    return json.dumps(
+        {
+            "allocations": allocations,
+            "violations": violations,
+            "used_deferred_quote": used_deferred_quote,
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+
+
+def _risk_failure_message(
+    evaluation: dict[str, Any] | None,
+    *,
+    attempt_count: int | None = None,
+    stalled: bool = False,
+) -> str:
+    reasons = " · ".join(
+        str(item.get("message") or "")
+        for item in (evaluation or {}).get("violations", [])
+        if item.get("message")
+    )
+    attempts = attempt_count or ANALYSIS_RISK_ATTEMPTS
+    message = f"AI 제안이 {attempts}회의 리스크 검사를 통과하지 못해 주문 계획을 준비하지 못했습니다."
+    if stalled:
+        message += (
+            f" 동일한 목표 수량과 위반이 {ANALYSIS_STALLED_RISK_ATTEMPTS}회 "
+            "반복되어 추가 재요청을 중단했습니다."
+        )
+    return f"{message} 마지막 위반: {reasons}" if reasons else message
+
+
 def _run_shadow(
     args: argparse.Namespace,
     user_request: str = "",
@@ -567,7 +743,13 @@ def _run_shadow(
             require_proposal=True,
             cancel_event=cancel_event,
         )
-        for attempt in range(2):
+        risk_policy = RiskPolicy.from_toml(args.risk_policy)
+        previous_failure_fingerprint = None
+        repeated_failure_count = 0
+        risk_attempt_count = 0
+        risk_retry_stalled = False
+        for attempt in range(ANALYSIS_RISK_ATTEMPTS):
+            risk_attempt_count = attempt + 1
             _raise_if_plan_canceled(cancel_event)
             proposal = analysis["result"].get("proposal", {})
             if proposal.get("status") != "proposed":
@@ -598,24 +780,27 @@ def _run_shadow(
             evaluation = store.latest_risk_evaluation()
             if evaluation and evaluation["passed"] and not used_deferred_quote:
                 break
-            if attempt == 1:
+            failure_fingerprint = _risk_failure_fingerprint(
+                proposal,
+                evaluation,
+                used_deferred_quote,
+            )
+            if failure_fingerprint == previous_failure_fingerprint:
+                repeated_failure_count += 1
+            else:
+                previous_failure_fingerprint = failure_fingerprint
+                repeated_failure_count = 1
+            if repeated_failure_count >= ANALYSIS_STALLED_RISK_ATTEMPTS:
+                risk_retry_stalled = True
+                break
+            if attempt == ANALYSIS_RISK_ATTEMPTS - 1:
                 if used_deferred_quote:
                     raise OllamaApiError(
-                        "AI가 현재가 없는 후보를 다시 선택해 목표 수량을 확정할 수 없습니다."
+                        "AI가 현재가 없는 후보를 반복해서 선택해 목표 수량을 "
+                        f"{ANALYSIS_RISK_ATTEMPTS}회 안에 확정하지 못했습니다."
                     )
                 break
             violations = evaluation.get("violations", []) if evaluation else []
-            if used_deferred_quote:
-                violations = [
-                    *violations,
-                    {
-                        "code": "quantity_after_quote_refresh",
-                        "message": (
-                            "선택 종목의 현재가와 원화 환산 가격을 새로 가져왔습니다. "
-                            "갱신된 가격으로 목표 수량과 허용 가격 변동률을 다시 판단하세요."
-                        ),
-                    },
-                ]
             store.update_operation(operation_id, "revising_analysis")
             analysis_id, analysis = _save_analysis(
                 store,
@@ -623,13 +808,12 @@ def _run_shadow(
                 args.env_file,
                 args.max_context_age_minutes,
                 args.risk_policy,
-                risk_feedback=[
-                    {
-                        "code": str(item.get("code") or "risk_violation"),
-                        "message": str(item.get("message") or "리스크 기준 위반"),
-                    }
-                    for item in violations
-                ],
+                risk_feedback=_risk_retry_feedback(
+                    violations,
+                    risk_policy,
+                    attempt + 1,
+                    used_deferred_quote,
+                ),
                 user_request=user_request,
                 on_format_retry=record_format_retry,
                 on_transport_retry=record_transport_retry,
@@ -644,7 +828,11 @@ def _run_shadow(
             or evaluation.get("plan", {}).get("analysis_id") != analysis_id
         ):
             raise OllamaApiError(
-                "AI 제안이 리스크 검사를 통과하지 못해 주문 계획을 준비하지 못했습니다."
+                _risk_failure_message(
+                    evaluation,
+                    attempt_count=risk_attempt_count,
+                    stalled=risk_retry_stalled,
+                )
             )
         store.complete_operation(
             operation_id, snapshot_id=snapshot["id"], analysis_id=analysis_id
@@ -738,7 +926,13 @@ def _run_shadow_with_fresh_snapshot(
             require_proposal=True,
             cancel_event=cancel_event,
         )
-        for attempt in range(2):
+        risk_policy = RiskPolicy.from_toml(args.risk_policy)
+        previous_failure_fingerprint = None
+        repeated_failure_count = 0
+        risk_attempt_count = 0
+        risk_retry_stalled = False
+        for attempt in range(ANALYSIS_RISK_ATTEMPTS):
+            risk_attempt_count = attempt + 1
             _raise_if_plan_canceled(cancel_event)
             proposal = analysis["result"].get("proposal", {})
             if proposal.get("status") != "proposed":
@@ -767,24 +961,27 @@ def _run_shadow_with_fresh_snapshot(
             evaluation = store.latest_risk_evaluation()
             if evaluation and evaluation["passed"] and not used_deferred_quote:
                 break
-            if attempt == 1:
+            failure_fingerprint = _risk_failure_fingerprint(
+                proposal,
+                evaluation,
+                used_deferred_quote,
+            )
+            if failure_fingerprint == previous_failure_fingerprint:
+                repeated_failure_count += 1
+            else:
+                previous_failure_fingerprint = failure_fingerprint
+                repeated_failure_count = 1
+            if repeated_failure_count >= ANALYSIS_STALLED_RISK_ATTEMPTS:
+                risk_retry_stalled = True
+                break
+            if attempt == ANALYSIS_RISK_ATTEMPTS - 1:
                 if used_deferred_quote:
                     raise OllamaApiError(
-                        "AI가 현재가 없는 후보를 다시 선택해 목표 수량을 확정할 수 없습니다."
+                        "AI가 현재가 없는 후보를 반복해서 선택해 목표 수량을 "
+                        f"{ANALYSIS_RISK_ATTEMPTS}회 안에 확정하지 못했습니다."
                     )
                 break
             violations = evaluation.get("violations", []) if evaluation else []
-            if used_deferred_quote:
-                violations = [
-                    *violations,
-                    {
-                        "code": "quantity_after_quote_refresh",
-                        "message": (
-                            "선택 종목의 현재가와 원화 환산 가격을 새로 가져왔습니다. "
-                            "갱신된 가격으로 목표 수량과 허용 가격 변동률을 다시 판단하세요."
-                        ),
-                    },
-                ]
             store.update_operation(operation_id, "revising_analysis")
             analysis_id, analysis = _save_analysis(
                 store,
@@ -792,13 +989,12 @@ def _run_shadow_with_fresh_snapshot(
                 args.env_file,
                 args.max_context_age_minutes,
                 args.risk_policy,
-                risk_feedback=[
-                    {
-                        "code": str(item.get("code") or "risk_violation"),
-                        "message": str(item.get("message") or "리스크 기준 위반"),
-                    }
-                    for item in violations
-                ],
+                risk_feedback=_risk_retry_feedback(
+                    violations,
+                    risk_policy,
+                    attempt + 1,
+                    used_deferred_quote,
+                ),
                 user_request=user_request,
                 on_format_retry=record_format_retry,
                 on_transport_retry=record_transport_retry,
@@ -813,7 +1009,11 @@ def _run_shadow_with_fresh_snapshot(
             or evaluation.get("plan", {}).get("analysis_id") != analysis_id
         ):
             raise OllamaApiError(
-                "AI 제안이 리스크 검사를 통과하지 못해 주문 계획을 준비하지 못했습니다."
+                _risk_failure_message(
+                    evaluation,
+                    attempt_count=risk_attempt_count,
+                    stalled=risk_retry_stalled,
+                )
             )
         store.complete_operation(operation_id, analysis_id=analysis_id)
     except PlanGenerationCanceled:
@@ -934,6 +1134,7 @@ def _run_paper_submit(args: argparse.Namespace) -> None:
         not result["submitted_orders"]
         and not result["waiting_orders"]
         and not result["price_blocked_orders"]
+        and not result["funding_blocked_orders"]
     ):
         print("제출할 승인 주문이 없습니다.")
         return
@@ -946,6 +1147,13 @@ def _run_paper_submit(args: argparse.Namespace) -> None:
         order = blocked["order"]
         print(
             "AI 허용 가격 범위를 벗어나 제출 대기: "
+            f"내부 #{order['id']} / {order['market']} {order['symbol']} · "
+            f"{blocked['reason']}"
+        )
+    for blocked in result["funding_blocked_orders"]:
+        order = blocked["order"]
+        print(
+            "KIS 주문가능금액 부족으로 제출 보류: "
             f"내부 #{order['id']} / {order['market']} {order['symbol']} · "
             f"{blocked['reason']}"
         )

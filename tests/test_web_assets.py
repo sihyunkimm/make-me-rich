@@ -52,6 +52,10 @@ class WebAssetTests(unittest.TestCase):
         )
         self.assertIn(".risk-policy-controls { grid-template-columns: 1fr; }", responsive)
 
+    def test_paper_virtual_buying_power_is_not_presented_as_account_assets(self):
+        self.assertIn("paper_virtual_buying_power_summary", self.script)
+        self.assertIn("실제 잔고와 총자산에서는 제외", self.script)
+
     def test_html_ids_are_unique_and_connected_to_script(self):
         ids = re.findall(r'id="([^"]+)"', self.html)
         self.assertEqual(len(ids), len(set(ids)))
@@ -146,7 +150,14 @@ class WebAssetTests(unittest.TestCase):
             "if (orderPlan && executionApproval?.order_plan_id === orderPlan.id && !needsAttention)",
             self.script,
         )
-        self.assertIn("plan.foreign_funding", self.script)
+        self.assertIn("plan?.foreign_funding", self.script)
+        self.assertIn("function foreignExchangeRequirement(plan)", self.script)
+        self.assertIn("item.required_amount", self.script)
+        self.assertIn("item.available_amount", self.script)
+        self.assertIn("item.shortfall_amount", self.script)
+        self.assertIn("foreignExchangeRequirement(currentOrderPlan.plan)", self.script)
+        self.assertIn("foreignExchangeRequirement(result.plan)", self.script)
+        self.assertIn("foreignExchangeRequirement(result.order_plan?.plan)", self.script)
         self.assertIn("AWAITING_FX", self.script)
         self.assertIn("같은 계획을 승인해 주세요", self.script)
         self.assertIn("새 수량 계획 필요", self.script)

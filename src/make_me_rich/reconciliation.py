@@ -72,18 +72,28 @@ def reconcile_paper_orders(
         candidates = [
             execution
             for execution in executions
-            if normalized_order_number(execution.get("broker_order_number"))
-            == normalized_order_number(order.get("broker_order_number"))
+            if normalized_order_number(order.get("broker_order_number"))
+            in {
+                normalized_order_number(execution.get("broker_order_number")),
+                normalized_order_number(execution.get("original_order_number")),
+            }
             and str(execution.get("symbol") or "").upper() == order["symbol"].upper()
         ]
         expired = is_order_submission_expired(order, current_time)
         if candidates:
             matched_order_count += 1
-            execution = max(
+            fill_execution = max(
                 candidates, key=lambda item: int(item.get("filled_quantity") or 0)
             )
-            filled_quantity = int(execution.get("filled_quantity") or 0)
-            average_fill_price = str(execution.get("average_fill_price") or "0")
+            execution = {
+                **fill_execution,
+                "canceled": any(item.get("canceled") for item in candidates),
+                "rejected": any(item.get("rejected") for item in candidates),
+            }
+            filled_quantity = int(fill_execution.get("filled_quantity") or 0)
+            average_fill_price = str(
+                fill_execution.get("average_fill_price") or "0"
+            )
             new_state = execution_state(execution, order["quantity"])
         elif expired:
             filled_quantity = int(order.get("filled_quantity") or 0)

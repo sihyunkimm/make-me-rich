@@ -89,7 +89,7 @@ class OllamaSettings:
     model: str = "qwen3:8b"
     timeout_seconds: int = 180
     context_length: int = 16384
-    output_tokens: int = 2048
+    output_tokens: int = 4096
 
     @classmethod
     def from_env(cls, dotenv_path: Path | None = None) -> "OllamaSettings":
@@ -102,7 +102,7 @@ class OllamaSettings:
                 model=os.getenv("OLLAMA_MODEL", "qwen3:8b").strip(),
                 timeout_seconds=int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "180")),
                 context_length=int(os.getenv("OLLAMA_CONTEXT_LENGTH", "16384")),
-                output_tokens=int(os.getenv("OLLAMA_OUTPUT_TOKENS", "2048")),
+                output_tokens=int(os.getenv("OLLAMA_OUTPUT_TOKENS", "4096")),
             )
         except ValueError as exc:
             raise ConfigError("Ollama 숫자 설정이 올바르지 않습니다.") from exc

@@ -14,8 +14,6 @@ set "PYTHONPATH=src"
 echo.
 echo Starting Make Me Rich.
 echo Dashboard and automated order worker start together in this one program.
-echo If the browser does not open automatically, open this URL:
-echo http://%MMR_HOST%:%MMR_PORT%/
 echo.
 echo Close this window to stop dashboard, order monitoring, and automation.
 echo.

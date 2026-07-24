@@ -8,6 +8,7 @@ from make_me_rich.ollama_client import (
     ANALYSIS_SCHEMA,
     OllamaApiError,
     OllamaClient,
+    OllamaConstraintError,
     OllamaTransientError,
     ensure_ollama_running,
 )
@@ -38,6 +39,15 @@ class OllamaClientTests(unittest.TestCase):
 
         self.assertTrue(started)
         self.assertEqual(["ollama", "serve"], popen.call_args.args[0])
+
+    def test_inaccessible_ollama_executable_uses_friendly_error(self):
+        with (
+            patch("make_me_rich.ollama_client._ollama_is_ready", return_value=False),
+            patch("make_me_rich.ollama_client.shutil.which", return_value=None),
+            patch("make_me_rich.ollama_client.Path.exists", side_effect=PermissionError),
+            self.assertRaisesRegex(OllamaApiError, "Ollama 실행 파일에 접근"),
+        ):
+            ensure_ollama_running(self.client.settings)
 
     @staticmethod
     def empty_proposal():
@@ -73,7 +83,7 @@ class OllamaClientTests(unittest.TestCase):
         self.assertFalse(payload["think"])
         self.assertEqual("object", payload["format"]["type"])
         self.assertEqual(16384, payload["options"]["num_ctx"])
-        self.assertEqual(2048, payload["options"]["num_predict"])
+        self.assertEqual(4096, payload["options"]["num_predict"])
         self.assertIn("proposal_required가 false인 분석", instructions)
         self.assertIn("현금 100% 배분", instructions)
         self.assertEqual(1, analysis_input["account_snapshot"]["id"])
@@ -81,6 +91,28 @@ class OllamaClientTests(unittest.TestCase):
         self.assertIsNotNone(analysis_input["research_context"])
         self.assertEqual("hold", analysis["result"]["decision"])
         self.assertEqual("2026-07-04T00:00:00Z", analysis["response_id"])
+
+    def test_analysis_schema_limits_response_size(self):
+        self.assertEqual(240, ANALYSIS_SCHEMA["properties"]["summary"]["maxLength"])
+        observations = ANALYSIS_SCHEMA["properties"]["observations"]
+        self.assertEqual(4, observations["maxItems"])
+        self.assertEqual(
+            320,
+            observations["items"]["properties"]["detail"]["maxLength"],
+        )
+        self.assertEqual(6, ANALYSIS_SCHEMA["properties"]["risks"]["maxItems"])
+        allocations = ANALYSIS_SCHEMA["properties"]["proposal"]["properties"][
+            "allocations"
+        ]
+        self.assertEqual(10, allocations["maxItems"])
+        self.assertEqual(
+            180,
+            allocations["items"]["properties"]["rationale"]["maxLength"],
+        )
+        self.assertEqual(
+            3,
+            allocations["items"]["properties"]["source_urls"]["maxItems"],
+        )
 
     def test_single_json_code_fence_is_tolerated(self):
         result = {
@@ -252,6 +284,236 @@ class OllamaClientTests(unittest.TestCase):
             constraints["include_current_holdings_in_bucket"],
         )
         self.assertIn("user_request_constraints", payload["messages"][0]["content"])
+
+    def test_s_and_p_etf_request_is_parsed_as_s_and_p_500_bucket(self):
+        constraints = self.client._parse_user_request_constraints(
+            "s&p etf 50%, 단기채 etf 30%, 개별주 20%로 구성"
+        )
+
+        self.assertEqual(
+            [
+                {"bucket": "s_and_p_500", "target_weight": 0.5},
+                {"bucket": "short_term_bond_etf", "target_weight": 0.3},
+                {"bucket": "individual_stocks", "target_weight": 0.2},
+            ],
+            constraints["target_buckets"],
+        )
+        self.assertEqual(1.0, constraints["target_bucket_weight_sum"])
+
+    def test_individual_stock_capacities_are_sent_to_model(self):
+        result = {
+            "decision": "hold",
+            "summary": "hold",
+            "confidence": 0.5,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": self.empty_proposal(),
+        }
+        self.client._request_json = Mock(
+            return_value={
+                "model": "qwen3:8b",
+                "message": {"role": "assistant", "content": json.dumps(result)},
+            }
+        )
+        snapshot = {
+            "id": 1,
+            "total_evaluation_amount": "10000000",
+            "positions": [
+                {
+                    "pdno": symbol,
+                    "prdt_name": name,
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                    "market": "NASD",
+                    "currency": "USD",
+                    "market_data": {"base_price": price},
+                }
+                for symbol, name, price in (
+                    ("AAPL", "Apple", "400000"),
+                    ("MSFT", "Microsoft", "200000"),
+                    ("NVDA", "NVIDIA", "50000"),
+                )
+            ],
+        }
+
+        self.client.analyze_snapshot(
+            snapshot,
+            user_request="개별주 12%, 현금 88%. 개별주는 종목당 최대 5%",
+        )
+
+        payload = self.client._request_json.call_args.args[0]
+        analysis_input = json.loads(payload["messages"][1]["content"])
+        constraints = analysis_input["user_request_constraints"]
+        self.assertEqual(
+            [
+                {
+                    "symbol": "NVDA",
+                    "country": "US",
+                    "one_share_weight": 0.005,
+                    "maximum_weight": 0.05,
+                },
+                {
+                    "symbol": "AAPL",
+                    "country": "US",
+                    "one_share_weight": 0.04,
+                    "maximum_weight": 0.04,
+                },
+                {
+                    "symbol": "MSFT",
+                    "country": "US",
+                    "one_share_weight": 0.02,
+                    "maximum_weight": 0.04,
+                },
+            ],
+            constraints["individual_stock_capacities"],
+        )
+        self.assertEqual(3, constraints["minimum_individual_stock_count"])
+
+    def test_impossible_country_target_is_rejected_before_model_call(self):
+        self.client._request_json = Mock()
+        snapshot = {
+            "id": 1,
+            "total_evaluation_amount": "10000000",
+            "positions": [
+                {
+                    "pdno": symbol,
+                    "prdt_name": name,
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {"price": price},
+                }
+                for symbol, name, price in (
+                    ("005930", "삼성전자", "260000"),
+                    ("005380", "현대차", "418000"),
+                )
+            ],
+        }
+
+        with self.assertRaisesRegex(
+            OllamaConstraintError,
+            "정수 주식 기준 최대",
+        ):
+            self.client.analyze_snapshot(
+                snapshot,
+                risk_constraints={"max_position_weight": 0.1},
+                user_request="한국 개별주 50%, 현금 50%. 개별주는 종목당 최대 10%",
+            )
+
+        self.client._request_json.assert_not_called()
+
+    def test_named_only_request_focuses_candidates_on_targets_and_holdings(self):
+        result = {
+            "decision": "hold",
+            "summary": "hold",
+            "confidence": 0.5,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": self.empty_proposal(),
+        }
+        self.client._request_json = Mock(
+            return_value={
+                "model": "qwen3:8b",
+                "message": {"role": "assistant", "content": json.dumps(result)},
+            }
+        )
+        snapshot = {
+            "id": 1,
+            "total_evaluation_amount": "10000000",
+            "positions": [
+                {
+                    "pdno": symbol,
+                    "prdt_name": name,
+                    "hldg_qty": quantity,
+                    "eligible_for_proposal": True,
+                    "market": market,
+                    "currency": currency,
+                    "market_data": market_data,
+                }
+                for symbol, name, quantity, market, currency, market_data in (
+                    (
+                        "005930",
+                        "삼성전자",
+                        "1",
+                        "KRX",
+                        "KRW",
+                        {"price": "260000"},
+                    ),
+                    (
+                        "AAPL",
+                        "Apple",
+                        "0",
+                        "NASD",
+                        "USD",
+                        {"base_price": "480000"},
+                    ),
+                    (
+                        "MSFT",
+                        "Microsoft",
+                        "0",
+                        "NASD",
+                        "USD",
+                        {"base_price": "580000"},
+                    ),
+                )
+            ],
+        }
+
+        self.client.analyze_snapshot(
+            snapshot,
+            user_request="Apple 20%, 현금 80%로 구성",
+        )
+
+        payload = self.client._request_json.call_args.args[0]
+        analysis_input = json.loads(payload["messages"][1]["content"])
+        columns = analysis_input["account_snapshot"]["position_columns"]
+        rows = analysis_input["account_snapshot"]["position_rows"]
+        self.assertEqual(
+            {"005930", "AAPL"},
+            {row[columns.index("symbol")] for row in rows},
+        )
+        symbol_schema = payload["format"]["properties"]["proposal"]["properties"][
+            "allocations"
+        ]["items"]["properties"]["symbol"]
+        self.assertEqual(["005930", "AAPL"], symbol_schema["enum"])
+
+    def test_cash_and_country_stock_targets_are_parsed(self):
+        constraints = self.client._parse_user_request_constraints(
+            "한국 개별주 40%, 미국 개별주 40%, 현금 20%로 분산"
+        )
+
+        self.assertEqual(0.2, constraints["target_cash_weight"])
+        self.assertEqual(
+            [
+                {"country": "KR", "bucket": "individual_stocks", "target_weight": 0.4},
+                {"country": "US", "bucket": "individual_stocks", "target_weight": 0.4},
+            ],
+            constraints["target_groups"],
+        )
+
+    def test_named_position_targets_are_structured_from_available_positions(self):
+        positions = {
+            "005930": {"pdno": "005930", "prdt_name": "삼성전자"},
+            "AAPL": {"pdno": "AAPL", "prdt_name": "Apple"},
+            "MSFT": {"pdno": "MSFT", "prdt_name": "Microsoft"},
+        }
+
+        targets = self.client._position_target_constraints(
+            "삼성전자 20%, Apple 20%, Microsoft 20%, 나머지 현금 40%",
+            positions,
+        )
+
+        self.assertEqual(
+            [
+                {"symbol": "005930", "target_weight": 0.2},
+                {"symbol": "AAPL", "target_weight": 0.2},
+                {"symbol": "MSFT", "target_weight": 0.2},
+            ],
+            targets,
+        )
 
     def test_ollama_timeout_is_classified_as_transient(self):
         with (
@@ -491,6 +753,149 @@ class OllamaClientTests(unittest.TestCase):
         )
         self.assertEqual("total assets including cash", compact["weight_basis"])
 
+    def test_excessive_ai_quantities_are_scaled_to_account_and_risk_limits(self):
+        source_url = "https://example.com/quote"
+        result = {
+            "decision": "review",
+            "summary": "두 종목을 비슷한 규모로 구성합니다.",
+            "confidence": 0.7,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": {
+                "status": "proposed",
+                "allocations": [
+                    {
+                        "symbol": "005930",
+                        "market": "KRX",
+                        "currency": "KRW",
+                        "target_quantity": 1000,
+                        "max_price_deviation_rate": 0.05,
+                        "rationale": "삼성전자 목표 수량",
+                        "source_urls": [source_url],
+                    },
+                    {
+                        "symbol": "AAPL",
+                        "market": "NASD",
+                        "currency": "USD",
+                        "target_quantity": 500,
+                        "max_price_deviation_rate": 0.05,
+                        "rationale": "AAPL 목표 수량",
+                        "source_urls": [source_url],
+                    },
+                ],
+            },
+        }
+        self.client._request_json = Mock(
+            return_value={
+                "model": "qwen3:8b",
+                "message": {"role": "assistant", "content": json.dumps(result)},
+            }
+        )
+        snapshot = {
+            "total_evaluation_amount": "9973960",
+            "positions": [
+                {
+                    "pdno": "005930",
+                    "hldg_qty": "1",
+                    "eligible_for_proposal": True,
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {"price": "259000", "source_url": source_url},
+                },
+                {
+                    "pdno": "AAPL",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                    "market": "NASD",
+                    "currency": "USD",
+                    "market_data": {
+                        "price": "329.26",
+                        "base_price": "487963.32",
+                        "source_url": source_url,
+                    },
+                },
+            ],
+        }
+
+        analysis = self.client.analyze_snapshot(
+            snapshot,
+            risk_constraints={
+                "max_position_weight": 1.0,
+                "max_country_weight": 1.0,
+                "max_currency_weight": 1.0,
+                "min_cash_weight": 0.0,
+                "require_source_attribution": True,
+            },
+            proposal_required=True,
+        )
+
+        allocations = {
+            item["symbol"]: item
+            for item in analysis["result"]["proposal"]["allocations"]
+        }
+        self.assertEqual(19, allocations["005930"]["target_quantity"])
+        self.assertEqual(10, allocations["AAPL"]["target_quantity"])
+        total_cost = 259000 * 19 + 487963.32 * 10
+        self.assertLessEqual(total_cost, 9973960)
+        self.assertIn("애플리케이션이", allocations["005930"]["rationale"])
+        self.assertIn("애플리케이션이", allocations["AAPL"]["rationale"])
+
+    def test_quantity_scaling_applies_group_limits_and_cash_reserve(self):
+        result = {
+            "proposal": {
+                "allocations": [
+                    {
+                        "symbol": "AAA",
+                        "target_quantity": 100,
+                        "rationale": "첫 종목",
+                    },
+                    {
+                        "symbol": "BBB",
+                        "target_quantity": 100,
+                        "rationale": "둘째 종목",
+                    },
+                ]
+            }
+        }
+        snapshot = {
+            "total_evaluation_amount": "1000000",
+            "positions": [
+                {
+                    "pdno": "AAA",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {"price": "100000"},
+                },
+                {
+                    "pdno": "BBB",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {"price": "100000"},
+                },
+            ],
+        }
+
+        self.client._normalize_proposal_quantities(
+            result,
+            snapshot,
+            {
+                "max_position_weight": 0.4,
+                "max_country_weight": 0.5,
+                "max_currency_weight": 0.6,
+                "min_cash_weight": 0.2,
+            },
+        )
+
+        quantities = [
+            item["target_quantity"]
+            for item in result["proposal"]["allocations"]
+        ]
+        self.assertEqual([2, 2], quantities)
+        invested = sum(quantity * 100000 for quantity in quantities)
+        self.assertLessEqual(invested, 500000)
+        self.assertGreaterEqual(1000000 - invested, 200000)
+
     def test_market_and_currency_are_normalized_from_allowed_candidate(self):
         result = {
             "proposal": {
@@ -537,6 +942,386 @@ class OllamaClientTests(unittest.TestCase):
         self.assertEqual(
             [source_url],
             result["proposal"]["allocations"][0]["source_urls"],
+        )
+
+    def test_duplicate_symbol_proposals_are_merged_as_one_final_target(self):
+        result = {
+            "proposal": {
+                "allocations": [
+                    {
+                        "symbol": "V",
+                        "target_quantity": 1,
+                        "max_price_deviation_rate": 0.1,
+                        "rationale": "첫 번째 제안",
+                        "source_urls": ["https://example.com/first"],
+                    },
+                    {
+                        "symbol": "V",
+                        "target_quantity": 3,
+                        "max_price_deviation_rate": 0.05,
+                        "rationale": "두 번째 제안",
+                        "source_urls": ["https://example.com/second"],
+                    },
+                ]
+            }
+        }
+
+        self.client._deduplicate_proposal_allocations(result)
+
+        allocations = result["proposal"]["allocations"]
+        self.assertEqual(1, len(allocations))
+        self.assertEqual("V", allocations[0]["symbol"])
+        self.assertEqual(3, allocations[0]["target_quantity"])
+        self.assertEqual(0.05, allocations[0]["max_price_deviation_rate"])
+        self.assertEqual(
+            ["https://example.com/first", "https://example.com/second"],
+            allocations[0]["source_urls"],
+        )
+        self.assertIn("중복 제안", allocations[0]["rationale"])
+
+    def test_missing_held_position_is_added_at_current_quantity(self):
+        source_url = "https://apiportal.koreainvestment.com/"
+        result = {"proposal": {"status": "proposed", "allocations": []}}
+        held_positions = [
+            {
+                "pdno": "005930",
+                "hldg_qty": "1",
+                "market": "KRX",
+                "currency": "KRW",
+                "market_data": {"source_url": source_url},
+            }
+        ]
+
+        self.client._ensure_held_positions_in_proposal(result, held_positions)
+
+        self.assertEqual(
+            [
+                {
+                    "symbol": "005930",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "target_quantity": 1,
+                    "max_price_deviation_rate": 0.05,
+                    "rationale": "누락된 현재 보유 종목을 기존 수량으로 유지합니다.",
+                    "source_urls": [source_url],
+                }
+            ],
+            result["proposal"]["allocations"],
+        )
+
+    def test_requested_bucket_weights_are_converted_to_integer_quantities(self):
+        result = {
+            "proposal": {
+                "allocations": [
+                    {"symbol": "SPY", "target_quantity": 100, "rationale": "S&P"},
+                    {"symbol": "SGOV", "target_quantity": 100, "rationale": "단기채"},
+                    {"symbol": "005930", "target_quantity": 1, "rationale": "보유주"},
+                    {"symbol": "V", "target_quantity": 100, "rationale": "개별주"},
+                ]
+            }
+        }
+        snapshot = {
+            "total_evaluation_amount": "10000000",
+            "positions": [
+                {
+                    "pdno": "SPY",
+                    "prdt_name": "SPDR S&P 500 ETF",
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "market_data": {"base_price": "1000000"},
+                },
+                {
+                    "pdno": "SGOV",
+                    "prdt_name": "iShares 0-3 Month Treasury Bond ETF",
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "market_data": {"base_price": "100000"},
+                },
+                {
+                    "pdno": "005930",
+                    "prdt_name": "삼성전자",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {"price": "250000"},
+                },
+                {
+                    "pdno": "V",
+                    "prdt_name": "Visa",
+                    "market": "NYSE",
+                    "currency": "USD",
+                    "market_data": {"base_price": "500000"},
+                },
+            ],
+        }
+        constraints = self.client._parse_user_request_constraints(
+            "s&p etf 50%, 단기채 etf 30%, 개별주 20%로 구성"
+        )
+
+        self.client._normalize_user_request_quantities(
+            result,
+            snapshot,
+            constraints,
+        )
+
+        quantities = {
+            item["symbol"]: item["target_quantity"]
+            for item in result["proposal"]["allocations"]
+        }
+        self.assertEqual({"SPY": 5, "SGOV": 30, "005930": 4, "V": 2}, quantities)
+        self.assertTrue(
+            all(
+                "사용자 요청 비중" in item["rationale"]
+                for item in result["proposal"]["allocations"]
+            )
+        )
+
+    def test_bucket_quantity_uses_closest_whole_share_instead_of_floor(self):
+        result = {
+            "proposal": {
+                "allocations": [
+                    {"symbol": "SPY", "target_quantity": 1, "rationale": "S&P"},
+                ]
+            }
+        }
+        snapshot = {
+            "total_evaluation_amount": "10000000",
+            "positions": [
+                {
+                    "pdno": "SPY",
+                    "prdt_name": "SPDR S&P 500 ETF",
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "market_data": {"base_price": "1100000"},
+                }
+            ],
+        }
+
+        self.client._normalize_user_request_quantities(
+            result,
+            snapshot,
+            {"target_buckets": [{"bucket": "s_and_p_500", "target_weight": 0.2}]},
+        )
+
+        self.assertEqual(2, result["proposal"]["allocations"][0]["target_quantity"])
+
+    def test_bucket_rounding_reduces_the_least_harmful_asset_when_total_overflows(self):
+        result = {
+            "proposal": {
+                "allocations": [
+                    {"symbol": "SPY", "target_quantity": 1, "rationale": "S&P"},
+                    {"symbol": "SGOV", "target_quantity": 1, "rationale": "채권"},
+                    {"symbol": "AAPL", "target_quantity": 1, "rationale": "주식"},
+                    {"symbol": "MSFT", "target_quantity": 1, "rationale": "주식"},
+                    {"symbol": "005930", "target_quantity": 1, "rationale": "주식"},
+                ]
+            }
+        }
+        prices = {
+            "SPY": ("SPDR S&P 500 ETF", "USD", "1104000"),
+            "SGOV": ("iShares 0-3 Month Treasury Bond ETF", "USD", "148000"),
+            "AAPL": ("Apple", "USD", "480000"),
+            "MSFT": ("Microsoft", "USD", "580000"),
+            "005930": ("삼성전자", "KRW", "260000"),
+        }
+        snapshot = {
+            "total_evaluation_amount": "10000000",
+            "positions": [
+                {
+                    "pdno": symbol,
+                    "prdt_name": name,
+                    "market": "KRX" if currency == "KRW" else "NASD",
+                    "currency": currency,
+                    "market_data": (
+                        {"price": price}
+                        if currency == "KRW"
+                        else {"base_price": price}
+                    ),
+                }
+                for symbol, (name, currency, price) in prices.items()
+            ],
+        }
+        constraints = {
+            "target_buckets": [
+                {"bucket": "s_and_p_500", "target_weight": 0.5},
+                {"bucket": "short_term_bond_etf", "target_weight": 0.3},
+                {"bucket": "individual_stocks", "target_weight": 0.2},
+            ]
+        }
+
+        self.client._normalize_user_request_quantities(result, snapshot, constraints)
+
+        quantities = {
+            item["symbol"]: item["target_quantity"]
+            for item in result["proposal"]["allocations"]
+        }
+        invested = sum(
+            quantities[symbol] * int(price)
+            for symbol, (_name, _currency, price) in prices.items()
+        )
+        self.assertLessEqual(invested, 10000000)
+        self.assertLessEqual(abs(quantities["SPY"] * 1104000 / 10000000 - 0.5), 0.1104)
+        self.assertLessEqual(abs(quantities["SGOV"] * 148000 / 10000000 - 0.3), 0.0222)
+
+    def test_global_cash_adjustment_does_not_worsen_named_targets(self):
+        result = {
+            "proposal": {
+                "allocations": [
+                    {"symbol": "005380", "target_quantity": 1, "rationale": "현대차"},
+                    {"symbol": "005930", "target_quantity": 1, "rationale": "삼성전자"},
+                    {"symbol": "035420", "target_quantity": 1, "rationale": "NAVER"},
+                ]
+            }
+        }
+        snapshot = {
+            "total_evaluation_amount": "9975000",
+            "positions": [
+                {
+                    "pdno": symbol,
+                    "prdt_name": name,
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {"price": price},
+                }
+                for symbol, name, price in (
+                    ("005380", "현대차", "418000"),
+                    ("005930", "삼성전자", "260500"),
+                    ("035420", "NAVER", "196900"),
+                )
+            ],
+        }
+        constraints = {
+            "target_symbols": [
+                {"symbol": "005380", "target_weight": 0.1},
+                {"symbol": "005930", "target_weight": 0.1},
+                {"symbol": "035420", "target_weight": 0.1},
+            ],
+            "target_cash_weight": 0.7,
+        }
+
+        self.client._normalize_user_request_quantities(result, snapshot, constraints)
+
+        self.assertEqual(
+            {"005380": 2, "005930": 4, "035420": 5},
+            {
+                item["symbol"]: item["target_quantity"]
+                for item in result["proposal"]["allocations"]
+            },
+        )
+
+    def test_named_targets_take_priority_over_unreachable_exact_cash(self):
+        result = {
+            "proposal": {
+                "status": "proposed",
+                "allocations": [
+                    {"symbol": "SPY", "target_quantity": 1, "rationale": "SPY"},
+                    {"symbol": "005930", "target_quantity": 1, "rationale": "삼성전자"},
+                ],
+            }
+        }
+        snapshot = {
+            "total_evaluation_amount": "9975000",
+            "positions": [
+                {
+                    "pdno": "SPY",
+                    "prdt_name": "SPDR S&P 500 ETF",
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "market_data": {"base_price": "1104354"},
+                },
+                {
+                    "pdno": "005930",
+                    "prdt_name": "삼성전자",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {"price": "260500"},
+                },
+            ],
+        }
+        constraints = {
+            "target_symbols": [
+                {"symbol": "SPY", "target_weight": 0.2},
+                {"symbol": "005930", "target_weight": 0.2},
+            ],
+            "target_cash_weight": 0.6,
+        }
+
+        self.client._normalize_user_request_quantities(result, snapshot, constraints)
+        self.client._validate_user_request_constraints(
+            result["proposal"],
+            snapshot,
+            constraints,
+        )
+
+        self.assertEqual(
+            {"SPY": 2, "005930": 8},
+            {
+                item["symbol"]: item["target_quantity"]
+                for item in result["proposal"]["allocations"]
+            },
+        )
+
+    def test_bucket_validation_rejects_a_non_closest_whole_share_result(self):
+        proposal = {
+            "status": "proposed",
+            "allocations": [{"symbol": "SPY", "target_quantity": 1}],
+        }
+        snapshot = {
+            "total_evaluation_amount": "10000000",
+            "positions": [
+                {
+                    "pdno": "SPY",
+                    "prdt_name": "SPDR S&P 500 ETF",
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "market_data": {"base_price": "1100000"},
+                }
+            ],
+        }
+
+        with self.assertRaisesRegex(OllamaApiError, "현금 목표 비중"):
+            self.client._validate_user_request_constraints(
+                proposal,
+                snapshot,
+                {
+                    "target_buckets": [{"bucket": "s_and_p_500", "target_weight": 0.2}],
+                    "target_cash_weight": 0.8,
+                },
+            )
+
+    def test_cash_target_accepts_a_locally_closest_whole_share_result(self):
+        allocations = [
+            {"symbol": "SPY", "target_quantity": 1},
+            {"symbol": "QQQ", "target_quantity": 1},
+            {"symbol": "SGOV", "target_quantity": 1},
+        ]
+
+        self.assertTrue(
+            self.client._cash_target_is_locally_closest(
+                allocations,
+                {"SPY": 0.22, "QQQ": 0.20, "SGOV": 0.20},
+                {"SPY": 0.22, "QQQ": 0.20, "SGOV": 0.20},
+                {
+                    "SPY": "s_and_p_500",
+                    "QQQ": "other_etf",
+                    "SGOV": "short_term_bond_etf",
+                },
+                0.40,
+                None,
+            )
+        )
+
+    def test_cash_target_rejects_when_one_share_move_is_closer(self):
+        allocations = [{"symbol": "SPY", "target_quantity": 1}]
+
+        self.assertFalse(
+            self.client._cash_target_is_locally_closest(
+                allocations,
+                {"SPY": 0.11},
+                {"SPY": 0.11},
+                {"SPY": "s_and_p_500"},
+                0.80,
+                None,
+            )
         )
 
     def test_required_plan_schema_disallows_hold_and_empty_allocations(self):
@@ -889,7 +1674,7 @@ class OllamaClientTests(unittest.TestCase):
                 require_source_attribution=False,
             )
 
-    def test_user_request_bucket_weights_are_validated(self):
+    def test_user_request_bucket_weights_are_normalized(self):
         source_url = "https://apiportal.koreainvestment.com/"
         request = (
             "s&p 500 50퍼센트, 단기채 etf 20퍼센트, 적당한 개별주 30퍼센트로 구성하고, "
@@ -961,12 +1746,20 @@ class OllamaClientTests(unittest.TestCase):
         )
         snapshot = self._portfolio_request_snapshot(source_url)
 
-        with self.assertRaisesRegex(OllamaApiError, "S&P 500 목표 비중"):
-            self.client.analyze_snapshot(
-                snapshot,
-                user_request=request,
-                proposal_required=True,
-            )
+        analysis = self.client.analyze_snapshot(
+            snapshot,
+            user_request=request,
+            proposal_required=True,
+        )
+
+        quantities = {
+            item["symbol"]: item["target_quantity"]
+            for item in analysis["result"]["proposal"]["allocations"]
+        }
+        self.assertEqual(
+            {"SPY": 5, "SGOV": 2, "005930": 1, "AAPL": 1, "MSFT": 1},
+            quantities,
+        )
 
     def test_user_request_individual_stock_cap_is_validated(self):
         source_url = "https://apiportal.koreainvestment.com/"
@@ -1031,7 +1824,10 @@ class OllamaClientTests(unittest.TestCase):
         )
         snapshot = self._portfolio_request_snapshot(source_url)
 
-        with self.assertRaisesRegex(OllamaApiError, "개별주 목표 비중"):
+        with self.assertRaisesRegex(
+            OllamaApiError,
+            "(?:개별주 (?:목표 비중|종목 수)|선택한 개별주)",
+        ):
             self.client.analyze_snapshot(
                 snapshot,
                 user_request=request,
@@ -1183,11 +1979,12 @@ class OllamaClientTests(unittest.TestCase):
         with self.assertRaisesRegex(OllamaApiError, "observations"):
             self.client._validate_analysis_result(result)
 
-    def test_rejects_ai_claim_that_risk_constraints_are_violated(self):
+    def test_removes_ai_claim_that_risk_constraints_are_violated(self):
         result = {
             "decision": "review",
             "summary": (
-                "삼성전자가 전체 자산의 100%이며 리스크 제약 조건에 위배됩니다."
+                "삼성전자가 전체 자산의 100%이며 리스크 제약 조건에 위배됩니다. "
+                "가격 변동 위험을 검토했습니다."
             ),
             "confidence": 0.8,
             "observations": [],
@@ -1226,8 +2023,114 @@ class OllamaClientTests(unittest.TestCase):
             ],
         }
 
-        with self.assertRaisesRegex(OllamaApiError, "리스크 제약 위반 여부"):
-            self.client._validate_analysis_result(result, snapshot)
+        self.client._validate_analysis_result(result, snapshot)
+
+        self.assertEqual("가격 변동 위험을 검토했습니다.", result["summary"])
+        self.assertEqual(
+            1,
+            result["proposal"]["allocations"][0]["target_quantity"],
+        )
+        self.assertIn(
+            "현재 보유 수량을 유지",
+            result["proposal"]["allocations"][0]["rationale"],
+        )
+
+    def test_removes_investment_restriction_claim_and_prevents_forced_sale(self):
+        result = {
+            "decision": "review",
+            "summary": "시장 참여 제한 및 리스크 관리 기준에 따라 투자가 제한됩니다.",
+            "confidence": 0.7,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": {
+                "status": "proposed",
+                "allocations": [
+                    {
+                        "symbol": "005930",
+                        "market": "KRX",
+                        "currency": "KRW",
+                        "target_quantity": 0,
+                        "max_price_deviation_rate": 0.0,
+                        "rationale": "투자 제한 조건에 따라 투자 기회가 제한됩니다.",
+                        "source_urls": ["https://apiportal.koreainvestment.com/"],
+                    }
+                ],
+            },
+        }
+        snapshot = {
+            "total_evaluation_amount": "9973960",
+            "positions": [
+                {
+                    "pdno": "005930",
+                    "hldg_qty": "1",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {
+                        "price": "259000",
+                        "source_url": "https://apiportal.koreainvestment.com/",
+                    },
+                }
+            ],
+        }
+
+        self.client._validate_analysis_result(result, snapshot)
+
+        self.assertNotIn("투자 제한", result["summary"])
+        self.assertEqual(
+            1,
+            result["proposal"]["allocations"][0]["target_quantity"],
+        )
+        self.assertIn(
+            "현재 보유 수량을 유지",
+            result["proposal"]["allocations"][0]["rationale"],
+        )
+
+    def test_required_proposal_rejects_no_change_after_policy_claim_removal(self):
+        result = {
+            "decision": "review",
+            "summary": "투자 제한 조건에 따라 투자가 제한됩니다.",
+            "confidence": 0.7,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": {
+                "status": "proposed",
+                "allocations": [
+                    {
+                        "symbol": "005930",
+                        "market": "KRX",
+                        "currency": "KRW",
+                        "target_quantity": 0,
+                        "max_price_deviation_rate": 0.0,
+                        "rationale": "시장 참여 제한으로 전량 매도합니다.",
+                        "source_urls": ["https://apiportal.koreainvestment.com/"],
+                    }
+                ],
+            },
+        }
+        snapshot = {
+            "total_evaluation_amount": "9973960",
+            "positions": [
+                {
+                    "pdno": "005930",
+                    "hldg_qty": "1",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {
+                        "price": "259000",
+                        "source_url": "https://apiportal.koreainvestment.com/",
+                    },
+                }
+            ],
+        }
+
+        with self.assertRaisesRegex(OllamaApiError, "현재 보유 수량과 모두 같습니다"):
+            self.client._validate_analysis_result(
+                result,
+                snapshot,
+                proposal_required=True,
+            )
 
     def test_validates_proposal_against_snapshot_and_sources(self):
         result = {

@@ -90,6 +90,83 @@ class OrderSubmissionTests(unittest.TestCase):
         client.submit_order.assert_not_called()
         store.transition_order.assert_not_called()
 
+    def test_paper_overseas_buy_checks_integrated_buying_power_before_submit(self):
+        order = {
+            "id": 1,
+            "symbol": "AAPL",
+            "market": "NASD",
+            "currency": "USD",
+            "side": "BUY",
+            "quantity": 600,
+            "limit_price": "200",
+            "minimum_price": "190",
+            "maximum_price": "210",
+        }
+        store = Mock()
+        store.order_submission_control.return_value = {"orders_enabled": True}
+        store.unresolved_order_count.return_value = 0
+        store.orders_in_state.return_value = [order]
+        store.transition_order.side_effect = [
+            {**order, "state": "SUBMITTING"},
+            {**order, "state": "SUBMITTED"},
+        ]
+        client = Mock()
+        client.get_overseas_quote.return_value = {"last": "200"}
+        client.get_overseas_buying_power.return_value = {
+            "tr_crcy_cd": "USD",
+            "max_ord_psbl_qty": "495",
+            "ovrs_max_ord_psbl_qty": "1047",
+        }
+        client.submit_order.return_value = {"broker_order_number": "12345"}
+
+        with patch(
+            "make_me_rich.order_submission.split_orders_by_submission_session",
+            return_value=([order], []),
+        ):
+            result = submit_ready_orders(store, client, "paper")
+
+        self.assertEqual(1, len(result["submitted_orders"]))
+        self.assertEqual([], result["funding_blocked_orders"])
+        client.get_overseas_buying_power.assert_called_once_with(
+            "NASD", "AAPL", "200"
+        )
+        client.submit_order.assert_called_once_with(order)
+
+    def test_paper_overseas_buy_is_blocked_when_broker_quantity_is_insufficient(self):
+        order = {
+            "id": 1,
+            "symbol": "AAPL",
+            "market": "NASD",
+            "currency": "USD",
+            "side": "BUY",
+            "quantity": 600,
+            "limit_price": "200",
+            "minimum_price": "190",
+            "maximum_price": "210",
+        }
+        store = Mock()
+        store.order_submission_control.return_value = {"orders_enabled": True}
+        store.unresolved_order_count.return_value = 0
+        store.orders_in_state.return_value = [order]
+        client = Mock()
+        client.get_overseas_quote.return_value = {"last": "200"}
+        client.get_overseas_buying_power.return_value = {
+            "tr_crcy_cd": "USD",
+            "ovrs_max_ord_psbl_qty": "500",
+        }
+
+        with patch(
+            "make_me_rich.order_submission.split_orders_by_submission_session",
+            return_value=([order], []),
+        ):
+            result = submit_ready_orders(store, client, "paper")
+
+        self.assertEqual([], result["submitted_orders"])
+        self.assertEqual(1, len(result["funding_blocked_orders"]))
+        self.assertIn("주문 600주", result["funding_blocked_orders"][0]["reason"])
+        client.submit_order.assert_not_called()
+        store.transition_order.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 from make_me_rich.execution import (
     OrderPlanError,
+    apply_broker_buying_power,
     build_order_draft,
     build_order_risk_plan,
     is_order_submission_open,
@@ -237,6 +238,107 @@ class OrderDraftTests(unittest.TestCase):
         self.assertFalse(funded["requires_foreign_exchange"])
         self.assertEqual([], funded["foreign_exchange_actions"])
 
+    def test_paper_overseas_buy_never_waits_for_manual_exchange(self):
+        snapshot = {
+            "id": 4,
+            "environment": "paper",
+            "total_evaluation_amount": "1000000",
+            "overseas_currencies": [],
+            "positions": [
+                {
+                    "pdno": "AAPL",
+                    "hldg_qty": "0",
+                    "market": "NASD",
+                    "currency": "USD",
+                    "market_data": {"price": "100", "base_price": "140000"},
+                }
+            ],
+        }
+        approval = {
+            "id": 3,
+            "proposal": {
+                "allocations": [{
+                    "symbol": "AAPL",
+                    "target_quantity": 1,
+                    "max_price_deviation_rate": 0.05,
+                }]
+            },
+        }
+
+        draft = build_order_draft(snapshot, approval)
+
+        self.assertEqual("DRAFT", draft["status"])
+        self.assertEqual("paper_broker_managed", draft["funding_mode"])
+        self.assertFalse(draft["requires_foreign_exchange"])
+        self.assertEqual([], draft["foreign_exchange_actions"])
+
+    def test_paper_broker_integrated_buying_power_allows_order(self):
+        draft = {
+            "status": "DRAFT",
+            "orders": [{
+                "symbol": "AAPL",
+                "market": "NASD",
+                "currency": "USD",
+                "side": "BUY",
+                "quantity": 600,
+                "limit_price": "200",
+            }],
+            "blockers": [],
+        }
+
+        refreshed = apply_broker_buying_power(
+            draft,
+            {"environment": "paper"},
+            [{
+                "tr_crcy_cd": "USD",
+                "ovrs_ord_psbl_amt": "100000",
+                "frcr_ord_psbl_amt1": "211514.98",
+                "echm_af_ord_psbl_amt": "100000",
+                "exrt": "1469.4",
+            }],
+        )
+
+        self.assertEqual("DRAFT", refreshed["status"])
+        self.assertFalse(refreshed["requires_foreign_exchange"])
+        self.assertEqual(
+            "paper_virtual_integrated",
+            refreshed["foreign_funding"][0]["funding_mode"],
+        )
+        self.assertEqual(
+            "211514.98",
+            refreshed["foreign_funding"][0]["available_amount"],
+        )
+
+    def test_live_only_waits_for_fx_when_integrated_buying_power_is_insufficient(self):
+        draft = {
+            "status": "DRAFT",
+            "orders": [{
+                "symbol": "AAPL",
+                "market": "NASD",
+                "currency": "USD",
+                "side": "BUY",
+                "quantity": 2,
+                "limit_price": "100",
+            }],
+            "blockers": [],
+        }
+
+        refreshed = apply_broker_buying_power(
+            draft,
+            {"environment": "live"},
+            [{
+                "tr_crcy_cd": "USD",
+                "ovrs_ord_psbl_amt": "50",
+                "frcr_ord_psbl_amt1": "150",
+                "echm_af_ord_psbl_amt": "250",
+                "exrt": "1400",
+            }],
+        )
+
+        self.assertEqual("AWAITING_FX", refreshed["status"])
+        self.assertTrue(refreshed["requires_foreign_exchange"])
+        self.assertEqual("50", refreshed["foreign_exchange_actions"][0]["amount"])
+
     def test_domestic_order_carries_submission_session(self):
         snapshot = {
             "id": 4,
@@ -340,8 +442,8 @@ class OrderDraftTests(unittest.TestCase):
             order_plan,
             "1000000",
             {
-                "approved_order_count": 2,
-                "approved_turnover_notional": 100000,
+                "submitted_order_count": 2,
+                "submitted_turnover_notional": 100000,
             },
         )
 

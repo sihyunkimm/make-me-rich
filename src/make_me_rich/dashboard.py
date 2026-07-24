@@ -520,7 +520,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 },
                 {
                     "label": "환전",
-                    "value": "자동 환전 미지원, 환전 후 같은 계획 재검증",
+                    "value": (
+                        "모의계좌는 KIS 가상 주문자금 자동 적용, "
+                        "실계좌는 통합·환전 후 주문가능금액 확인"
+                    ),
                 },
                 {
                     "label": "승인 계좌정보",
@@ -666,7 +669,39 @@ class DashboardHandler(BaseHTTPRequestHandler):
             snapshot,
             {"analysis_id": analysis_id, "proposal": proposal},
         )
+        draft = self._refresh_draft_broker_funding(draft, snapshot)
         return draft, snapshot, plan, risk, proposal
+
+    def _refresh_draft_broker_funding(
+        self,
+        draft: dict[str, object],
+        snapshot: dict[str, object],
+    ) -> dict[str, object]:
+        overseas_buys = [
+            order
+            for order in draft.get("orders") or []
+            if order.get("side") == "BUY"
+            and str(order.get("currency") or "KRW").upper() != "KRW"
+        ]
+        if not overseas_buys:
+            return draft
+
+        settings = KisSettings.from_env(self.server.env_file)
+        snapshot_environment = str(snapshot.get("environment") or "")
+        if snapshot_environment and snapshot_environment != settings.environment:
+            raise ValueError(
+                "계좌 스냅샷과 현재 KIS 환경이 달라 해외 주문가능금액을 확인할 수 없습니다."
+            )
+        client = KisClient(settings)
+        checks = [
+            client.get_overseas_buying_power(
+                str(order.get("market") or ""),
+                str(order.get("symbol") or ""),
+                str(order.get("limit_price") or ""),
+            )
+            for order in overseas_buys
+        ]
+        return refresh_order_draft_funding(draft, snapshot, checks)
 
     def _refresh_reused_proposal_market_data(
         self,

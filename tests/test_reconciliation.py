@@ -109,6 +109,58 @@ class ReconciliationTests(unittest.TestCase):
             average_fill_price="200",
         )
 
+    def test_cancel_record_is_matched_through_original_order_number(self):
+        store = Mock()
+        store.quarantine_stale_submitting_orders.return_value = []
+        store.orders_in_states.return_value = [
+            {
+                "id": 4,
+                "state": "CANCEL_REQUESTED",
+                "submitted_at": "2026-07-24T20:00:00+00:00",
+                "broker_order_number": "53410",
+                "symbol": "AAPL",
+                "market": "NASD",
+                "quantity": 600,
+            }
+        ]
+        store.reconcile_order.return_value = {"id": 4, "state": "CANCELED"}
+        client = Mock()
+        client.get_order_history.return_value = [
+            {
+                "broker_order_number": "53410",
+                "original_order_number": "0",
+                "symbol": "AAPL",
+                "filled_quantity": 0,
+                "average_fill_price": "0",
+                "canceled": False,
+                "rejected": False,
+            },
+            {
+                "broker_order_number": "53411",
+                "original_order_number": "53410",
+                "symbol": "AAPL",
+                "filled_quantity": 0,
+                "average_fill_price": "0",
+                "canceled": True,
+                "rejected": False,
+            },
+        ]
+
+        result = reconcile_paper_orders(
+            store,
+            client,
+            now=datetime(2026, 7, 24, 20, 1, tzinfo=timezone.utc),
+        )
+
+        self.assertEqual(1, result["matched_order_count"])
+        store.reconcile_order.assert_called_once_with(
+            4,
+            "CANCEL_REQUESTED",
+            "CANCELED",
+            filled_quantity=0,
+            average_fill_price="0",
+        )
+
     def test_previous_session_unfilled_order_is_expired_locally(self):
         store = Mock()
         store.quarantine_stale_submitting_orders.return_value = []

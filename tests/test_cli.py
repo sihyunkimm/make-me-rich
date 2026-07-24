@@ -17,6 +17,7 @@ from make_me_rich.cli import (
     _planning_quote_positions,
     _prepare_planning_market_context,
     _proposal_uses_deferred_quote,
+    _risk_failure_message,
     _run_automated_cycle,
     _run_shadow,
     _reusable_snapshot,
@@ -35,6 +36,40 @@ class CliTests(unittest.TestCase):
         "s&p 500 50퍼센트, 단기채 etf 20퍼센트, 적당한 개별주 30퍼센트로 구성하고, "
         "현재 가지고있는 종목은 개별에 포함, 개별주 30퍼센트 중 각 개별주 는 최대 비중을 10퍼센트로"
     )
+
+    def test_risk_failure_reports_attempt_count_and_last_violations(self):
+        message = _risk_failure_message(
+            {
+                "violations": [
+                    {
+                        "code": "max_position_weight",
+                        "message": "005930 목표 비중 25.00%가 한도를 초과합니다.",
+                    }
+                ]
+            }
+        )
+
+        self.assertIn("8회의 리스크 검사", message)
+        self.assertIn("마지막 위반", message)
+        self.assertIn("005930 목표 비중 25.00%", message)
+
+    def test_stalled_risk_failure_reports_early_stop(self):
+        message = _risk_failure_message(
+            {
+                "violations": [
+                    {
+                        "code": "max_turnover",
+                        "message": "예상 56.74%, 한도 55.00%",
+                    }
+                ]
+            },
+            attempt_count=3,
+            stalled=True,
+        )
+
+        self.assertIn("3회의 리스크 검사", message)
+        self.assertIn("동일한 목표 수량과 위반이 3회 반복", message)
+        self.assertIn("예상 56.74%, 한도 55.00%", message)
 
     def test_selected_deferred_quote_requires_quantity_revision(self):
         snapshot = {
@@ -1344,7 +1379,7 @@ allow_ai_policy_changes = false
             kis_client.assert_not_called()
             self.assertEqual(1, len(store.history()))
             self.assertIsNone(store.latest_analysis())
-            self.assertEqual(5, ollama_client.return_value.analyze_snapshot.call_count)
+            self.assertEqual(8, ollama_client.return_value.analyze_snapshot.call_count)
             self.assertEqual("failed", store.latest_operation()["status"])
             self.assertIn("목표 포트폴리오", store.latest_operation()["error"])
             self.assertEqual(snapshot_id, store.latest_operation()["snapshot_id"])
@@ -1503,6 +1538,7 @@ allow_ai_policy_changes = false
             ):
                 ollama_client.return_value.analyze_snapshot.side_effect = [
                     first,
+                    first,
                     corrected,
                 ]
                 exit_code = main(
@@ -1520,9 +1556,22 @@ allow_ai_policy_changes = false
                 )
 
             self.assertEqual(0, exit_code)
-            self.assertEqual(2, ollama_client.return_value.analyze_snapshot.call_count)
-            feedback = ollama_client.return_value.analyze_snapshot.call_args_list[1].args[3]
-            self.assertTrue(any("한도를 초과" in item["message"] for item in feedback))
+            self.assertEqual(3, ollama_client.return_value.analyze_snapshot.call_count)
+            retry_calls = ollama_client.return_value.analyze_snapshot.call_args_list[1:]
+            for retry_number, call in enumerate(retry_calls, start=1):
+                feedback = call.args[3]
+                self.assertEqual("risk_retry_context", feedback[0]["code"])
+                self.assertIn(f"{retry_number}/7", feedback[0]["message"])
+                self.assertIn("모든 위반을 동시에 수정", feedback[0]["message"])
+            final_feedback = retry_calls[-1].args[3]
+            position_feedback = next(
+                item
+                for item in final_feedback
+                if item["code"] == "max_position_weight"
+            )
+            self.assertIn("한도를 초과", position_feedback["message"])
+            self.assertIn("10.00% 이하", position_feedback["message"])
+            self.assertIn("target_quantity", position_feedback["message"])
             self.assertTrue(SnapshotStore(database).latest_risk_evaluation()["passed"])
 
     def test_shadow_run_refreshes_proposed_symbols_before_risk_check(self):

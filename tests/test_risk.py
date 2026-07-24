@@ -81,6 +81,19 @@ class RiskEngineTests(unittest.TestCase):
         with self.assertRaisesRegex(RiskPolicyError, "turnover"):
             self.engine.evaluate(plan)
 
+    def test_trading_limit_messages_distinguish_order_count_and_turnover(self):
+        plan = valid_plan()
+        plan["order_count"] = 11
+        plan["turnover"] = 0.25
+
+        violations = {item.code: item.message for item in self.engine.evaluate(plan)}
+
+        self.assertIn("11건", violations["max_orders"])
+        self.assertIn("한도 10건", violations["max_orders"])
+        self.assertIn("예상 25.00%", violations["max_turnover"])
+        self.assertIn("한도 20.00%", violations["max_turnover"])
+        self.assertIn("이번 계획 주문금액", violations["max_turnover"])
+
     def test_policy_rejects_string_boolean(self):
         path = Path(self.temporary_directory.name) / "invalid-policy.toml"
         path.write_text(

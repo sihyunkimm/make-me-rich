@@ -231,6 +231,7 @@ class SnapshotStore:
                     quantity INTEGER NOT NULL,
                     limit_price TEXT NOT NULL,
                     reference_price TEXT,
+                    base_price TEXT,
                     minimum_price TEXT,
                     maximum_price TEXT,
                     max_price_deviation_rate REAL,
@@ -277,6 +278,10 @@ class SnapshotStore:
             if "reference_price" not in order_columns:
                 connection.execute(
                     "ALTER TABLE broker_orders ADD COLUMN reference_price TEXT"
+                )
+            if "base_price" not in order_columns:
+                connection.execute(
+                    "ALTER TABLE broker_orders ADD COLUMN base_price TEXT"
                 )
             if "minimum_price" not in order_columns:
                 connection.execute(
@@ -791,9 +796,9 @@ class SnapshotStore:
                         INSERT INTO broker_orders (
                             order_plan_id, idempotency_key, created_at, state,
                             symbol, market, currency, side, quantity, limit_price,
-                            reference_price, minimum_price, maximum_price,
+                            reference_price, base_price, minimum_price, maximum_price,
                             max_price_deviation_rate
-                        ) VALUES (?, ?, ?, 'RISK_APPROVED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ) VALUES (?, ?, ?, 'RISK_APPROVED', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             order_plan_id,
@@ -806,6 +811,7 @@ class SnapshotStore:
                             int(order["quantity"]),
                             str(order["limit_price"]),
                             str(order["reference_price"]),
+                            str(order["base_price"]),
                             str(order["minimum_price"]),
                             str(order["maximum_price"]),
                             float(order["max_price_deviation_rate"]),
@@ -1150,32 +1156,29 @@ class SnapshotStore:
     ) -> dict[str, float]:
         self.initialize()
         with self._connect() as connection:
-            approval_rows = connection.execute(
+            submitted_rows = connection.execute(
                 """
-                SELECT execution_approvals.approved_at, order_plans.plan_json
-                FROM execution_approvals
-                JOIN order_plans
-                  ON order_plans.id = execution_approvals.order_plan_id
-                WHERE execution_approvals.status = 'APPROVED'
+                SELECT submitted_at, quantity, base_price, reference_price
+                FROM broker_orders
+                WHERE submitted_at IS NOT NULL
                 """
             ).fetchall()
         korea_time = timezone(timedelta(hours=9))
         current_time = (now or datetime.now(timezone.utc)).astimezone(korea_time)
         trading_date = current_time.date()
-        approved_orders = [
-            order
-            for row in approval_rows
-            if datetime.fromisoformat(row["approved_at"]).astimezone(korea_time).date()
+        today_rows = [
+            row
+            for row in submitted_rows
+            if datetime.fromisoformat(row["submitted_at"]).astimezone(korea_time).date()
             == trading_date
-            for order in (json.loads(row["plan_json"]).get("orders") or [])
         ]
         return {
-            "approved_order_count": len(approved_orders),
-            "approved_turnover_notional": float(
+            "submitted_order_count": len(today_rows),
+            "submitted_turnover_notional": float(
                 sum(
-                    Decimal(str(order.get("base_price") or 0))
-                    * Decimal(str(order.get("quantity") or 0))
-                    for order in approved_orders
+                    Decimal(str(row["base_price"] or row["reference_price"] or 0))
+                    * Decimal(str(row["quantity"] or 0))
+                    for row in today_rows
                 )
             ),
         }
@@ -1509,6 +1512,7 @@ class SnapshotStore:
             "quantity": row["quantity"],
             "limit_price": row["limit_price"],
             "reference_price": row["reference_price"],
+            "base_price": row["base_price"],
             "minimum_price": row["minimum_price"],
             "maximum_price": row["maximum_price"],
             "max_price_deviation_rate": row["max_price_deviation_rate"],
@@ -1577,6 +1581,17 @@ class SnapshotStore:
         overseas_profit_loss = (
             "0" if legacy_unverified else str(row["overseas_profit_loss"])
         )
+        reported_overseas_total = str(row["overseas_reported_total_amount"])
+        reported_total_status = (
+            "paper_virtual_buying_power_summary"
+            if not legacy_unverified
+            and str(row["environment"]) == "paper"
+            and not SnapshotStore._is_nonzero(overseas_evaluation)
+            and SnapshotStore._is_nonzero(reported_overseas_total)
+            else "legacy_unverified"
+            if legacy_unverified
+            else "verified_details"
+        )
         snapshot = {
             "id": row["id"],
             "captured_at": row["captured_at"],
@@ -1597,12 +1612,9 @@ class SnapshotStore:
                 if SnapshotStore._is_nonzero(item.get("amount"))
                 or SnapshotStore._is_nonzero(item.get("krw_amount"))
             ],
-            "overseas_reported_total_amount": str(
-                row["overseas_reported_total_amount"]
-            ),
-            "overseas_data_status": (
-                "legacy_unverified" if legacy_unverified else "verified_details"
-            ),
+            "overseas_reported_total_amount": reported_overseas_total,
+            "overseas_data_status": reported_total_status,
+            "overseas_reported_total_included": False,
         }
         snapshot["position_count"] = sum(
             1 for item in positions if float(item.get("hldg_qty") or 0) != 0
