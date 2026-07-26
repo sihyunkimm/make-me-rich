@@ -155,6 +155,49 @@ SCENARIOS = (
         "S&P 500 ETF 20%, 단기채 ETF 20%, MSFT 20%, NVDA 10%, "
         "현금 30%로 구성해.",
     ),
+    (
+        "stock_bucket_named_subtarget",
+        "개별주 50%로 구성하되 그중 AAPL은 10%로 하고, 현금 50%를 유지해. "
+        "개별주는 종목당 최대 15%로 제한해.",
+    ),
+    (
+        "us_bucket_named_subtarget",
+        "미국 개별주 60% 중 AAPL은 10%로 하고 현금 40%로 구성해. "
+        "개별주는 종목당 최대 15%로 제한해.",
+    ),
+    (
+        "partial_spy_request",
+        "S&P 500 ETF 비중을 30%로 맞춰.",
+    ),
+    (
+        "explicit_zero_holding",
+        "삼성전자 0%, S&P 500 ETF 50%, 현금 50%로 구성해.",
+    ),
+    (
+        "sell_all_synonym",
+        "삼성전자를 전부 매도하고 단기채 ETF 60%, 현금 40%로 구성해.",
+    ),
+    (
+        "sell_everything_synonym",
+        "삼성전자를 모두 매도하고 S&P 500 ETF 40%, 현금 60%로 구성해.",
+    ),
+    (
+        "zero_equity_bucket",
+        "S&P 500 ETF 0%, 단기채 ETF 50%, 현금 50%로 구성해.",
+    ),
+    (
+        "named_each",
+        "삼성전자와 AAPL을 각각 20%로 하고 현금 60%로 구성해.",
+    ),
+    (
+        "named_asymmetric",
+        "삼성전자 10%, AAPL은 20%, 나머지는 현금 70%로 구성해.",
+    ),
+    (
+        "country_with_zero_holding",
+        "삼성전자는 0%로 만들고 미국 개별주 60%, 현금 40%로 구성해. "
+        "미국 개별주는 종목당 최대 15%로 제한해.",
+    ),
 )
 
 

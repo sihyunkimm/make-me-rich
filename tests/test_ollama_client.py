@@ -611,6 +611,23 @@ class OllamaClientTests(unittest.TestCase):
             targets,
         )
 
+    def test_each_weight_applies_to_all_named_symbols(self):
+        targets = self.client._position_target_constraints(
+            "삼성전자와 AAPL을 각각 20%로 하고 현금 60%로 구성해.",
+            {
+                "005930": {"pdno": "005930", "prdt_name": "삼성전자"},
+                "AAPL": {"pdno": "AAPL", "prdt_name": "Apple"},
+            },
+        )
+
+        self.assertEqual(
+            [
+                {"symbol": "005930", "target_weight": 0.2},
+                {"symbol": "AAPL", "target_weight": 0.2},
+            ],
+            targets,
+        )
+
     def test_ollama_timeout_is_classified_as_transient(self):
         with (
             patch("make_me_rich.ollama_client.urlopen", side_effect=TimeoutError("timed out")),
@@ -1309,6 +1326,55 @@ class OllamaClientTests(unittest.TestCase):
             for item in result["proposal"]["allocations"]
         }
         self.assertEqual(0, quantities["005930"])
+
+    def test_partial_allocation_preserves_an_unspecified_current_holding(self):
+        result = {
+            "proposal": {
+                "status": "proposed",
+                "allocations": [
+                    {"symbol": "SPY", "target_quantity": 1, "rationale": "S&P"},
+                    {"symbol": "005930", "target_quantity": 0, "rationale": "기존 보유"},
+                ],
+            }
+        }
+        snapshot = {
+            "total_evaluation_amount": "10000000",
+            "positions": [
+                {
+                    "pdno": "SPY",
+                    "prdt_name": "SPDR S&P 500 ETF",
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "market_data": {"base_price": "1000000"},
+                },
+                {
+                    "pdno": "005930",
+                    "prdt_name": "삼성전자",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "hldg_qty": "2",
+                    "market_data": {"price": "250000"},
+                },
+            ],
+        }
+
+        self.client._normalize_user_request_quantities(
+            result,
+            snapshot,
+            {
+                "target_buckets": [
+                    {"bucket": "s_and_p_500", "target_weight": 0.3},
+                ],
+            },
+        )
+
+        self.assertEqual(
+            {"SPY": 3, "005930": 2},
+            {
+                item["symbol"]: item["target_quantity"]
+                for item in result["proposal"]["allocations"]
+            },
+        )
 
     def test_bucket_rounding_reduces_the_least_harmful_asset_when_total_overflows(self):
         result = {

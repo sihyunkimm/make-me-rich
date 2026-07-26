@@ -762,10 +762,11 @@ class OllamaClient:
                     between = match.group("between").lower()
                     if "현금" in between or "cash" in between:
                         continue
-                    if any(
+                    crosses_other_alias = any(
                         other_alias not in aliases and other_alias in between
                         for other_alias in known_aliases
-                    ):
+                    )
+                    if crosses_other_alias and "각각" not in between:
                         continue
                     weight = float(match.group(2)) / 100
                     break
@@ -1184,6 +1185,23 @@ class OllamaClient:
                     for _target, matches_target in target_sets
                 ):
                     allocation["target_quantity"] = 0
+        elif explicit_target_weight > 0:
+            for allocation in allocations:
+                if not isinstance(allocation, dict):
+                    continue
+                symbol = str(allocation.get("symbol") or "")
+                position = positions.get(symbol)
+                if not position or any(
+                    matches_target(symbol, position)
+                    for _target, matches_target in target_sets
+                ):
+                    continue
+                try:
+                    current_quantity = float(position.get("hldg_qty") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if current_quantity > 0 and current_quantity.is_integer():
+                    allocation["target_quantity"] = int(current_quantity)
 
         for target, matches_target in target_sets:
             target_weight = target.get("target_weight")
@@ -1267,21 +1285,8 @@ class OllamaClient:
             target_cash_weight, (int, float)
         ):
             target_invested = max(0.0, 1.0 - float(target_cash_weight))
-        elif user_request_constraints.get("target_buckets"):
-            target_invested = sum(
-                float(target.get("target_weight") or 0)
-                for target in user_request_constraints["target_buckets"]
-            )
-        elif user_request_constraints.get("target_groups"):
-            target_invested = sum(
-                float(target.get("target_weight") or 0)
-                for target in user_request_constraints["target_groups"]
-            )
-        elif user_request_constraints.get("target_symbols"):
-            target_invested = sum(
-                float(target.get("target_weight") or 0)
-                for target in user_request_constraints["target_symbols"]
-            )
+        elif targets_cover_portfolio:
+            target_invested = 1.0
         else:
             target_invested = None
         if target_invested is not None:
