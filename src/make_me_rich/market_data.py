@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from make_me_rich.kis import KisClient
+from make_me_rich.kis import KisApiError, KisClient
 
 
 def add_market_context(client: KisClient, positions: list[dict[str, Any]]) -> None:
@@ -15,7 +15,16 @@ def add_market_context(client: KisClient, positions: list[dict[str, Any]]) -> No
         ):
             continue
         if position.get("market") != "KRX":
-            quote = client.get_overseas_quote(position["market"], position["pdno"])
+            for _ in range(2):
+                quote = client.get_overseas_quote(
+                    position["market"], position["pdno"]
+                )
+                if quote.get("last") not in (None, ""):
+                    break
+            else:
+                raise KisApiError(
+                    f"{position['pdno']}의 현재가를 KIS에서 받지 못했습니다."
+                )
             market_data = {
                 "price": quote.get("last"),
                 "previous_close": quote.get("base"),
@@ -24,7 +33,14 @@ def add_market_context(client: KisClient, positions: list[dict[str, Any]]) -> No
                 "volume": quote.get("tvol"),
             }
         else:
-            quote = client.get_domestic_quote(position["pdno"])
+            for _ in range(2):
+                quote = client.get_domestic_quote(position["pdno"])
+                if quote.get("stck_prpr") not in (None, ""):
+                    break
+            else:
+                raise KisApiError(
+                    f"{position['pdno']}의 현재가를 KIS에서 받지 못했습니다."
+                )
             market_data = {
                 "price": quote.get("stck_prpr"),
                 "change": quote.get("prdy_vrss"),

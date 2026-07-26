@@ -115,24 +115,30 @@ class CliTests(unittest.TestCase):
             *[
                 {
                     "pdno": symbol,
-                    "market": "AMEX" if symbol in {"SPY", "SGOV"} else "NASD",
+                    "market": "AMEX" if symbol in {"SPY", "BIL", "SGOV"} else "NASD",
                     "hldg_qty": "0",
                     "eligible_for_proposal": True,
                 }
-                for symbol in ["SPY", "SGOV", *[f"US{index:02d}" for index in range(20)]]
+                for symbol in [
+                    "SPY",
+                    "BIL",
+                    "SGOV",
+                    *[f"US{index:02d}" for index in range(20)],
+                ]
             ],
         ]
 
         selected = _planning_quote_positions(
             positions,
             self.USER_PORTFOLIO_REQUEST,
-            candidate_limit=12,
+            candidate_limit=20,
         )
         symbols = {str(item["pdno"]) for item in selected}
 
-        self.assertEqual(13, len(selected))
+        self.assertEqual(21, len(selected))
         self.assertIn("HELD", symbols)
         self.assertIn("SPY", symbols)
+        self.assertIn("BIL", symbols)
         self.assertIn("SGOV", symbols)
 
     def test_unquoted_candidates_remain_available_for_ai_selection(self):
@@ -144,7 +150,7 @@ class CliTests(unittest.TestCase):
                 "hldg_qty": "0",
                 "eligible_for_proposal": True,
             }
-            for index in range(20)
+            for index in range(28)
         ]
         client = Mock()
 
@@ -161,7 +167,7 @@ class CliTests(unittest.TestCase):
         ) as add_market_context_mock:
             _prepare_planning_market_context(client, positions)
 
-        self.assertEqual(12, add_market_context_mock.call_count)
+        self.assertEqual(20, add_market_context_mock.call_count)
         deferred = [
             item
             for item in positions
@@ -189,7 +195,7 @@ class CliTests(unittest.TestCase):
         ) as add_market_context:
             _prepare_planning_market_context(Mock(), positions)
 
-        self.assertEqual(1, add_market_context.call_count)
+        self.assertEqual(5, add_market_context.call_count)
         self.assertTrue(
             all(
                 item["market_data"]["quote_status"] == "deferred_until_selected"
@@ -619,6 +625,56 @@ poll_interval_seconds = 30
                 {item["code"] for item in evaluation["violations"]},
             )
 
+    def test_missing_selected_quote_is_saved_as_retryable_risk_feedback(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            store = SnapshotStore(Path(temporary_directory) / "risk.db")
+            store.save_balance(
+                {
+                    "positions": [
+                        {
+                            "pdno": "SGOV",
+                            "hldg_qty": "0",
+                            "market": "AMEX",
+                            "currency": "USD",
+                            "eligible_for_proposal": True,
+                            "market_data": {
+                                "captured_at": datetime.now(timezone.utc).isoformat(),
+                                "price": "",
+                                "base_price": None,
+                            },
+                        }
+                    ],
+                    "summary": [{"tot_evlu_amt": "9964460"}],
+                },
+                "paper",
+            )
+            proposal = {
+                "status": "proposed",
+                "allocations": [
+                    {
+                        "symbol": "SGOV",
+                        "target_quantity": 30,
+                        "max_price_deviation_rate": 0.05,
+                    }
+                ],
+            }
+
+            _save_proposal_risk_evaluation(
+                store,
+                store.latest(),
+                proposal,
+                Path("config/risk-policy.example.toml"),
+                analysis_id=18,
+            )
+
+            evaluation = store.latest_risk_evaluation()
+            self.assertFalse(evaluation["passed"])
+            self.assertEqual(18, evaluation["plan"]["analysis_id"])
+            self.assertEqual(
+                ["proposal_market_data_unavailable"],
+                [item["code"] for item in evaluation["violations"]],
+            )
+
     def test_saved_research_context_is_passed_to_analysis(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             store = SnapshotStore(Path(temporary_directory) / "analysis.db")
@@ -937,6 +993,27 @@ allow_ai_policy_changes = false
 
         self.assertEqual("200", positions[0]["market_data"]["price"])
         client.get_overseas_quote.assert_called_once_with("NASD", "AAPL")
+
+    def test_empty_overseas_quote_is_retried_once(self):
+        client = Mock()
+        client.get_overseas_quote.side_effect = [
+            {"last": ""},
+            {"last": "91.61"},
+        ]
+        positions = [
+            {
+                "pdno": "BIL",
+                "hldg_qty": "0",
+                "market": "AMEX",
+                "currency": "USD",
+                "eligible_for_proposal": True,
+            }
+        ]
+
+        _add_market_context(client, positions)
+
+        self.assertEqual("91.61", positions[0]["market_data"]["price"])
+        self.assertEqual(2, client.get_overseas_quote.call_count)
 
     def test_stale_snapshot_is_rejected_before_analysis(self):
         now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
@@ -1320,7 +1397,7 @@ allow_ai_policy_changes = false
             self.assertEqual(1, store.latest_operation()["snapshot_id"])
             self.assertEqual(1, store.latest_operation()["analysis_id"])
             self.assertGreaterEqual(add_market_context.call_count, 12)
-            self.assertEqual(61, len(store.latest()["positions"]))
+            self.assertEqual(62, len(store.latest()["positions"]))
 
     def test_shadow_run_reuses_snapshot_but_fails_without_a_proposal(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -1780,7 +1857,11 @@ allow_ai_policy_changes = false
             self.assertGreaterEqual(len(calls), 2)
             self.assertEqual(
                 {"005930", "SPY", "SGOV", "AAPL", "MSFT"},
-                set(calls[-1]),
+                {
+                    symbol
+                    for refreshed_call in calls[1:]
+                    for symbol in refreshed_call
+                },
             )
             evaluation = store.latest_risk_evaluation()
             self.assertTrue(evaluation["passed"])

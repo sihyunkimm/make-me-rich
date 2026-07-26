@@ -136,7 +136,7 @@ ANALYSIS_FORMAT_ATTEMPTS = 8
 ANALYSIS_TRANSPORT_ATTEMPTS = 2
 ANALYSIS_RISK_ATTEMPTS = 8
 ANALYSIS_STALLED_RISK_ATTEMPTS = 3
-PLANNING_QUOTE_CANDIDATE_LIMIT = 12
+PLANNING_QUOTE_CANDIDATE_LIMIT = 20
 KIS_MARKET_DATA_SOURCE_URL = "https://apiportal.koreainvestment.com/"
 
 
@@ -166,7 +166,7 @@ def _planning_quote_positions(
     if "s_and_p_500" in requested_buckets:
         priority_symbols.append("SPY")
     if "short_term_bond_etf" in requested_buckets:
-        priority_symbols.append("SGOV")
+        priority_symbols.extend(("BIL", "SGOV"))
 
     selected: list[dict[str, Any]] = []
     selected_symbols = {
@@ -217,7 +217,7 @@ def _prepare_planning_market_context(
         try:
             _add_market_context(client, [position])
         except KisApiError:
-            break
+            continue
     quoted_symbols = {
         str(position.get("pdno") or "")
         for position in quoted
@@ -248,10 +248,12 @@ def _save_analysis(
     on_format_retry: Callable[[int, OllamaApiError], None] | None = None,
     on_transport_retry: Callable[[int, OllamaTransientError], None] | None = None,
     require_proposal: bool = False,
+    quoted_candidates_only: bool = False,
+    use_research_context: bool = True,
     cancel_event: Event | None = None,
 ) -> tuple[int, dict[str, Any]]:
     ollama_settings = OllamaSettings.from_env(env_file)
-    stored_context = store.latest_research_context()
+    stored_context = store.latest_research_context() if use_research_context else None
     research_context = None
     if stored_context:
         research_context = stored_context["content"]
@@ -285,10 +287,10 @@ def _save_analysis(
                 "format_feedback": format_feedback,
                 "proposal_required": require_proposal,
             }
+            if quoted_candidates_only or transport_attempt:
+                analysis_arguments["quoted_candidates_only"] = True
             if cancel_event is not None:
                 analysis_arguments["cancel_event"] = cancel_event
-            if transport_attempt:
-                analysis_arguments["quoted_candidates_only"] = True
             analysis = _run_cancellable(
                 lambda: client.analyze_snapshot(
                     snapshot,
@@ -454,7 +456,16 @@ def _refresh_proposal_market_context(
                     "exchange_rate": market_data["fx_rate"],
                 }
             )
-    _add_market_context(client, selected_positions)
+    for position in selected_positions:
+        try:
+            _add_market_context(client, [position])
+        except KisApiError:
+            position["market_data"] = {
+                "source": "KIS Open API candidate universe",
+                "source_url": KIS_MARKET_DATA_SOURCE_URL,
+                "captured_at": datetime.now(timezone.utc).isoformat(),
+                "quote_status": "unavailable",
+            }
     stored_context = store.latest_research_context()
     _add_fx_valuation(
         selected_positions,
@@ -560,6 +571,11 @@ def _risk_retry_feedback(
         "quantity_after_quote_refresh": (
             "이번 입력에 갱신된 현재가와 원화 환산 가격을 사용해 모든 "
             "target_quantity와 허용 가격 변동률을 다시 계산하세요."
+        ),
+        "proposal_market_data_unavailable": (
+            "현재가 또는 원화 환산 가격이 비어 있는 종목은 allocations에서 제외하고, "
+            "같은 요청 자산군에 속하면서 market_data.price와 base_price가 모두 있는 "
+            "다른 허용 후보를 선택해 전체 목표 수량을 다시 계산하세요."
         ),
     }
     feedback = [
@@ -818,6 +834,7 @@ def _run_shadow(
                 on_format_retry=record_format_retry,
                 on_transport_retry=record_transport_retry,
                 require_proposal=True,
+                quoted_candidates_only=used_deferred_quote,
                 cancel_event=cancel_event,
             )
         proposal = analysis["result"].get("proposal", {})
@@ -999,6 +1016,7 @@ def _run_shadow_with_fresh_snapshot(
                 on_format_retry=record_format_retry,
                 on_transport_retry=record_transport_retry,
                 require_proposal=True,
+                quoted_candidates_only=used_deferred_quote,
                 cancel_event=cancel_event,
             )
         proposal = analysis["result"].get("proposal", {})
@@ -1037,18 +1055,30 @@ def _save_proposal_risk_evaluation(
     analysis_id: int | None = None,
 ) -> int:
     policy = RiskPolicy.from_toml(policy_path)
-    plan = build_proposal_risk_plan(snapshot, proposal)
+    try:
+        plan = build_proposal_risk_plan(snapshot, proposal)
+        violations = RiskEngine(policy).evaluate_proposal(plan)
+        serialized_violations = [
+            {"code": violation.code, "message": violation.message}
+            for violation in violations
+        ]
+        serialized_violations.extend(
+            proposal_execution_violations(snapshot, proposal)
+        )
+    except RiskPolicyError as exc:
+        plan = {
+            "evaluation_scope": "proposal",
+            "allocations": list(proposal.get("allocations") or []),
+        }
+        serialized_violations = [
+            {
+                "code": "proposal_market_data_unavailable",
+                "message": str(exc),
+            }
+        ]
     plan["snapshot_id"] = snapshot.get("id")
     if analysis_id is not None:
         plan["analysis_id"] = analysis_id
-    violations = RiskEngine(policy).evaluate_proposal(plan)
-    serialized_violations = [
-        {"code": violation.code, "message": violation.message}
-        for violation in violations
-    ]
-    serialized_violations.extend(
-        proposal_execution_violations(snapshot, proposal)
-    )
     policy_hash = hashlib.sha256(policy_path.read_bytes()).hexdigest()
     return store.save_risk_evaluation(policy_hash, plan, serialized_violations)
 

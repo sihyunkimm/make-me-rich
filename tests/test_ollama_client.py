@@ -230,6 +230,14 @@ class OllamaClientTests(unittest.TestCase):
                         "quote_status": "deferred_until_selected",
                     },
                 },
+                {
+                    "pdno": "SGOV",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "market_data": {"price": ""},
+                },
             ]
         }
 
@@ -514,6 +522,14 @@ class OllamaClientTests(unittest.TestCase):
             ],
             targets,
         )
+
+    def test_cash_weight_after_named_sale_is_not_attached_to_symbol(self):
+        targets = self.client._position_target_constraints(
+            "현재 보유한 삼성전자를 전량 매도하고 현금 100%로 구성해.",
+            {"005930": {"pdno": "005930", "prdt_name": "삼성전자"}},
+        )
+
+        self.assertEqual([], targets)
 
     def test_ollama_timeout_is_classified_as_transient(self):
         with (
@@ -1104,6 +1120,116 @@ class OllamaClientTests(unittest.TestCase):
 
         self.assertEqual(2, result["proposal"]["allocations"][0]["target_quantity"])
 
+    def test_normalization_adds_a_missing_requested_bucket_candidate(self):
+        result = {
+            "proposal": {
+                "allocations": [
+                    {"symbol": "SPY", "target_quantity": 1, "rationale": "S&P"},
+                ]
+            }
+        }
+        snapshot = {
+            "total_evaluation_amount": "1000000",
+            "positions": [
+                {
+                    "pdno": "SPY",
+                    "prdt_name": "SPDR S&P 500 ETF",
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "eligible_for_proposal": True,
+                    "market_data": {"base_price": "100000"},
+                },
+                {
+                    "pdno": "BIL",
+                    "prdt_name": "SPDR Bloomberg 1-3 Month T-Bill ETF",
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "eligible_for_proposal": True,
+                    "market_data": {
+                        "base_price": "100000",
+                        "source_url": "https://example.test/bil",
+                    },
+                },
+            ],
+        }
+        constraints = {
+            "target_buckets": [
+                {"bucket": "s_and_p_500", "target_weight": 0.3},
+                {"bucket": "short_term_bond_etf", "target_weight": 0.3},
+            ],
+            "target_cash_weight": 0.4,
+        }
+
+        self.client._normalize_user_request_quantities(
+            result,
+            snapshot,
+            constraints,
+        )
+
+        allocations = {
+            item["symbol"]: item for item in result["proposal"]["allocations"]
+        }
+        self.assertEqual(3, allocations["BIL"]["target_quantity"])
+        self.assertEqual(["https://example.test/bil"], allocations["BIL"]["source_urls"])
+
+    def test_full_explicit_allocation_zeros_and_does_not_restore_other_symbols(self):
+        result = {
+            "proposal": {
+                "status": "proposed",
+                "allocations": [
+                    {"symbol": "SPY", "target_quantity": 1, "rationale": "S&P"},
+                    {"symbol": "BIL", "target_quantity": 1, "rationale": "단기채"},
+                    {"symbol": "005930", "target_quantity": 1, "rationale": "기존 보유"},
+                ],
+            }
+        }
+        snapshot = {
+            "total_evaluation_amount": "1000000",
+            "positions": [
+                {
+                    "pdno": "SPY",
+                    "prdt_name": "SPDR S&P 500 ETF",
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "market_data": {"base_price": "200000"},
+                },
+                {
+                    "pdno": "BIL",
+                    "prdt_name": "SPDR Bloomberg 1-3 Month T-Bill ETF",
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "market_data": {"base_price": "100000"},
+                },
+                {
+                    "pdno": "005930",
+                    "prdt_name": "삼성전자",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "hldg_qty": "1",
+                    "market_data": {"price": "50000"},
+                },
+            ],
+        }
+        constraints = {
+            "target_buckets": [
+                {"bucket": "s_and_p_500", "target_weight": 0.5},
+                {"bucket": "short_term_bond_etf", "target_weight": 0.5},
+            ],
+            "target_cash_weight": 0.0,
+        }
+
+        self.client._normalize_user_request_quantities(
+            result,
+            snapshot,
+            constraints,
+        )
+
+        quantities = {
+            item["symbol"]: item["target_quantity"]
+            for item in result["proposal"]["allocations"]
+        }
+        self.assertEqual(0, quantities["005930"])
+
     def test_bucket_rounding_reduces_the_least_harmful_asset_when_total_overflows(self):
         result = {
             "proposal": {
@@ -1310,6 +1436,15 @@ class OllamaClientTests(unittest.TestCase):
             )
         )
 
+    def test_bil_is_classified_as_short_term_bond_etf(self):
+        self.assertEqual(
+            "short_term_bond_etf",
+            self.client._allocation_bucket(
+                "BIL",
+                {"prdt_name": "SPDR Bloomberg 1-3 Month T-Bill ETF"},
+            ),
+        )
+
     def test_cash_target_rejects_when_one_share_move_is_closer(self):
         allocations = [{"symbol": "SPY", "target_quantity": 1}]
 
@@ -1321,6 +1456,41 @@ class OllamaClientTests(unittest.TestCase):
                 {"SPY": "s_and_p_500"},
                 0.80,
                 None,
+            )
+        )
+
+    def test_cash_target_does_not_restore_an_unspecified_holding(self):
+        allocations = [
+            {"symbol": "SPY", "target_quantity": 4},
+            {"symbol": "BIL", "target_quantity": 38},
+            {"symbol": "005930", "target_quantity": 0},
+        ]
+        constraints = {
+            "target_buckets": [
+                {"bucket": "s_and_p_500", "target_weight": 0.5},
+                {"bucket": "short_term_bond_etf", "target_weight": 0.5},
+            ],
+            "target_cash_weight": 0.0,
+        }
+
+        self.assertTrue(
+            self.client._cash_target_is_locally_closest(
+                allocations,
+                {"SPY": 0.4359, "BIL": 0.5133, "005930": 0.0},
+                {"SPY": 0.1090, "BIL": 0.0135, "005930": 0.0501},
+                {
+                    "SPY": "s_and_p_500",
+                    "BIL": "short_term_bond_etf",
+                    "005930": "individual_stocks",
+                },
+                0.0,
+                None,
+                constraints,
+                {
+                    "SPY": {"market": "AMEX"},
+                    "BIL": {"market": "AMEX"},
+                    "005930": {"market": "KRX"},
+                },
             )
         )
 

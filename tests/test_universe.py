@@ -46,7 +46,7 @@ currency = "USD"
         symbols = {item["symbol"] for item in instruments}
 
         self.assertTrue(
-            {"005930", "000660", "AAPL", "MSFT", "NVDA", "SPY", "SGOV"}.issubset(
+            {"005930", "000660", "AAPL", "MSFT", "NVDA", "SPY", "BIL", "SGOV"}.issubset(
                 symbols
             )
         )
@@ -55,8 +55,10 @@ currency = "USD"
         with patch.object(Path, "exists", return_value=False):
             instruments = load_universe(Path("config/universe.toml"))
 
-        self.assertEqual(61, len(instruments))
-        self.assertTrue({"SPY", "SGOV"}.issubset(item["symbol"] for item in instruments))
+        self.assertEqual(62, len(instruments))
+        self.assertTrue(
+            {"SPY", "BIL", "SGOV"}.issubset(item["symbol"] for item in instruments)
+        )
 
     def test_market_currency_mismatch_is_rejected(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

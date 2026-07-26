@@ -1,0 +1,269 @@
+from __future__ import annotations
+
+import argparse
+import json
+import random
+import time
+from pathlib import Path
+
+from make_me_rich.cli import (
+    _add_fx_valuation,
+    _prepare_planning_market_context,
+    _refresh_proposal_market_context,
+    _save_analysis,
+)
+from make_me_rich.config import KisSettings, OllamaSettings
+from make_me_rich.execution import proposal_execution_violations
+from make_me_rich.kis import KisClient
+from make_me_rich.ollama_client import ensure_ollama_running
+from make_me_rich.risk import RiskEngine, RiskPolicy, build_proposal_risk_plan
+from make_me_rich.storage import SnapshotStore
+
+
+SCENARIOS = (
+    (
+        "balanced_etf_stocks",
+        "S&P 500 ETF 40%, 단기채 ETF 40%, 현금 20%로 구성해.",
+    ),
+    (
+        "country_split",
+        "한국 개별주 30%, 미국 개별주 50%, 현금 20%로 구성하고 "
+        "개별주는 종목당 최대 15%로 제한해.",
+    ),
+    (
+        "named_core",
+        "삼성전자 10%, AAPL 10%, S&P 500 ETF 30%, 단기채 ETF 30%, "
+        "현금 20%로 구성해.",
+    ),
+    (
+        "cash_heavy",
+        "현금 50%, S&P 500 ETF 25%, 단기채 ETF 25%로 구성해.",
+    ),
+    (
+        "diversified_countries",
+        "한국 개별주 40%, 미국 개별주 40%, 현금 20%로 구성하고 "
+        "모든 개별주는 종목당 최대 10%로 제한해.",
+    ),
+    (
+        "equity_core",
+        "S&P 500 ETF 60%, 개별주 20%, 현금 20%로 구성하고 "
+        "개별주는 종목당 최대 10%로 제한해.",
+    ),
+    (
+        "defensive_core",
+        "단기채 ETF 60%, 개별주 20%, 현금 20%로 구성하고 "
+        "개별주는 종목당 최대 10%로 제한해.",
+    ),
+    (
+        "named_us",
+        "AAPL 20%, MSFT 20%, NVDA 20%, 현금 40%로 구성해.",
+    ),
+    (
+        "named_kr",
+        "삼성전자 20%, 현대차 20%, NAVER 20%, 현금 40%로 구성해.",
+    ),
+    (
+        "tight_individual_cap",
+        "S&P 500 ETF 33%, 단기채 ETF 33%, 개별주 24%, 현금 10%로 구성하고 "
+        "개별주는 종목당 최대 8%로 제한해.",
+    ),
+    (
+        "all_cash",
+        "현재 보유한 삼성전자를 전량 매도하고 현금 100%로 구성해.",
+    ),
+    (
+        "spy_cash",
+        "S&P 500 ETF 80%, 현금 20%로 구성해.",
+    ),
+    (
+        "bond_cash",
+        "단기채 ETF 80%, 현금 20%로 구성해.",
+    ),
+    (
+        "five_named_us",
+        "AAPL 10%, MSFT 10%, NVDA 10%, GOOGL 10%, META 10%, "
+        "현금 50%로 구성해.",
+    ),
+    (
+        "four_way_mix",
+        "S&P 500 ETF 20%, 단기채 ETF 20%, 한국 개별주 20%, "
+        "미국 개별주 20%, 현금 20%로 구성하고 개별주는 종목당 최대 10%로 제한해.",
+    ),
+    (
+        "spy_country_mix",
+        "S&P 500 ETF 50%, 한국 개별주 20%, 미국 개별주 20%, "
+        "현금 10%로 구성하고 개별주는 종목당 최대 10%로 제한해.",
+    ),
+    (
+        "six_stock_cap",
+        "S&P 500 ETF 30%, 단기채 ETF 30%, 개별주 30%, 현금 10%로 구성하고 "
+        "개별주는 종목당 최대 5%로 제한해.",
+    ),
+    (
+        "uneven_mix",
+        "S&P 500 ETF 33%, 단기채 ETF 27%, 개별주 20%, 현금 20%로 구성하고 "
+        "개별주는 종목당 최대 10%로 제한해.",
+    ),
+    (
+        "named_domestic_core",
+        "삼성전자 5%, S&P 500 ETF 45%, 단기채 ETF 30%, 현금 20%로 구성해.",
+    ),
+    (
+        "fully_invested_etfs",
+        "S&P 500 ETF 50%, 단기채 ETF 50%, 현금 0%로 구성해.",
+    ),
+)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="실제 Ollama를 사용하는 주문 없는 랜덤 계획 스모크 테스트"
+    )
+    parser.add_argument("--db", type=Path, default=Path("data/make-me-rich.db"))
+    parser.add_argument("--env-file", type=Path, default=Path(".env"))
+    parser.add_argument(
+        "--risk-policy",
+        type=Path,
+        default=Path("config/risk-policy.example.toml"),
+    )
+    parser.add_argument("--seed", type=int, default=20260725)
+    parser.add_argument("--ordered", action="store_true")
+    parser.add_argument("--skip", type=int, default=0)
+    parser.add_argument("--limit", type=int, default=len(SCENARIOS))
+    parser.add_argument("--continue-on-failure", action="store_true")
+    args = parser.parse_args()
+
+    store = SnapshotStore(args.db)
+    snapshot = store.latest()
+    if not snapshot:
+        raise RuntimeError("테스트할 계좌 스냅샷이 없습니다.")
+
+    scenarios = list(SCENARIOS)
+    if not args.ordered:
+        random.Random(args.seed).shuffle(scenarios)
+    scenarios = scenarios[max(0, args.skip) :]
+    scenarios = scenarios[: max(1, min(args.limit, len(scenarios)))]
+    policy = RiskPolicy.from_toml(args.risk_policy)
+    stored_context = store.latest_research_context()
+    research_context = stored_context["content"] if stored_context else None
+    ensure_ollama_running(OllamaSettings.from_env(args.env_file))
+    kis = KisClient(KisSettings.from_env(args.env_file))
+    passed = 0
+    for index, (name, request) in enumerate(scenarios, 1):
+        started = time.monotonic()
+        print(
+            json.dumps(
+                {
+                    "event": "case_started",
+                    "index": index,
+                    "total": len(scenarios),
+                    "name": name,
+                    "request": request,
+                },
+                ensure_ascii=False,
+            ),
+            flush=True,
+        )
+        try:
+            _prepare_planning_market_context(
+                kis,
+                snapshot["positions"],
+                request,
+            )
+            _add_fx_valuation(
+                snapshot["positions"],
+                research_context,
+                snapshot.get("overseas_currencies") or [],
+            )
+            store.update_snapshot_positions(
+                snapshot["id"],
+                snapshot["positions"],
+                reason="random_plan_smoke_market_refresh",
+            )
+            snapshot = store.get_snapshot(snapshot["id"])
+            if not snapshot:
+                raise RuntimeError(
+                    "시세를 갱신한 계좌 스냅샷을 읽을 수 없습니다."
+                )
+            _, analysis = _save_analysis(
+                store,
+                snapshot,
+                args.env_file,
+                120,
+                args.risk_policy,
+                user_request=request,
+                require_proposal=True,
+                quoted_candidates_only=True,
+                use_research_context=False,
+            )
+            proposal = analysis["result"]["proposal"]
+            snapshot = _refresh_proposal_market_context(
+                store,
+                kis,
+                snapshot,
+                proposal,
+            )
+            plan = build_proposal_risk_plan(snapshot, proposal)
+            violations = [
+                {"code": item.code, "message": item.message}
+                for item in RiskEngine(policy).evaluate_proposal(plan)
+            ]
+            violations.extend(
+                proposal_execution_violations(snapshot, proposal)
+            )
+            if violations:
+                raise RuntimeError(json.dumps(violations, ensure_ascii=False))
+            passed += 1
+            print(
+                json.dumps(
+                    {
+                        "event": "case_passed",
+                        "index": index,
+                        "name": name,
+                        "elapsed_seconds": round(time.monotonic() - started, 2),
+                        "allocations": [
+                            {
+                                "symbol": item["symbol"],
+                                "target_quantity": item["target_quantity"],
+                            }
+                            for item in proposal["allocations"]
+                        ],
+                    },
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
+        except Exception as exc:
+            print(
+                json.dumps(
+                    {
+                        "event": "case_failed",
+                        "index": index,
+                        "name": name,
+                        "elapsed_seconds": round(time.monotonic() - started, 2),
+                        "error": str(exc),
+                    },
+                    ensure_ascii=False,
+                ),
+                flush=True,
+            )
+            if not args.continue_on_failure:
+                break
+
+    print(
+        json.dumps(
+            {
+                "event": "summary",
+                "passed": passed,
+                "attempted": index,
+                "requested": len(scenarios),
+            },
+            ensure_ascii=False,
+        ),
+        flush=True,
+    )
+    return 0 if passed == len(scenarios) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
