@@ -263,11 +263,18 @@ class OllamaClient:
             normalized_user_request,
             allowed_positions,
         )
+        quantity_targets = self._position_quantity_constraints(
+            normalized_user_request,
+            allowed_positions,
+        )
         if position_targets:
             user_request_constraints["target_symbols"] = position_targets
+        if quantity_targets:
+            user_request_constraints["target_quantities"] = quantity_targets
         if (
             user_request_constraints.get("fill_remainder_with_cash") is True
             and "target_cash_weight" not in user_request_constraints
+            and not quantity_targets
         ):
             allocated_weight = self._explicit_portfolio_weight(
                 user_request_constraints,
@@ -289,7 +296,7 @@ class OllamaClient:
                 "종목·자산군·현금 비중의 합계를 100% 이하로 조정해 주세요."
             )
         if (
-            position_targets
+            (position_targets or quantity_targets)
             and not user_request_constraints.get("target_buckets")
             and not user_request_constraints.get("target_groups")
         ):
@@ -300,6 +307,9 @@ class OllamaClient:
             }
             focused_symbols.update(
                 str(target.get("symbol") or "") for target in position_targets
+            )
+            focused_symbols.update(
+                str(target.get("symbol") or "") for target in quantity_targets
             )
             allowed_positions = {
                 symbol: position
@@ -618,6 +628,11 @@ class OllamaClient:
             user_request_constraints,
         )
         self._normalize_proposal_quantities(result, snapshot, risk_constraints)
+        self._apply_requested_target_quantities(
+            result,
+            snapshot,
+            user_request_constraints,
+        )
         self._validate_analysis_result(
             result,
             snapshot,
@@ -733,6 +748,8 @@ class OllamaClient:
             or "current holding" in text
         ) and ("개별" in text or "individual" in text):
             constraints["include_current_holdings_in_bucket"] = "individual_stocks"
+        if re.search(r"만\s*(?:보유|유지)|\bonly\b", text):
+            constraints["only_requested_positions"] = True
         return constraints
 
     @staticmethod
@@ -801,6 +818,35 @@ class OllamaClient:
                     break
             if weight is not None:
                 targets.append({"symbol": symbol, "target_weight": weight})
+        return targets
+
+    @staticmethod
+    def _position_quantity_constraints(
+        user_request: str,
+        allowed_positions: dict[str, dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        text = " ".join(str(user_request or "").lower().split())
+        targets = []
+        for symbol, position in sorted(allowed_positions.items()):
+            aliases = {
+                str(symbol or "").strip().lower(),
+                str(position.get("prdt_name") or "").strip().lower(),
+            }
+            quantity = None
+            for alias in sorted(aliases, key=len, reverse=True):
+                if len(alias) < 2:
+                    continue
+                match = re.search(
+                    rf"(?<![0-9a-z]){re.escape(alias)}(?![0-9a-z])"
+                    r".{0,20}?(\d+)\s*주",
+                    text,
+                    re.IGNORECASE,
+                )
+                if match:
+                    quantity = int(match.group(1))
+                    break
+            if quantity is not None:
+                targets.append({"symbol": symbol, "target_quantity": quantity})
         return targets
 
     @staticmethod
@@ -1202,7 +1248,11 @@ class OllamaClient:
             positions,
         )
         target_cash_weight = user_request_constraints.get("target_cash_weight")
-        targets_cover_portfolio = 0.9999 <= explicit_target_weight <= 1.0001
+        targets_cover_portfolio = (
+            0.9999 <= explicit_target_weight <= 1.0001
+            or user_request_constraints.get("fill_remainder_with_cash") is True
+            or user_request_constraints.get("only_requested_positions") is True
+        )
         if targets_cover_portfolio:
             for allocation in allocations:
                 if not isinstance(allocation, dict):
@@ -1214,7 +1264,9 @@ class OllamaClient:
                     for _target, matches_target in target_sets
                 ):
                     allocation["target_quantity"] = 0
-        elif explicit_target_weight > 0:
+        elif explicit_target_weight > 0 or user_request_constraints.get(
+            "target_quantities"
+        ):
             for allocation in allocations:
                 if not isinstance(allocation, dict):
                     continue
@@ -1331,6 +1383,60 @@ class OllamaClient:
                 max_individual_stock_weight=individual_cap,
                 restrict_additions_to_targets=targets_cover_portfolio,
             )
+
+    @staticmethod
+    def _apply_requested_target_quantities(
+        result: Any,
+        snapshot: dict[str, Any],
+        constraints: dict[str, Any],
+    ) -> None:
+        targets = constraints.get("target_quantities") or []
+        if not targets or not isinstance(result, dict):
+            return
+        proposal = result.get("proposal")
+        if not isinstance(proposal, dict) or proposal.get("status") == "none":
+            return
+        allocations = proposal.get("allocations")
+        if not isinstance(allocations, list):
+            return
+        positions = {
+            str(position.get("pdno") or ""): position
+            for position in snapshot.get("positions") or []
+        }
+        by_symbol = {
+            str(allocation.get("symbol") or ""): allocation
+            for allocation in allocations
+            if isinstance(allocation, dict)
+        }
+        for target in targets:
+            symbol = str(target.get("symbol") or "")
+            quantity = target.get("target_quantity")
+            position = positions.get(symbol)
+            if (
+                not position
+                or isinstance(quantity, bool)
+                or not isinstance(quantity, int)
+                or quantity < 0
+            ):
+                continue
+            allocation = by_symbol.get(symbol)
+            if allocation is None:
+                source_url = str(
+                    (position.get("market_data") or {}).get("source_url") or ""
+                )
+                allocation = {
+                    "symbol": symbol,
+                    "market": str(position.get("market") or ""),
+                    "currency": str(position.get("currency") or ""),
+                    "target_quantity": quantity,
+                    "max_price_deviation_rate": 0.05,
+                    "rationale": "사용자가 지정한 목표 수량을 반영했습니다.",
+                    "source_urls": [source_url] if source_url else [],
+                }
+                allocations.append(allocation)
+                by_symbol[symbol] = allocation
+            else:
+                allocation["target_quantity"] = quantity
 
     @staticmethod
     def _set_closest_target_quantities(
@@ -1983,6 +2089,25 @@ class OllamaClient:
             str(position.get("pdno") or ""): position
             for position in snapshot.get("positions") or []
         }
+        allocations_by_symbol = {
+            str(allocation.get("symbol") or ""): allocation
+            for allocation in allocations
+            if isinstance(allocation, dict)
+        }
+        for target in constraints.get("target_quantities") or []:
+            symbol = str(target.get("symbol") or "")
+            target_quantity = target.get("target_quantity")
+            allocation = allocations_by_symbol.get(symbol)
+            if not allocation:
+                raise OllamaApiError(
+                    f"요청한 종목이 목표 포트폴리오에서 빠졌습니다: {symbol}"
+                )
+            if allocation.get("target_quantity") != target_quantity:
+                raise OllamaApiError(
+                    f"{symbol} 목표 수량이 요청과 다릅니다: "
+                    f"요청 {target_quantity}주, 제안 "
+                    f"{allocation.get('target_quantity')}주"
+                )
         allocation_weights, one_share_weights = (
             OllamaClient._proposal_allocation_weights(
                 allocations,

@@ -404,6 +404,57 @@ class OllamaClientTests(unittest.TestCase):
 
         self.assertEqual(1.0, constraints["target_cash_weight"])
 
+    def test_only_requested_positions_is_structured(self):
+        constraints = self.client._parse_user_request_constraints(
+            "AAPL 2주와 MSFT 1주만 보유해."
+        )
+
+        self.assertTrue(constraints["only_requested_positions"])
+
+    def test_remainder_cash_after_share_quantity_does_not_create_fixed_cash_weight(self):
+        result = {
+            "decision": "hold",
+            "summary": "hold",
+            "confidence": 0.5,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": self.empty_proposal(),
+        }
+        self.client._request_json = Mock(
+            return_value={
+                "model": "qwen3:8b",
+                "message": {"role": "assistant", "content": json.dumps(result)},
+            }
+        )
+        snapshot = {
+            "id": 1,
+            "positions": [
+                {
+                    "pdno": "AAPL",
+                    "prdt_name": "Apple",
+                    "market": "NASD",
+                    "currency": "USD",
+                    "eligible_for_proposal": True,
+                },
+            ],
+        }
+
+        self.client.analyze_snapshot(
+            snapshot,
+            user_request="AAPL 2주를 보유하고 나머지는 현금으로 구성해.",
+        )
+
+        payload = self.client._request_json.call_args.args[0]
+        constraints = json.loads(payload["messages"][1]["content"])[
+            "user_request_constraints"
+        ]
+        self.assertNotIn("target_cash_weight", constraints)
+        self.assertEqual(
+            [{"symbol": "AAPL", "target_quantity": 2}],
+            constraints["target_quantities"],
+        )
+
     def test_s_and_p_etf_request_is_parsed_as_s_and_p_500_bucket(self):
         constraints = self.client._parse_user_request_constraints(
             "s&p etf 50%, 단기채 etf 30%, 개별주 20%로 구성"
@@ -683,6 +734,80 @@ class OllamaClientTests(unittest.TestCase):
         )
 
         self.assertEqual([], targets)
+
+    def test_named_share_quantities_are_structured(self):
+        targets = self.client._position_quantity_constraints(
+            "삼성전자는 0주, AAPL은 3주로 맞춰.",
+            {
+                "005930": {"pdno": "005930", "prdt_name": "삼성전자"},
+                "AAPL": {"pdno": "AAPL", "prdt_name": "Apple"},
+            },
+        )
+
+        self.assertEqual(
+            [
+                {"symbol": "005930", "target_quantity": 0},
+                {"symbol": "AAPL", "target_quantity": 3},
+            ],
+            targets,
+        )
+
+    def test_requested_share_quantities_are_applied_and_validated(self):
+        result = {
+            "proposal": {
+                "status": "proposed",
+                "allocations": [
+                    {"symbol": "005930", "target_quantity": 5},
+                ],
+            }
+        }
+        snapshot = {
+            "total_evaluation_amount": "10000000",
+            "positions": [
+                {
+                    "pdno": "005930",
+                    "prdt_name": "삼성전자",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {"price": "250000"},
+                },
+                {
+                    "pdno": "AAPL",
+                    "prdt_name": "Apple",
+                    "market": "NASD",
+                    "currency": "USD",
+                    "market_data": {
+                        "base_price": "500000",
+                        "source_url": "https://example.test/aapl",
+                    },
+                },
+            ],
+        }
+        constraints = {
+            "target_quantities": [
+                {"symbol": "005930", "target_quantity": 0},
+                {"symbol": "AAPL", "target_quantity": 3},
+            ]
+        }
+
+        self.client._apply_requested_target_quantities(
+            result,
+            snapshot,
+            constraints,
+        )
+        self.client._validate_user_request_constraints(
+            result["proposal"],
+            snapshot,
+            constraints,
+        )
+
+        self.assertEqual(
+            {"005930": 0, "AAPL": 3},
+            {
+                item["symbol"]: item["target_quantity"]
+                for item in result["proposal"]["allocations"]
+            },
+        )
 
     def test_ollama_timeout_is_classified_as_transient(self):
         with (
@@ -1435,6 +1560,60 @@ class OllamaClientTests(unittest.TestCase):
 
         self.assertEqual(
             {"SPY": 3, "005930": 2, "005490": 0},
+            {
+                item["symbol"]: item["target_quantity"]
+                for item in result["proposal"]["allocations"]
+            },
+        )
+
+    def test_quantity_with_remainder_cash_zeros_unspecified_holding(self):
+        result = {
+            "proposal": {
+                "status": "proposed",
+                "allocations": [
+                    {"symbol": "AAPL", "target_quantity": 1},
+                    {"symbol": "005930", "target_quantity": 1},
+                ],
+            }
+        }
+        snapshot = {
+            "total_evaluation_amount": "10000000",
+            "positions": [
+                {
+                    "pdno": "AAPL",
+                    "prdt_name": "Apple",
+                    "market": "NASD",
+                    "currency": "USD",
+                    "market_data": {"base_price": "500000"},
+                },
+                {
+                    "pdno": "005930",
+                    "prdt_name": "삼성전자",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "hldg_qty": "1",
+                    "market_data": {"price": "250000"},
+                },
+            ],
+        }
+        constraints = {
+            "fill_remainder_with_cash": True,
+            "target_quantities": [{"symbol": "AAPL", "target_quantity": 2}],
+        }
+
+        self.client._normalize_user_request_quantities(
+            result,
+            snapshot,
+            constraints,
+        )
+        self.client._apply_requested_target_quantities(
+            result,
+            snapshot,
+            constraints,
+        )
+
+        self.assertEqual(
+            {"AAPL": 2, "005930": 0},
             {
                 item["symbol"]: item["target_quantity"]
                 for item in result["proposal"]["allocations"]

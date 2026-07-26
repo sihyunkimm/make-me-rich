@@ -239,6 +239,46 @@ SCENARIOS = (
         "all_cash_without_percentage",
         "보유 종목을 모두 매도하고 전부 현금으로 전환해.",
     ),
+    (
+        "exact_share_quantities",
+        "삼성전자는 0주, AAPL은 3주로 맞춰.",
+    ),
+    (
+        "quantity_with_remainder_cash",
+        "AAPL 2주를 보유하고 나머지는 현금으로 구성해.",
+    ),
+    (
+        "two_positive_quantities",
+        "AAPL 2주와 MSFT 1주만 보유해.",
+    ),
+    (
+        "quantity_plus_weight",
+        "AAPL은 2주로 하고 S&P 500 ETF 비중은 30%로 맞춰.",
+    ),
+    (
+        "cash_first_order",
+        "현금 20%, 단기채 ETF 30%, S&P 500 ETF 50%로 구성해.",
+    ),
+    (
+        "two_etfs_each",
+        "S&P 500 ETF와 단기채 ETF를 각각 40%로 하고 현금 20%로 구성해.",
+    ),
+    (
+        "keep_exact_current_quantity",
+        "삼성전자는 1주를 유지하고 AAPL은 2주로 맞춰.",
+    ),
+    (
+        "all_named_zero_quantities",
+        "삼성전자와 AAPL 모두 0주로 맞추고 나머지는 현금으로 구성해.",
+    ),
+    (
+        "three_exact_quantities",
+        "AAPL 1주, MSFT 1주, NVDA 2주만 보유해.",
+    ),
+    (
+        "quantity_and_named_weight",
+        "AAPL은 2주, 삼성전자는 10%로 하고 나머지는 현금으로 구성해.",
+    ),
 )
 
 
