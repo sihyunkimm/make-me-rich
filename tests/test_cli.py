@@ -174,6 +174,61 @@ class CliTests(unittest.TestCase):
             [item["pdno"] for item in selected],
         )
 
+    def test_planning_quotes_keep_named_quantities_outside_requested_country(self):
+        positions = [
+            *[
+                {
+                    "pdno": f"KR{index:02d}",
+                    "prdt_name": f"한국 종목 {index}",
+                    "market": "KRX",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                }
+                for index in range(5)
+            ],
+            {
+                "pdno": "AAPL",
+                "prdt_name": "Apple",
+                "market": "NASD",
+                "hldg_qty": "0",
+                "eligible_for_proposal": True,
+            },
+        ]
+
+        selected = _planning_quote_positions(
+            positions,
+            "AAPL 2주와 한국 개별주 30%로 하고 나머지는 현금으로 구성해.",
+            candidate_limit=4,
+        )
+
+        self.assertEqual(
+            ["AAPL", "KR00", "KR01", "KR02"],
+            [item["pdno"] for item in selected],
+        )
+
+    def test_planning_quotes_keep_each_named_quantity_with_a_small_limit(self):
+        positions = [
+            {
+                "pdno": symbol,
+                "prdt_name": symbol,
+                "market": "AMEX",
+                "hldg_qty": "0",
+                "eligible_for_proposal": True,
+            }
+            for symbol in ("OTHER", "SPY", "BIL")
+        ]
+
+        selected = _planning_quote_positions(
+            positions,
+            "SPY 2주와 BIL 10주만 보유해.",
+            candidate_limit=2,
+        )
+
+        self.assertEqual(
+            ["BIL", "SPY"],
+            sorted(item["pdno"] for item in selected),
+        )
+
     def test_unquoted_candidates_remain_available_for_ai_selection(self):
         positions = [
             {

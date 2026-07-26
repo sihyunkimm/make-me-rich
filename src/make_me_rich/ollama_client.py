@@ -720,12 +720,12 @@ class OllamaClient:
             text,
             ("현금", "cash"),
         )
-        if cash_weight is not None:
+        if re.search(r"(?:나머지|잔여).{0,12}(?:현금|cash)", text):
+            constraints["fill_remainder_with_cash"] = True
+        elif cash_weight is not None:
             constraints["target_cash_weight"] = cash_weight
         elif re.search(r"(?:전부|모두|완전(?:히)?).{0,12}(?:현금|cash)", text):
             constraints["target_cash_weight"] = 1.0
-        elif re.search(r"(?:나머지|잔여).{0,12}(?:현금|cash)", text):
-            constraints["fill_remainder_with_cash"] = True
         individual_cap = OllamaClient._individual_stock_cap(text)
         if individual_cap is not None:
             constraints["max_individual_stock_weight"] = individual_cap
@@ -778,12 +778,21 @@ class OllamaClient:
                 if len(alias) < 2:
                     continue
                 full_sale = re.search(
-                    rf"(?<![0-9a-z]){re.escape(alias)}(?![0-9a-z]).{{0,16}}?"
+                    rf"(?<![0-9a-z]){re.escape(alias)}(?![0-9a-z])"
+                    r"(?P<between>.{0,16}?)"
                     r"(?:전량|전부|모두)\s*매도",
                     text,
                     re.IGNORECASE,
                 )
                 if full_sale:
+                    between = full_sale.group("between").lower()
+                    crosses_other_alias = any(
+                        other_alias not in aliases and other_alias in between
+                        for other_alias in known_aliases
+                    )
+                    shared_sale = bool(re.match(r"\s*(?:와|과|,|및)\s*", between))
+                    if crosses_other_alias and not shared_sale:
+                        continue
                     weight = 0.0
                     break
                 match = re.search(
@@ -827,6 +836,15 @@ class OllamaClient:
     ) -> list[dict[str, Any]]:
         text = " ".join(str(user_request or "").lower().split())
         targets = []
+        known_aliases = {
+            alias
+            for symbol, position in allowed_positions.items()
+            for alias in (
+                str(symbol or "").strip().lower(),
+                str(position.get("prdt_name") or "").strip().lower(),
+            )
+            if len(alias) >= 2
+        }
         for symbol, position in sorted(allowed_positions.items()):
             aliases = {
                 str(symbol or "").strip().lower(),
@@ -838,12 +856,36 @@ class OllamaClient:
                     continue
                 match = re.search(
                     rf"(?<![0-9a-z]){re.escape(alias)}(?![0-9a-z])"
-                    r".{0,20}?(\d+)\s*주",
+                    r"(?P<between>.{0,20}?)(\d+)\s*주(?:씩)?",
                     text,
                     re.IGNORECASE,
                 )
                 if match:
-                    quantity = int(match.group(1))
+                    between = match.group("between").lower()
+                    if "현금" in between or "cash" in between:
+                        continue
+                    if any(
+                        keyword in between
+                        for keyword in (
+                            "s&p",
+                            "sp500",
+                            "snp500",
+                            "단기채",
+                            "개별주",
+                            " etf",
+                        )
+                    ):
+                        continue
+                    crosses_other_alias = any(
+                        other_alias not in aliases and other_alias in between
+                        for other_alias in known_aliases
+                    )
+                    shared_quantity = any(
+                        keyword in between for keyword in ("각각", "모두", "전부")
+                    ) or match.group(0).endswith("주씩")
+                    if crosses_other_alias and not shared_quantity:
+                        continue
+                    quantity = int(match.group(2))
                     break
             if quantity is not None:
                 targets.append({"symbol": symbol, "target_quantity": quantity})
@@ -1798,7 +1840,11 @@ class OllamaClient:
 
         proposal = result.get("proposal")
         if OllamaClient._sanitize_policy_compliance_claims(result):
-            OllamaClient._preserve_reduced_holdings(proposal, snapshot or {})
+            OllamaClient._preserve_reduced_holdings(
+                proposal,
+                snapshot or {},
+                user_request_constraints or {},
+            )
         if proposal_required and (
             result.get("decision") != "review"
             or not isinstance(proposal, dict)
@@ -1908,9 +1954,28 @@ class OllamaClient:
     def _preserve_reduced_holdings(
         proposal: Any,
         snapshot: dict[str, Any],
+        user_request_constraints: dict[str, Any] | None = None,
     ) -> None:
         if not isinstance(proposal, dict):
             return
+        constraints = user_request_constraints or {}
+        positions = {
+            str(position.get("pdno") or ""): position
+            for position in snapshot.get("positions") or []
+        }
+        if (
+            constraints.get("only_requested_positions") is True
+            or constraints.get("fill_remainder_with_cash") is True
+            or OllamaClient._explicit_portfolio_weight(constraints, positions)
+            >= 0.9999
+        ):
+            return
+        explicit_symbols = {
+            str(target.get("symbol") or "")
+            for key in ("target_symbols", "target_quantities")
+            for target in constraints.get(key) or []
+            if target.get("symbol")
+        }
         current_quantities = {}
         for position in snapshot.get("positions") or []:
             try:
@@ -1925,6 +1990,8 @@ class OllamaClient:
             current_quantity = current_quantities.get(
                 str(allocation.get("symbol") or "")
             )
+            if str(allocation.get("symbol") or "") in explicit_symbols:
+                continue
             target_quantity = allocation.get("target_quantity")
             if (
                 current_quantity is not None
@@ -2107,6 +2174,43 @@ class OllamaClient:
                     f"{symbol} 목표 수량이 요청과 다릅니다: "
                     f"요청 {target_quantity}주, 제안 "
                     f"{allocation.get('target_quantity')}주"
+                )
+        if constraints.get("only_requested_positions") is True:
+            direct_symbols = {
+                str(target.get("symbol") or "")
+                for key in ("target_symbols", "target_quantities")
+                for target in constraints.get(key) or []
+                if target.get("symbol")
+            }
+            requested_buckets = {
+                str(target.get("bucket") or "")
+                for target in constraints.get("target_buckets") or []
+                if target.get("bucket")
+            }
+            requested_groups = {
+                (
+                    str(target.get("country") or ""),
+                    str(target.get("bucket") or ""),
+                )
+                for target in constraints.get("target_groups") or []
+                if target.get("country") and target.get("bucket")
+            }
+            for symbol, allocation in allocations_by_symbol.items():
+                if int(allocation.get("target_quantity") or 0) <= 0:
+                    continue
+                position = positions.get(symbol, {})
+                bucket = OllamaClient._allocation_bucket(symbol, position)
+                country = MARKET_COUNTRIES.get(
+                    str(position.get("market") or ""), "UNKNOWN"
+                )
+                if (
+                    symbol in direct_symbols
+                    or bucket in requested_buckets
+                    or (country, bucket) in requested_groups
+                ):
+                    continue
+                raise OllamaApiError(
+                    f"'만 보유' 요청에 포함되지 않은 종목의 목표 수량이 0이 아닙니다: {symbol}"
                 )
         allocation_weights, one_share_weights = (
             OllamaClient._proposal_allocation_weights(

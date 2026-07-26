@@ -455,6 +455,14 @@ class OllamaClientTests(unittest.TestCase):
             constraints["target_quantities"],
         )
 
+    def test_remainder_cash_before_targets_does_not_take_the_next_weight(self):
+        constraints = self.client._parse_user_request_constraints(
+            "나머지는 현금으로 하고 삼성전자 10%, AAPL 2주로 맞춰."
+        )
+
+        self.assertTrue(constraints["fill_remainder_with_cash"])
+        self.assertNotIn("target_cash_weight", constraints)
+
     def test_s_and_p_etf_request_is_parsed_as_s_and_p_500_bucket(self):
         constraints = self.client._parse_user_request_constraints(
             "s&p etf 50%, 단기채 etf 30%, 개별주 20%로 구성"
@@ -710,6 +718,39 @@ class OllamaClientTests(unittest.TestCase):
             targets,
         )
 
+    def test_full_sale_does_not_cross_back_from_the_next_symbol(self):
+        positions = {
+            "005930": {"pdno": "005930", "prdt_name": "삼성전자"},
+            "AAPL": {"pdno": "AAPL", "prdt_name": "Apple"},
+        }
+
+        self.assertEqual(
+            [{"symbol": "005930", "target_weight": 0.0}],
+            self.client._position_target_constraints(
+                "AAPL은 3주로 하고 삼성전자는 전부 매도해.",
+                positions,
+            ),
+        )
+
+    def test_shared_full_sale_applies_to_all_named_symbols(self):
+        positions = {
+            "005930": {"pdno": "005930", "prdt_name": "삼성전자"},
+            "AAPL": {"pdno": "AAPL", "prdt_name": "Apple"},
+        }
+
+        for request in (
+            "삼성전자와 AAPL을 모두 매도해.",
+            "AAPL과 삼성전자를 전부 매도해.",
+        ):
+            with self.subTest(request=request):
+                self.assertEqual(
+                    [
+                        {"symbol": "005930", "target_weight": 0.0},
+                        {"symbol": "AAPL", "target_weight": 0.0},
+                    ],
+                    self.client._position_target_constraints(request, positions),
+                )
+
     def test_each_weight_applies_to_all_named_symbols(self):
         targets = self.client._position_target_constraints(
             "삼성전자와 AAPL을 각각 20%로 하고 현금 60%로 구성해.",
@@ -751,6 +792,47 @@ class OllamaClientTests(unittest.TestCase):
             ],
             targets,
         )
+
+    def test_share_quantity_does_not_cross_from_the_next_symbol(self):
+        positions = {
+            "005930": {"pdno": "005930", "prdt_name": "삼성전자"},
+            "AAPL": {"pdno": "AAPL", "prdt_name": "Apple"},
+        }
+
+        self.assertEqual(
+            [{"symbol": "AAPL", "target_quantity": 3}],
+            self.client._position_quantity_constraints(
+                "삼성전자는 유지하고 AAPL 3주로 맞춰.",
+                positions,
+            ),
+        )
+        self.assertEqual(
+            [{"symbol": "AAPL", "target_quantity": 3}],
+            self.client._position_quantity_constraints(
+                "삼성전자를 전량 매도하고 AAPL 3주로 맞춰.",
+                positions,
+            ),
+        )
+
+    def test_shared_share_quantity_applies_to_all_named_symbols(self):
+        positions = {
+            "005930": {"pdno": "005930", "prdt_name": "삼성전자"},
+            "AAPL": {"pdno": "AAPL", "prdt_name": "Apple"},
+        }
+
+        for request in (
+            "삼성전자와 AAPL을 각각 2주로 맞춰.",
+            "삼성전자와 AAPL 모두 2주로 맞춰.",
+            "삼성전자와 AAPL을 2주씩 보유해.",
+        ):
+            with self.subTest(request=request):
+                self.assertEqual(
+                    [
+                        {"symbol": "005930", "target_quantity": 2},
+                        {"symbol": "AAPL", "target_quantity": 2},
+                    ],
+                    self.client._position_quantity_constraints(request, positions),
+                )
 
     def test_requested_share_quantities_are_applied_and_validated(self):
         result = {
@@ -2693,6 +2775,125 @@ class OllamaClientTests(unittest.TestCase):
             "현재 보유 수량을 유지",
             result["proposal"]["allocations"][0]["rationale"],
         )
+
+    def test_policy_claim_removal_does_not_override_an_only_request(self):
+        result = {
+            "decision": "review",
+            "summary": "리스크 제약 조건을 준수하도록 포트폴리오를 조정했습니다.",
+            "confidence": 0.7,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": {
+                "status": "proposed",
+                "allocations": [
+                    {
+                        "symbol": "SPY",
+                        "market": "AMEX",
+                        "currency": "USD",
+                        "target_quantity": 2,
+                        "max_price_deviation_rate": 0.05,
+                        "rationale": "사용자가 지정한 수량입니다.",
+                        "source_urls": ["https://apiportal.koreainvestment.com/"],
+                    },
+                    {
+                        "symbol": "005930",
+                        "market": "KRX",
+                        "currency": "KRW",
+                        "target_quantity": 0,
+                        "max_price_deviation_rate": 0.05,
+                        "rationale": "리스크 한도를 반영해 매도합니다.",
+                        "source_urls": ["https://apiportal.koreainvestment.com/"],
+                    },
+                ],
+            },
+        }
+        snapshot = {
+            "total_evaluation_amount": "10000000",
+            "positions": [
+                {
+                    "pdno": "SPY",
+                    "hldg_qty": "0",
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "eligible_for_proposal": True,
+                    "market_data": {
+                        "base_price": "700000",
+                        "source_url": "https://apiportal.koreainvestment.com/",
+                    },
+                },
+                {
+                    "pdno": "005930",
+                    "hldg_qty": "1",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {
+                        "price": "250000",
+                        "source_url": "https://apiportal.koreainvestment.com/",
+                    },
+                },
+            ],
+        }
+
+        self.client._validate_analysis_result(
+            result,
+            snapshot,
+            user_request_constraints={
+                "only_requested_positions": True,
+                "target_quantities": [
+                    {"symbol": "SPY", "target_quantity": 2},
+                ],
+            },
+        )
+
+        self.assertEqual(
+            {"SPY": 2, "005930": 0},
+            {
+                item["symbol"]: item["target_quantity"]
+                for item in result["proposal"]["allocations"]
+            },
+        )
+
+    def test_only_request_rejects_an_unspecified_positive_position(self):
+        proposal = {
+            "status": "proposed",
+            "allocations": [
+                {"symbol": "SPY", "target_quantity": 2},
+                {"symbol": "005930", "target_quantity": 1},
+            ],
+        }
+        snapshot = {
+            "total_evaluation_amount": "10000000",
+            "positions": [
+                {
+                    "pdno": "SPY",
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "market_data": {"base_price": "700000"},
+                },
+                {
+                    "pdno": "005930",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {"price": "250000"},
+                },
+            ],
+        }
+
+        with self.assertRaisesRegex(
+            OllamaApiError,
+            "'만 보유' 요청에 포함되지 않은 종목",
+        ):
+            self.client._validate_user_request_constraints(
+                proposal,
+                snapshot,
+                {
+                    "only_requested_positions": True,
+                    "target_quantities": [
+                        {"symbol": "SPY", "target_quantity": 2},
+                    ],
+                },
+            )
 
     def test_required_proposal_rejects_no_change_after_policy_claim_removal(self):
         result = {

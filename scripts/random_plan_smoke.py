@@ -279,6 +279,46 @@ SCENARIOS = (
         "quantity_and_named_weight",
         "AAPL은 2주, 삼성전자는 10%로 하고 나머지는 현금으로 구성해.",
     ),
+    (
+        "sell_then_quantity",
+        "삼성전자를 전량 매도하고 AAPL은 3주로 맞춰.",
+    ),
+    (
+        "keep_then_quantity",
+        "삼성전자는 유지하고 AAPL은 3주로 맞춰.",
+    ),
+    (
+        "two_each_quantity",
+        "삼성전자와 AAPL을 각각 2주로 맞춰.",
+    ),
+    (
+        "quantity_each_suffix",
+        "AAPL과 MSFT를 2주씩 보유해.",
+    ),
+    (
+        "reversed_sale_quantity",
+        "AAPL은 3주로 하고 삼성전자는 전부 매도해.",
+    ),
+    (
+        "single_only_quantity",
+        "NVDA 2주만 보유해.",
+    ),
+    (
+        "quantity_plus_kr_bucket",
+        "AAPL 2주와 한국 개별주 30%로 하고 나머지는 현금으로 구성해.",
+    ),
+    (
+        "exact_etf_quantities_only",
+        "SPY 2주와 BIL 10주만 보유해.",
+    ),
+    (
+        "ticker_zero_and_quantity",
+        "005930은 0주, AAPL은 2주로 맞춰.",
+    ),
+    (
+        "cash_remainder_first",
+        "나머지는 현금으로 하고 삼성전자 10%, AAPL 2주로 맞춰.",
+    ),
 )
 
 

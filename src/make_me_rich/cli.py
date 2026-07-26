@@ -157,6 +157,10 @@ def _planning_quote_positions(
         if position.get("eligible_for_proposal") is True
         and float(position.get("hldg_qty") or 0) == 0
     ]
+    by_symbol = {
+        str(position.get("pdno") or ""): position
+        for position in candidates
+    }
     constraints = OllamaClient._parse_user_request_constraints(user_request)
     requested_buckets = {
         str(item.get("bucket") or "")
@@ -166,7 +170,14 @@ def _planning_quote_positions(
         str(item.get("country") or "")
         for item in constraints.get("target_groups") or []
     }
-    priority_symbols = []
+    priority_symbols = [
+        str(item.get("symbol") or "")
+        for item in [
+            *OllamaClient._position_target_constraints(user_request, by_symbol),
+            *OllamaClient._position_quantity_constraints(user_request, by_symbol),
+        ]
+        if item.get("symbol")
+    ]
     if "s_and_p_500" in requested_buckets:
         priority_symbols.append("SPY")
     if "short_term_bond_etf" in requested_buckets:
@@ -176,10 +187,6 @@ def _planning_quote_positions(
     selected_symbols = {
         str(position.get("pdno") or "")
         for position in held
-    }
-    by_symbol = {
-        str(position.get("pdno") or ""): position
-        for position in candidates
     }
     for symbol in priority_symbols:
         position = by_symbol.get(symbol)
