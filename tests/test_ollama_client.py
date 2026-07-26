@@ -356,6 +356,54 @@ class OllamaClientTests(unittest.TestCase):
             ),
         )
 
+    def test_unnumbered_remainder_cash_is_calculated_after_named_targets(self):
+        result = {
+            "decision": "hold",
+            "summary": "hold",
+            "confidence": 0.5,
+            "observations": [],
+            "risks": [],
+            "data_gaps": [],
+            "proposal": self.empty_proposal(),
+        }
+        self.client._request_json = Mock(
+            return_value={
+                "model": "qwen3:8b",
+                "message": {"role": "assistant", "content": json.dumps(result)},
+            }
+        )
+        snapshot = {
+            "id": 1,
+            "positions": [
+                {
+                    "pdno": "AAPL",
+                    "prdt_name": "Apple",
+                    "market": "NASD",
+                    "currency": "USD",
+                    "eligible_for_proposal": True,
+                },
+            ],
+        }
+
+        self.client.analyze_snapshot(
+            snapshot,
+            user_request="AAPL 20%, 나머지는 현금으로 구성해.",
+        )
+
+        payload = self.client._request_json.call_args.args[0]
+        analysis_input = json.loads(payload["messages"][1]["content"])
+        self.assertEqual(
+            0.8,
+            analysis_input["user_request_constraints"]["target_cash_weight"],
+        )
+
+    def test_all_cash_without_a_percentage_is_structured_as_one_hundred_percent(self):
+        constraints = self.client._parse_user_request_constraints(
+            "보유 종목을 모두 매도하고 전부 현금으로 전환해."
+        )
+
+        self.assertEqual(1.0, constraints["target_cash_weight"])
+
     def test_s_and_p_etf_request_is_parsed_as_s_and_p_500_bucket(self):
         constraints = self.client._parse_user_request_constraints(
             "s&p etf 50%, 단기채 etf 30%, 개별주 20%로 구성"
@@ -627,6 +675,14 @@ class OllamaClientTests(unittest.TestCase):
             ],
             targets,
         )
+
+    def test_named_holding_does_not_take_the_next_asset_bucket_weight(self):
+        targets = self.client._position_target_constraints(
+            "현재 보유한 삼성전자는 유지하고 S&P 500 ETF만 30%로 맞춰.",
+            {"005930": {"pdno": "005930", "prdt_name": "삼성전자"}},
+        )
+
+        self.assertEqual([], targets)
 
     def test_ollama_timeout_is_classified_as_transient(self):
         with (
@@ -1334,6 +1390,7 @@ class OllamaClientTests(unittest.TestCase):
                 "allocations": [
                     {"symbol": "SPY", "target_quantity": 1, "rationale": "S&P"},
                     {"symbol": "005930", "target_quantity": 0, "rationale": "기존 보유"},
+                    {"symbol": "005490", "target_quantity": 3, "rationale": "미지정 신규"},
                 ],
             }
         }
@@ -1355,6 +1412,14 @@ class OllamaClientTests(unittest.TestCase):
                     "hldg_qty": "2",
                     "market_data": {"price": "250000"},
                 },
+                {
+                    "pdno": "005490",
+                    "prdt_name": "POSCO홀딩스",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "hldg_qty": "0",
+                    "market_data": {"price": "300000"},
+                },
             ],
         }
 
@@ -1369,7 +1434,7 @@ class OllamaClientTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            {"SPY": 3, "005930": 2},
+            {"SPY": 3, "005930": 2, "005490": 0},
             {
                 item["symbol"]: item["target_quantity"]
                 for item in result["proposal"]["allocations"]
@@ -1433,6 +1498,54 @@ class OllamaClientTests(unittest.TestCase):
         self.assertLessEqual(invested, 10000000)
         self.assertLessEqual(abs(quantities["SPY"] * 1104000 / 10000000 - 0.5), 0.1104)
         self.assertLessEqual(abs(quantities["SGOV"] * 148000 / 10000000 - 0.3), 0.0222)
+
+    def test_cash_target_prefers_the_closest_valid_invested_quantity(self):
+        allocations = [
+            {"symbol": "SPY", "target_quantity": 3},
+            {"symbol": "BIL", "target_quantity": 19},
+        ]
+        positions = {
+            "SPY": {
+                "pdno": "SPY",
+                "prdt_name": "SPDR S&P 500 ETF",
+                "currency": "USD",
+                "market_data": {"base_price": "1090"},
+            },
+            "BIL": {
+                "pdno": "BIL",
+                "prdt_name": "SPDR Bloomberg 1-3 Month T-Bill ETF",
+                "currency": "USD",
+                "market_data": {"base_price": "135"},
+            },
+        }
+        target_sets = [
+            (
+                {"bucket": "s_and_p_500", "target_weight": 0.35},
+                lambda symbol, position: (
+                    self.client._allocation_bucket(symbol, position)
+                    == "s_and_p_500"
+                ),
+            ),
+            (
+                {"bucket": "short_term_bond_etf", "target_weight": 0.25},
+                lambda symbol, position: (
+                    self.client._allocation_bucket(symbol, position)
+                    == "short_term_bond_etf"
+                ),
+            ),
+        ]
+
+        self.client._reduce_target_overflow(
+            allocations,
+            positions,
+            10000,
+            0.6,
+            target_sets,
+            allow_nearest_overflow=True,
+            restrict_additions_to_targets=True,
+        )
+
+        self.assertEqual(20, allocations[1]["target_quantity"])
 
     def test_global_cash_adjustment_does_not_worsen_named_targets(self):
         result = {

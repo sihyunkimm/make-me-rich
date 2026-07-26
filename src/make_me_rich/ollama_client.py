@@ -265,6 +265,19 @@ class OllamaClient:
         )
         if position_targets:
             user_request_constraints["target_symbols"] = position_targets
+        if (
+            user_request_constraints.get("fill_remainder_with_cash") is True
+            and "target_cash_weight" not in user_request_constraints
+        ):
+            allocated_weight = self._explicit_portfolio_weight(
+                user_request_constraints,
+                allowed_positions,
+            )
+            if allocated_weight <= 1.0001:
+                user_request_constraints["target_cash_weight"] = max(
+                    0.0,
+                    1.0 - allocated_weight,
+                )
         explicit_portfolio_weight = self._explicit_portfolio_weight(
             user_request_constraints,
             allowed_positions,
@@ -694,6 +707,10 @@ class OllamaClient:
         )
         if cash_weight is not None:
             constraints["target_cash_weight"] = cash_weight
+        elif re.search(r"(?:전부|모두|완전(?:히)?).{0,12}(?:현금|cash)", text):
+            constraints["target_cash_weight"] = 1.0
+        elif re.search(r"(?:나머지|잔여).{0,12}(?:현금|cash)", text):
+            constraints["fill_remainder_with_cash"] = True
         individual_cap = OllamaClient._individual_stock_cap(text)
         if individual_cap is not None:
             constraints["max_individual_stock_weight"] = individual_cap
@@ -761,6 +778,18 @@ class OllamaClient:
                 if match:
                     between = match.group("between").lower()
                     if "현금" in between or "cash" in between:
+                        continue
+                    if any(
+                        keyword in between
+                        for keyword in (
+                            "s&p",
+                            "sp500",
+                            "snp500",
+                            "단기채",
+                            "개별주",
+                            " etf",
+                        )
+                    ):
                         continue
                     crosses_other_alias = any(
                         other_alias not in aliases and other_alias in between
@@ -1200,7 +1229,7 @@ class OllamaClient:
                     current_quantity = float(position.get("hldg_qty") or 0)
                 except (TypeError, ValueError):
                     continue
-                if current_quantity > 0 and current_quantity.is_integer():
+                if current_quantity >= 0 and current_quantity.is_integer():
                     allocation["target_quantity"] = int(current_quantity)
 
         for target, matches_target in target_sets:
@@ -1410,6 +1439,7 @@ class OllamaClient:
             best_allocation = None
             best_quantity = None
             best_error = request_error() if allow_nearest_overflow else float("inf")
+            best_distance = abs(notional() - maximum_notional)
             overflow = notional() - maximum_notional
             for allocation, _symbol, _position, price in priced:
                 quantity = int(allocation.get("target_quantity") or 0)
@@ -1426,7 +1456,17 @@ class OllamaClient:
                 allocation["target_quantity"] = quantity
                 if not candidate_is_valid:
                     continue
-                if candidate_error < best_error:
+                candidate_distance = abs(
+                    notional() - price * reduction - maximum_notional
+                )
+                if (
+                    allow_nearest_overflow
+                    and candidate_distance + 1e-6 < best_distance
+                ) or (
+                    not allow_nearest_overflow
+                    and candidate_error < best_error
+                ):
+                    best_distance = candidate_distance
                     best_error = candidate_error
                     best_allocation = allocation
                     best_quantity = quantity - reduction
@@ -1472,13 +1512,17 @@ class OllamaClient:
                 if not candidate_is_valid:
                     continue
                 candidate_distance = abs(candidate_notional - maximum_notional)
-                if (
-                    candidate_error + 1e-12 < best_error
-                    or (
-                        abs(candidate_error - best_error) <= 1e-12
-                        and candidate_distance + 1e-6 < best_distance
+                if allow_nearest_overflow:
+                    better_candidate = candidate_distance + 1e-6 < best_distance
+                else:
+                    better_candidate = (
+                        candidate_error + 1e-12 < best_error
+                        or (
+                            abs(candidate_error - best_error) <= 1e-12
+                            and candidate_distance + 1e-6 < best_distance
+                        )
                     )
-                ):
+                if better_candidate:
                     best_distance = candidate_distance
                     best_error = candidate_error
                     best_allocation = allocation

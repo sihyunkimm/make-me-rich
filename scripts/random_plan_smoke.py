@@ -198,6 +198,47 @@ SCENARIOS = (
         "삼성전자는 0%로 만들고 미국 개별주 60%, 현금 40%로 구성해. "
         "미국 개별주는 종목당 최대 15%로 제한해.",
     ),
+    (
+        "implicit_remainder_cash_etfs",
+        "S&P 500 ETF 35%, 단기채 ETF 25%로 하고 나머지는 현금으로 구성해.",
+    ),
+    (
+        "implicit_remainder_cash_named",
+        "삼성전자 10%, AAPL 20%로 하고 나머지는 현금으로 구성해.",
+    ),
+    (
+        "partial_sale_and_spy",
+        "삼성전자를 전량 매도하고 S&P 500 ETF 비중을 30%로 맞춰.",
+    ),
+    (
+        "kr_bucket_named_subtarget",
+        "한국 개별주 50% 중 삼성전자는 10%로 하고 현금 50%로 구성해. "
+        "개별주는 종목당 최대 15%로 제한해.",
+    ),
+    (
+        "three_named_each",
+        "삼성전자, AAPL, NVDA를 각각 10%로 하고 현금 70%로 구성해.",
+    ),
+    (
+        "partial_keep_current",
+        "현재 보유한 삼성전자는 유지하고 S&P 500 ETF만 30%로 맞춰.",
+    ),
+    (
+        "sale_plus_partial_named",
+        "삼성전자를 전부 매도하고 AAPL 비중만 20%로 맞춰.",
+    ),
+    (
+        "full_etfs_without_cash_text",
+        "S&P 500 ETF 50%, 단기채 ETF 50%로 구성해.",
+    ),
+    (
+        "kr_small_position_cap",
+        "한국 개별주 20%, 현금 80%로 구성하고 종목당 최대 4%로 제한해.",
+    ),
+    (
+        "all_cash_without_percentage",
+        "보유 종목을 모두 매도하고 전부 현금으로 전환해.",
+    ),
 )
 
 
