@@ -293,6 +293,69 @@ class OllamaClientTests(unittest.TestCase):
         )
         self.assertIn("user_request_constraints", payload["messages"][0]["content"])
 
+    def test_impossible_requested_weight_sum_is_rejected_before_model_call(self):
+        snapshot = {
+            "id": 1,
+            "total_evaluation_amount": "10000000",
+            "positions": [
+                {
+                    "pdno": "SPY",
+                    "prdt_name": "SPDR S&P 500 ETF",
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "eligible_for_proposal": True,
+                    "market_data": {"base_price": "1000000"},
+                },
+                {
+                    "pdno": "BIL",
+                    "prdt_name": "SPDR Bloomberg 1-3 Month T-Bill ETF",
+                    "market": "AMEX",
+                    "currency": "USD",
+                    "eligible_for_proposal": True,
+                    "market_data": {"base_price": "150000"},
+                },
+            ],
+        }
+
+        with (
+            patch.object(self.client, "_request_json") as request_json,
+            self.assertRaisesRegex(OllamaConstraintError, "120.00%.*100%"),
+        ):
+            self.client.analyze_snapshot(
+                snapshot,
+                user_request=(
+                    "S&P 500 ETF 50%, short-term bond ETF 50%, cash 20%로 구성해."
+                ),
+                proposal_required=True,
+            )
+
+        request_json.assert_not_called()
+
+    def test_named_target_inside_bucket_is_not_double_counted(self):
+        constraints = {
+            "target_buckets": [
+                {"bucket": "individual_stocks", "target_weight": 0.5},
+            ],
+            "target_symbols": [
+                {"symbol": "AAPL", "target_weight": 0.1},
+            ],
+            "target_cash_weight": 0.5,
+        }
+
+        self.assertEqual(
+            1.0,
+            self.client._explicit_portfolio_weight(
+                constraints,
+                {
+                    "AAPL": {
+                        "pdno": "AAPL",
+                        "prdt_name": "Apple",
+                        "market": "NASD",
+                    }
+                },
+            ),
+        )
+
     def test_s_and_p_etf_request_is_parsed_as_s_and_p_500_bucket(self):
         constraints = self.client._parse_user_request_constraints(
             "s&p etf 50%, 단기채 etf 30%, 개별주 20%로 구성"

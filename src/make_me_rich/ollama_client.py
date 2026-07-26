@@ -265,6 +265,16 @@ class OllamaClient:
         )
         if position_targets:
             user_request_constraints["target_symbols"] = position_targets
+        explicit_portfolio_weight = self._explicit_portfolio_weight(
+            user_request_constraints,
+            allowed_positions,
+        )
+        if explicit_portfolio_weight > 1.0001:
+            raise OllamaConstraintError(
+                "요청한 목표 비중 합계가 "
+                f"{explicit_portfolio_weight:.2%}로 100%를 초과합니다. "
+                "종목·자산군·현금 비중의 합계를 100% 이하로 조정해 주세요."
+            )
         if (
             position_targets
             and not user_request_constraints.get("target_buckets")
@@ -1157,16 +1167,11 @@ class OllamaClient:
             )
             proposed_symbols.add(symbol)
 
-        explicit_target_weight = sum(
-            float(target.get("target_weight") or 0)
-            for key in ("target_buckets", "target_groups", "target_symbols")
-            for target in user_request_constraints.get(key) or []
+        explicit_target_weight = OllamaClient._explicit_portfolio_weight(
+            user_request_constraints,
+            positions,
         )
         target_cash_weight = user_request_constraints.get("target_cash_weight")
-        if not isinstance(target_cash_weight, bool) and isinstance(
-            target_cash_weight, (int, float)
-        ):
-            explicit_target_weight += float(target_cash_weight)
         targets_cover_portfolio = 0.9999 <= explicit_target_weight <= 1.0001
         if targets_cover_portfolio:
             for allocation in allocations:
@@ -2224,10 +2229,9 @@ class OllamaClient:
     ) -> bool:
         actual_cash = 1.0 - sum(allocation_weights.values())
         current_error = abs(actual_cash - cash_target)
-        explicit_target_weight = cash_target + sum(
-            float(target.get("target_weight") or 0)
-            for key in ("target_buckets", "target_groups", "target_symbols")
-            for target in (constraints or {}).get(key) or []
+        explicit_target_weight = OllamaClient._explicit_portfolio_weight(
+            constraints or {},
+            positions or {},
         )
         targets_cover_portfolio = 0.9999 <= explicit_target_weight <= 1.0001
 
@@ -2303,6 +2307,47 @@ class OllamaClient:
                         continue
                     return False
         return True
+
+    @staticmethod
+    def _explicit_portfolio_weight(
+        constraints: dict[str, Any],
+        positions: dict[str, dict[str, Any]],
+    ) -> float:
+        total = 0.0
+        cash_weight = constraints.get("target_cash_weight")
+        if not isinstance(cash_weight, bool) and isinstance(
+            cash_weight, (int, float)
+        ):
+            total += float(cash_weight)
+
+        bucket_targets = {
+            str(target.get("bucket") or "")
+            for target in constraints.get("target_buckets") or []
+        }
+        group_targets = {
+            (
+                str(target.get("country") or ""),
+                str(target.get("bucket") or ""),
+            )
+            for target in constraints.get("target_groups") or []
+        }
+        for key in ("target_buckets", "target_groups"):
+            total += sum(
+                float(target.get("target_weight") or 0)
+                for target in constraints.get(key) or []
+            )
+        for target in constraints.get("target_symbols") or []:
+            symbol = str(target.get("symbol") or "")
+            position = positions.get(symbol, {})
+            bucket = OllamaClient._allocation_bucket(symbol, position)
+            country = MARKET_COUNTRIES.get(
+                str(position.get("market") or ""),
+                "UNKNOWN",
+            )
+            if bucket in bucket_targets or (country, bucket) in group_targets:
+                continue
+            total += float(target.get("target_weight") or 0)
+        return total
 
     @staticmethod
     def _allocation_weights_meet_targets(
