@@ -359,6 +359,46 @@ SCENARIOS = (
         "zero_named_plus_buckets",
         "AAPL 0주, S&P 500 ETF 40%, 단기채 ETF 30%로 하고 나머지는 현금으로 구성해.",
     ),
+    (
+        "buy_only_synonym",
+        "AAPL 1주만 매수해.",
+    ),
+    (
+        "keep_only_synonym",
+        "삼성전자만 유지하고 수량은 2주로 맞춰.",
+    ),
+    (
+        "sell_then_only_one",
+        "삼성전자는 전량 매도하고 AAPL은 1주만 보유해.",
+    ),
+    (
+        "remainder_cash_english",
+        "AAPL 1주로 맞추고 잔여 자산은 cash로 구성해.",
+    ),
+    (
+        "three_named_each_weight",
+        "AAPL, MSFT, NVDA를 각각 10%로 하고 현금 70%로 구성해.",
+    ),
+    (
+        "reordered_decimal_buckets",
+        "현금 10%, S&P 500 ETF 45%, 단기채 ETF 45%로 구성해.",
+    ),
+    (
+        "kr_stocks_decimal_cap",
+        "한국 개별주 30%로 하고 종목당 최대 7.5%, 나머지는 현금으로 구성해.",
+    ),
+    (
+        "country_mix_cap",
+        "한국 개별주 20%, 미국 개별주 30%, 현금 50%로 하고 종목당 최대 10%로 제한해.",
+    ),
+    (
+        "only_named_weight",
+        "AAPL 10%만 보유해.",
+    ),
+    (
+        "only_bucket_weight",
+        "S&P 500 ETF만 40%로 하고 나머지는 현금으로 구성해.",
+    ),
 )
 
 
