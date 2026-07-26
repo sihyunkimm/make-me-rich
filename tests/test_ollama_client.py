@@ -405,11 +405,14 @@ class OllamaClientTests(unittest.TestCase):
         self.assertEqual(1.0, constraints["target_cash_weight"])
 
     def test_only_requested_positions_is_structured(self):
-        constraints = self.client._parse_user_request_constraints(
-            "AAPL 2주와 MSFT 1주만 보유해."
-        )
-
-        self.assertTrue(constraints["only_requested_positions"])
+        for request in (
+            "AAPL 2주와 MSFT 1주만 보유해.",
+            "AAPL 2주만 사줘.",
+            "SPY 1주와 BIL 5주만 남겨줘.",
+        ):
+            with self.subTest(request=request):
+                constraints = self.client._parse_user_request_constraints(request)
+                self.assertTrue(constraints["only_requested_positions"])
 
     def test_remainder_cash_after_share_quantity_does_not_create_fixed_cash_weight(self):
         result = {

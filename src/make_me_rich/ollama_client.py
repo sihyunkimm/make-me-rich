@@ -748,7 +748,10 @@ class OllamaClient:
             or "current holding" in text
         ) and ("개별" in text or "individual" in text):
             constraints["include_current_holdings_in_bucket"] = "individual_stocks"
-        if re.search(r"만\s*(?:보유|유지)|\bonly\b", text):
+        if re.search(
+            r"만\s*(?:보유|유지|매수|사(?:줘|기|고|서)?|남(?:겨|기))|\bonly\b",
+            text,
+        ):
             constraints["only_requested_positions"] = True
         return constraints
 
