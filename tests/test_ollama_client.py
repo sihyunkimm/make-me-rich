@@ -800,12 +800,19 @@ class OllamaClientTests(unittest.TestCase):
 
     def test_share_quantity_does_not_cross_from_the_next_symbol(self):
         positions = {
-            "005930": {"pdno": "005930", "prdt_name": "삼성전자"},
+            "005930": {
+                "pdno": "005930",
+                "prdt_name": "삼성전자",
+                "hldg_qty": "1",
+            },
             "AAPL": {"pdno": "AAPL", "prdt_name": "Apple"},
         }
 
         self.assertEqual(
-            [{"symbol": "AAPL", "target_quantity": 3}],
+            [
+                {"symbol": "005930", "target_quantity": 1},
+                {"symbol": "AAPL", "target_quantity": 3},
+            ],
             self.client._position_quantity_constraints(
                 "삼성전자는 유지하고 AAPL 3주로 맞춰.",
                 positions,
@@ -815,6 +822,28 @@ class OllamaClientTests(unittest.TestCase):
             [{"symbol": "AAPL", "target_quantity": 3}],
             self.client._position_quantity_constraints(
                 "삼성전자를 전량 매도하고 AAPL 3주로 맞춰.",
+                positions,
+            ),
+        )
+
+    def test_keep_current_quantity_is_structured_with_remainder_cash(self):
+        positions = {
+            "005930": {
+                "pdno": "005930",
+                "prdt_name": "삼성전자",
+                "hldg_qty": "1",
+            },
+            "AAPL": {
+                "pdno": "AAPL",
+                "prdt_name": "Apple",
+                "hldg_qty": "0",
+            },
+        }
+
+        self.assertEqual(
+            [{"symbol": "005930", "target_quantity": 1}],
+            self.client._position_quantity_constraints(
+                "삼성전자는 현재 수량을 유지하고 AAPL 10%, 나머지는 현금으로 구성해.",
                 positions,
             ),
         )
@@ -918,6 +947,18 @@ class OllamaClientTests(unittest.TestCase):
         with (
             patch("make_me_rich.ollama_client.urlopen", side_effect=TimeoutError("timed out")),
             self.assertRaisesRegex(OllamaTransientError, "Ollama 응답"),
+        ):
+            self.client._request_json({"model": "qwen3:8b"})
+
+    def test_ollama_disconnected_response_is_classified_as_transient(self):
+        with (
+            patch(
+                "make_me_rich.ollama_client.urlopen",
+                side_effect=ConnectionResetError(
+                    "Remote end closed connection without response"
+                ),
+            ),
+            self.assertRaisesRegex(OllamaTransientError, "응답 도중 끊겼습니다"),
         ):
             self.client._request_json({"model": "qwen3:8b"})
 

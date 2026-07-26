@@ -896,6 +896,31 @@ class OllamaClient:
                         continue
                     quantity = int(match.group(2))
                     break
+            if quantity is None:
+                for alias in sorted(aliases, key=len, reverse=True):
+                    if len(alias) < 2:
+                        continue
+                    keep_match = re.search(
+                        rf"(?<![0-9a-z]){re.escape(alias)}(?![0-9a-z])"
+                        r"(?P<between>.{0,20}?)(?:유지|그대로)",
+                        text,
+                        re.IGNORECASE,
+                    )
+                    if not keep_match:
+                        continue
+                    between = keep_match.group("between").lower()
+                    if any(
+                        other_alias not in aliases and other_alias in between
+                        for other_alias in known_aliases
+                    ):
+                        continue
+                    try:
+                        current_quantity = float(position.get("hldg_qty") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if current_quantity > 0 and current_quantity.is_integer():
+                        quantity = int(current_quantity)
+                        break
             if quantity is not None:
                 targets.append({"symbol": symbol, "target_quantity": quantity})
         return targets
@@ -2807,6 +2832,10 @@ class OllamaClient:
         except TimeoutError as exc:
             raise OllamaTransientError(
                 "Ollama 응답이 제한 시간을 넘겼습니다."
+            ) from exc
+        except OSError as exc:
+            raise OllamaTransientError(
+                f"Ollama 연결이 응답 도중 끊겼습니다: {exc}"
             ) from exc
         except json.JSONDecodeError as exc:
             raise OllamaApiError("Ollama API가 유효한 JSON을 반환하지 않았습니다.") from exc

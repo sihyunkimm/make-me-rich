@@ -439,6 +439,46 @@ SCENARIOS = (
         "cash_first_all_weights",
         "현금 60%, 삼성전자와 AAPL 모두 20%로 구성해.",
     ),
+    (
+        "keep_holding_with_remainder",
+        "삼성전자는 현재 수량을 유지하고 AAPL 10%, 나머지는 현금으로 구성해.",
+    ),
+    (
+        "compatible_quantity_and_weight",
+        "AAPL은 2주이면서 10%로 맞추고 나머지는 현금으로 구성해.",
+    ),
+    (
+        "semicolon_quantities_only",
+        "AAPL 2주; MSFT 1주만 보유해.",
+    ),
+    (
+        "named_weight_and_bond_bucket",
+        "AAPL 15%, 단기채 ETF 35%, 현금 50%로 구성해.",
+    ),
+    (
+        "shared_sale_then_buckets",
+        "삼성전자와 AAPL을 모두 매도하고 S&P 500 ETF 40%, 단기채 ETF 30%, 현금 30%로 구성해.",
+    ),
+    (
+        "decimal_named_and_bucket",
+        "삼성전자와 AAPL을 각각 7.5%로 하고 S&P 500 ETF 35%, 현금 50%로 구성해.",
+    ),
+    (
+        "english_cash_shared_weights",
+        "cash 60%, AAPL과 MSFT 모두 20%로 구성해.",
+    ),
+    (
+        "only_us_group_with_cap",
+        "미국 개별주만 30%로 하고 종목당 최대 10%, 나머지는 현금으로 구성해.",
+    ),
+    (
+        "punctuated_exact_quantities",
+        "005930: 0주 / AAPL: 2주 / MSFT: 1주만 보유해.",
+    ),
+    (
+        "keep_holding_with_spy",
+        "삼성전자는 그대로 두고 S&P 500 ETF 30%, 나머지는 현금으로 구성해.",
+    ),
 )
 
 
