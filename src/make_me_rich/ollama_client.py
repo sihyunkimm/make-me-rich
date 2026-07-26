@@ -715,6 +715,15 @@ class OllamaClient:
     ) -> list[dict[str, Any]]:
         text = " ".join(str(user_request or "").lower().split())
         targets = []
+        known_aliases = {
+            alias
+            for symbol, position in allowed_positions.items()
+            for alias in (
+                str(symbol or "").strip().lower(),
+                str(position.get("prdt_name") or "").strip().lower(),
+            )
+            if len(alias) >= 2
+        }
         for symbol, position in sorted(allowed_positions.items()):
             aliases = {
                 str(symbol or "").strip().lower(),
@@ -724,6 +733,15 @@ class OllamaClient:
             for alias in sorted(aliases, key=len, reverse=True):
                 if len(alias) < 2:
                     continue
+                full_sale = re.search(
+                    rf"(?<![0-9a-z]){re.escape(alias)}(?![0-9a-z]).{{0,16}}?"
+                    r"(?:전량|전부|모두)\s*매도",
+                    text,
+                    re.IGNORECASE,
+                )
+                if full_sale:
+                    weight = 0.0
+                    break
                 match = re.search(
                     rf"(?<![0-9a-z]){re.escape(alias)}(?![0-9a-z])"
                     rf"(?P<between>.{{0,40}}?){_PERCENT_PATTERN.pattern}",
@@ -733,6 +751,11 @@ class OllamaClient:
                 if match:
                     between = match.group("between").lower()
                     if "현금" in between or "cash" in between:
+                        continue
+                    if any(
+                        other_alias not in aliases and other_alias in between
+                        for other_alias in known_aliases
+                    ):
                         continue
                     weight = float(match.group(2)) / 100
                     break

@@ -141,6 +141,39 @@ class CliTests(unittest.TestCase):
         self.assertIn("BIL", symbols)
         self.assertIn("SGOV", symbols)
 
+    def test_planning_quotes_prioritize_the_only_requested_country(self):
+        positions = [
+            *[
+                {
+                    "pdno": f"KR{index:02d}",
+                    "market": "KRX",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                }
+                for index in range(5)
+            ],
+            *[
+                {
+                    "pdno": f"US{index:02d}",
+                    "market": "NASD",
+                    "hldg_qty": "0",
+                    "eligible_for_proposal": True,
+                }
+                for index in range(5)
+            ],
+        ]
+
+        selected = _planning_quote_positions(
+            positions,
+            "미국 개별주 70%, 현금 30%로 구성해.",
+            candidate_limit=4,
+        )
+
+        self.assertEqual(
+            ["US00", "US01", "US02", "US03"],
+            [item["pdno"] for item in selected],
+        )
+
     def test_unquoted_candidates_remain_available_for_ai_selection(self):
         positions = [
             {

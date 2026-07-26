@@ -162,6 +162,10 @@ def _planning_quote_positions(
         str(item.get("bucket") or "")
         for item in constraints.get("target_buckets") or []
     }
+    requested_countries = {
+        str(item.get("country") or "")
+        for item in constraints.get("target_groups") or []
+    }
     priority_symbols = []
     if "s_and_p_500" in requested_buckets:
         priority_symbols.append("SPY")
@@ -185,8 +189,14 @@ def _planning_quote_positions(
 
     domestic = [item for item in candidates if item.get("market") == "KRX"]
     overseas = [item for item in candidates if item.get("market") != "KRX"]
-    for index in range(max(len(domestic), len(overseas))):
-        for pool in (domestic, overseas):
+    if requested_countries == {"KR"}:
+        pools = (domestic,)
+    elif requested_countries == {"US"}:
+        pools = (overseas,)
+    else:
+        pools = (domestic, overseas)
+    for index in range(max((len(pool) for pool in pools), default=0)):
+        for pool in pools:
             if index >= len(pool) or len(selected) >= candidate_limit:
                 continue
             position = pool[index]

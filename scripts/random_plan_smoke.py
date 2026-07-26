@@ -112,6 +112,49 @@ SCENARIOS = (
         "fully_invested_etfs",
         "S&P 500 ETF 50%, 단기채 ETF 50%, 현금 0%로 구성해.",
     ),
+    (
+        "three_way_defensive",
+        "S&P 500 ETF 40%, 단기채 ETF 30%, 현금 30%로 구성해.",
+    ),
+    (
+        "kr_stocks_cap",
+        "한국 개별주 60%, 현금 40%로 구성하고 종목당 최대 15%로 제한해.",
+    ),
+    (
+        "us_stocks_tight_cap",
+        "미국 개별주 70%, 현금 30%로 구성하고 종목당 최대 10%로 제한해.",
+    ),
+    (
+        "sell_and_rotate",
+        "삼성전자를 전량 매도하고 AAPL 30%, 단기채 ETF 40%, 현금 30%로 구성해.",
+    ),
+    (
+        "two_named_half_cash",
+        "삼성전자 25%, AAPL 25%, 현금 50%로 구성해.",
+    ),
+    (
+        "balanced_country_mix",
+        "S&P 500 ETF 25%, 단기채 ETF 25%, 한국 개별주 20%, "
+        "미국 개별주 20%, 현금 10%로 구성하고 개별주는 종목당 최대 10%로 제한해.",
+    ),
+    (
+        "small_stock_bucket",
+        "개별주 10%, 현금 90%로 구성하고 개별주는 종목당 최대 5%로 제한해.",
+    ),
+    (
+        "named_defensive_mix",
+        "단기채 ETF 35%, AAPL 15%, 삼성전자 10%, 현금 40%로 구성해.",
+    ),
+    (
+        "uneven_country_stocks",
+        "한국 개별주 25%, 미국 개별주 35%, 현금 40%로 구성하고 "
+        "개별주는 종목당 최대 10%로 제한해.",
+    ),
+    (
+        "four_named_buckets",
+        "S&P 500 ETF 20%, 단기채 ETF 20%, MSFT 20%, NVDA 10%, "
+        "현금 30%로 구성해.",
+    ),
 )
 
 

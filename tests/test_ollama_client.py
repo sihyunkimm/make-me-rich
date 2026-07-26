@@ -529,7 +529,24 @@ class OllamaClientTests(unittest.TestCase):
             {"005930": {"pdno": "005930", "prdt_name": "삼성전자"}},
         )
 
-        self.assertEqual([], targets)
+        self.assertEqual([{"symbol": "005930", "target_weight": 0.0}], targets)
+
+    def test_full_sale_is_not_replaced_by_the_next_symbols_weight(self):
+        targets = self.client._position_target_constraints(
+            "삼성전자를 전량 매도하고 AAPL 30%, 단기채 ETF 40%, 현금 30%로 구성해.",
+            {
+                "005930": {"pdno": "005930", "prdt_name": "삼성전자"},
+                "AAPL": {"pdno": "AAPL", "prdt_name": "Apple"},
+            },
+        )
+
+        self.assertEqual(
+            [
+                {"symbol": "005930", "target_weight": 0.0},
+                {"symbol": "AAPL", "target_weight": 0.3},
+            ],
+            targets,
+        )
 
     def test_ollama_timeout_is_classified_as_transient(self):
         with (
