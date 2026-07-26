@@ -755,21 +755,23 @@ class OllamaClientTests(unittest.TestCase):
                 )
 
     def test_each_weight_applies_to_all_named_symbols(self):
-        targets = self.client._position_target_constraints(
+        positions = {
+            "005930": {"pdno": "005930", "prdt_name": "삼성전자"},
+            "AAPL": {"pdno": "AAPL", "prdt_name": "Apple"},
+        }
+        for request in (
             "삼성전자와 AAPL을 각각 20%로 하고 현금 60%로 구성해.",
-            {
-                "005930": {"pdno": "005930", "prdt_name": "삼성전자"},
-                "AAPL": {"pdno": "AAPL", "prdt_name": "Apple"},
-            },
-        )
-
-        self.assertEqual(
-            [
-                {"symbol": "005930", "target_weight": 0.2},
-                {"symbol": "AAPL", "target_weight": 0.2},
-            ],
-            targets,
-        )
+            "삼성전자와 AAPL을 20%씩 보유해.",
+            "삼성전자와 AAPL 모두 20%로 맞춰.",
+        ):
+            with self.subTest(request=request):
+                self.assertEqual(
+                    [
+                        {"symbol": "005930", "target_weight": 0.2},
+                        {"symbol": "AAPL", "target_weight": 0.2},
+                    ],
+                    self.client._position_target_constraints(request, positions),
+                )
 
     def test_named_holding_does_not_take_the_next_asset_bucket_weight(self):
         targets = self.client._position_target_constraints(
@@ -836,6 +838,24 @@ class OllamaClientTests(unittest.TestCase):
                     ],
                     self.client._position_quantity_constraints(request, positions),
                 )
+
+    def test_shared_weight_does_not_override_an_earlier_share_quantity(self):
+        positions = {
+            "005930": {"pdno": "005930", "prdt_name": "삼성전자"},
+            "AAPL": {"pdno": "AAPL", "prdt_name": "Apple"},
+            "MSFT": {"pdno": "MSFT", "prdt_name": "Microsoft"},
+        }
+
+        self.assertEqual(
+            [
+                {"symbol": "AAPL", "target_weight": 0.1},
+                {"symbol": "MSFT", "target_weight": 0.1},
+            ],
+            self.client._position_target_constraints(
+                "삼성전자 0주, AAPL과 MSFT를 10%씩 보유해.",
+                positions,
+            ),
+        )
 
     def test_requested_share_quantities_are_applied_and_validated(self):
         result = {

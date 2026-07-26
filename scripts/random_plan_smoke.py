@@ -399,6 +399,46 @@ SCENARIOS = (
         "only_bucket_weight",
         "S&P 500 ETF만 40%로 하고 나머지는 현금으로 구성해.",
     ),
+    (
+        "two_named_weight_each_suffix",
+        "AAPL과 MSFT를 10%씩 보유하고 현금 80%로 구성해.",
+    ),
+    (
+        "three_named_weight_each_suffix",
+        "AAPL, MSFT, NVDA를 8%씩 보유하고 현금 76%로 구성해.",
+    ),
+    (
+        "two_named_weight_all",
+        "삼성전자와 AAPL 모두 15%로 맞추고 현금 70%로 구성해.",
+    ),
+    (
+        "shared_zero_weight",
+        "AAPL과 MSFT를 0%씩으로 하고 S&P 500 ETF 50%, 현금 50%로 구성해.",
+    ),
+    (
+        "sale_plus_shared_weights",
+        "삼성전자는 전량 매도하고 AAPL과 MSFT를 10%씩, 현금 80%로 구성해.",
+    ),
+    (
+        "zero_quantity_plus_shared_weights",
+        "삼성전자 0주, AAPL과 MSFT를 10%씩 보유하고 나머지는 현금으로 구성해.",
+    ),
+    (
+        "remainder_first_shared_weights",
+        "나머지는 현금으로 하고 AAPL과 MSFT를 각각 10%로 맞춰.",
+    ),
+    (
+        "only_shared_weights",
+        "AAPL과 MSFT를 10%씩만 보유해.",
+    ),
+    (
+        "decimal_shared_weights",
+        "AAPL과 MSFT를 각각 7.5%로 하고 현금 85%로 구성해.",
+    ),
+    (
+        "cash_first_all_weights",
+        "현금 60%, 삼성전자와 AAPL 모두 20%로 구성해.",
+    ),
 )
 
 

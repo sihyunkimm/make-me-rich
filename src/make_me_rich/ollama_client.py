@@ -800,12 +800,15 @@ class OllamaClient:
                     break
                 match = re.search(
                     rf"(?<![0-9a-z]){re.escape(alias)}(?![0-9a-z])"
-                    rf"(?P<between>.{{0,40}}?){_PERCENT_PATTERN.pattern}",
+                    rf"(?P<between>.{{0,40}}?){_PERCENT_PATTERN.pattern}"
+                    r"(?:\s*씩)?",
                     text,
                     re.IGNORECASE,
                 )
                 if match:
                     between = match.group("between").lower()
+                    if re.search(r"\d+\s*주", between):
+                        continue
                     if "현금" in between or "cash" in between:
                         continue
                     if any(
@@ -824,7 +827,10 @@ class OllamaClient:
                         other_alias not in aliases and other_alias in between
                         for other_alias in known_aliases
                     )
-                    if crosses_other_alias and "각각" not in between:
+                    shared_weight = any(
+                        keyword in between for keyword in ("각각", "모두", "전부")
+                    ) or match.group(0).endswith("씩")
+                    if crosses_other_alias and not shared_weight:
                         continue
                     weight = float(match.group(2)) / 100
                     break
