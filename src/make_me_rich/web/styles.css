@@ -442,7 +442,7 @@ main { padding-bottom: 48px; }
 .proposal-approval button:not(:disabled):hover { transform: translateY(-1px); box-shadow: 0 7px 16px rgba(23, 107, 69, 0.16); }
 .proposal-approval button:focus-visible { outline: 3px solid rgba(23, 107, 69, 0.2); outline-offset: 2px; }
 .proposal-approval #build-order-plan { color: var(--green); background: var(--surface); }
-.proposal-approval #cancel-order-plan { min-width: 90px; color: var(--red); background: var(--surface); border-color: #d9b7b2; }
+.proposal-approval #build-order-plan[data-action="cancel"] { color: var(--red); border-color: #d9b7b2; }
 .proposal-approval #approve-portfolio-change { min-width: 78px; padding: 8px 18px; color: #fff; font-weight: 800; letter-spacing: 0.04em; border-radius: 999px; box-shadow: 0 5px 12px rgba(23, 107, 69, 0.2); }
 .proposal-approval button:disabled { color: #7b857e; background: #e8ece9; border-color: #d4dad6; cursor: not-allowed; }
 .analysis-history-section { margin-top: 38px; }

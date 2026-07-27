@@ -21,7 +21,6 @@ class WebAssetTests(unittest.TestCase):
             "allocation-chart",
             "asset-trend-chart",
             "build-order-plan",
-            "cancel-order-plan",
             "ai-plan-request",
             "portfolio-plan-select",
             "approve-portfolio-change",
@@ -68,7 +67,6 @@ class WebAssetTests(unittest.TestCase):
             "total-profit-loss",
             "profit-rate",
             "build-order-plan",
-            "cancel-order-plan",
             "portfolio-plan-select",
             "approve-portfolio-change",
             "overseas-currency-details",
@@ -149,6 +147,19 @@ class WebAssetTests(unittest.TestCase):
         self.assertIn('fetch("/api/operations/shadow-run"', self.script)
         self.assertNotIn("이전 KIS 계좌총액", self.script)
 
+    def test_plan_generation_button_turns_into_same_button_cancel_action(self):
+        self.assertNotIn('id="cancel-order-plan"', self.html)
+        self.assertNotIn("elements.cancelOrderPlan", self.script)
+        self.assertNotIn('"생성 중"', self.script)
+        self.assertIn('dataset.action = "cancel"', self.script)
+        self.assertIn('textContent = "생성 취소"', self.script)
+        self.assertIn("async function cancelPlanGeneration()", self.script)
+        self.assertIn('fetch("/api/operations/shadow-run/cancel"', self.script)
+        self.assertIn(
+            'if (elements.buildOrderPlan.dataset.action === "cancel")',
+            self.script,
+        )
+
     def test_asset_summary_uses_stable_nested_cards(self):
         self.assertIn('class="account-overview"', self.html)
         self.assertIn('class="overview-item total-overview"', self.html)
@@ -227,7 +238,7 @@ class WebAssetTests(unittest.TestCase):
             self.script.index('elements.approvePortfolioChange.addEventListener("click"')
         ]
         self.assertIn('fetch("/api/operations/shadow-run"', handler)
-        self.assertIn('fetch("/api/operations/shadow-run/cancel"', handler)
+        self.assertIn("await cancelPlanGeneration()", handler)
         self.assertIn("user_request: elements.aiPlanRequest.value.trim()", handler)
         self.assertIn('showAccountAction("계획 생성 · Ollama 확인 중"', handler)
         self.assertIn("await saveRiskPolicy(riskPolicyValues)", handler)

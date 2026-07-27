@@ -42,7 +42,6 @@ const elements = {
   portfolioPlanSelect: document.querySelector("#portfolio-plan-select"),
   approvalStatus: document.querySelector("#approval-status"),
   buildOrderPlan: document.querySelector("#build-order-plan"),
-  cancelOrderPlan: document.querySelector("#cancel-order-plan"),
   approvePortfolioChange: document.querySelector("#approve-portfolio-change"),
   orderPlanMeta: document.querySelector("#order-plan-meta"),
   orderPlanStatus: document.querySelector("#order-plan-status"),
@@ -1059,12 +1058,9 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
   const workflowRunning = ["shadow-run", "automated-run"].includes(operation?.command)
     && operation.status === "running";
   const cancellable = operation?.command === "shadow-run" && operation.status === "running";
-  elements.buildOrderPlan.disabled = workflowRunning;
-  elements.cancelOrderPlan.hidden = !cancellable;
-  elements.cancelOrderPlan.disabled = false;
-  elements.cancelOrderPlan.textContent = "생성 취소";
+  elements.buildOrderPlan.disabled = workflowRunning && !cancellable;
   elements.buildOrderPlan.dataset.analysisId = "";
-  elements.buildOrderPlan.dataset.action = "refresh";
+  elements.buildOrderPlan.dataset.action = cancellable ? "cancel" : "refresh";
   elements.approvePortfolioChange.disabled = true;
   elements.approvePortfolioChange.dataset.analysisId = "";
   elements.approvePortfolioChange.textContent = "승인";
@@ -1073,7 +1069,7 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
   const currentOrderPlan = currentApproval && orderPlan?.approval_id === currentApproval.id
     ? orderPlan
     : null;
-  elements.buildOrderPlan.textContent = workflowRunning ? "생성 중" : "계획 생성";
+  elements.buildOrderPlan.textContent = cancellable ? "생성 취소" : "계획 생성";
   if (!analysis || proposal?.status !== "proposed") {
     elements.approvalStatus.textContent = !analysis
       ? "승인할 목표 포트폴리오 제안이 없습니다."
@@ -1823,9 +1819,35 @@ elements.riskAppetite.addEventListener("change", async () => {
   window.clearTimeout(riskPolicySaveTimer);
   await saveRiskPolicy({});
 });
-elements.buildOrderPlan.addEventListener("click", async () => {
+async function cancelPlanGeneration() {
   elements.buildOrderPlan.disabled = true;
-  elements.buildOrderPlan.textContent = "생성 중";
+  elements.buildOrderPlan.textContent = "생성 취소";
+  showAccountAction("계획 생성 취소 요청 중", "working", "analysis");
+  try {
+    const response = await fetch("/api/operations/shadow-run/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "계획 생성을 취소하지 못했어요.");
+    elements.approvalStatus.textContent = "진행 중인 AI 결과를 폐기하고 작업을 정리하고 있어요.";
+    window.setTimeout(loadDashboard, 200);
+  } catch (error) {
+    showAccountAction(friendlyOperationError(error.message), "error", "analysis");
+    elements.buildOrderPlan.disabled = false;
+    elements.buildOrderPlan.textContent = "생성 취소";
+    window.setTimeout(loadDashboard, 200);
+  }
+}
+elements.buildOrderPlan.addEventListener("click", async () => {
+  if (elements.buildOrderPlan.dataset.action === "cancel") {
+    await cancelPlanGeneration();
+    return;
+  }
+  elements.buildOrderPlan.disabled = true;
+  elements.buildOrderPlan.dataset.action = "cancel";
+  elements.buildOrderPlan.textContent = "생성 취소";
   showAccountAction("계획 생성 · 설정 저장 중", "working", "ollama");
   try {
     window.clearTimeout(riskPolicySaveTimer);
@@ -1841,9 +1863,9 @@ elements.buildOrderPlan.addEventListener("click", async () => {
     if (!response.ok) throw new Error(result.error || "계획 생성을 시작하지 못했어요.");
     planWorkflowRequested = true;
     planWorkflowRetryCount = 0;
-    elements.cancelOrderPlan.hidden = false;
-    elements.cancelOrderPlan.disabled = false;
-    elements.cancelOrderPlan.textContent = "생성 취소";
+    elements.buildOrderPlan.disabled = false;
+    elements.buildOrderPlan.dataset.action = "cancel";
+    elements.buildOrderPlan.textContent = "생성 취소";
     elements.approvalStatus.textContent = "Ollama와 최신 계좌를 확인해 계획을 생성하고 있어요.";
     window.setTimeout(loadDashboard, 300);
   } catch (error) {
@@ -1852,29 +1874,9 @@ elements.buildOrderPlan.addEventListener("click", async () => {
     showAccountAction(message, "error", "ollama");
     planWorkflowRequested = false;
     planWorkflowRetryCount = 0;
+    elements.buildOrderPlan.dataset.action = "refresh";
     elements.buildOrderPlan.textContent = "계획 생성";
     elements.buildOrderPlan.disabled = false;
-  }
-});
-elements.cancelOrderPlan.addEventListener("click", async () => {
-  elements.cancelOrderPlan.disabled = true;
-  elements.cancelOrderPlan.textContent = "취소 중";
-  showAccountAction("계획 생성 취소 요청 중", "working", "analysis");
-  try {
-    const response = await fetch("/api/operations/shadow-run/cancel", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "계획 생성을 취소하지 못했어요.");
-    elements.approvalStatus.textContent = "진행 중인 AI 결과를 폐기하고 작업을 정리하고 있어요.";
-    window.setTimeout(loadDashboard, 200);
-  } catch (error) {
-    showAccountAction(friendlyOperationError(error.message), "error", "analysis");
-    elements.cancelOrderPlan.disabled = false;
-    elements.cancelOrderPlan.textContent = "생성 취소";
-    window.setTimeout(loadDashboard, 200);
   }
 });
 elements.approvePortfolioChange.addEventListener("click", async () => {
