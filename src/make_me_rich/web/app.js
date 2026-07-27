@@ -39,6 +39,7 @@ const elements = {
   proposalCash: document.querySelector("#proposal-cash"),
   proposalAllocations: document.querySelector("#proposal-allocations"),
   aiPlanRequest: document.querySelector("#ai-plan-request"),
+  portfolioPlanSelect: document.querySelector("#portfolio-plan-select"),
   approvalStatus: document.querySelector("#approval-status"),
   buildOrderPlan: document.querySelector("#build-order-plan"),
   cancelOrderPlan: document.querySelector("#cancel-order-plan"),
@@ -166,6 +167,8 @@ let planWorkflowRetryCount = 0;
 let riskPolicyValues = {};
 let riskPolicyAppetite = "default";
 let riskPolicySaveTimer = null;
+let selectedPortfolioAnalysisId = null;
+let newestPortfolioAnalysisId = null;
 const riskPolicyFields = [
   { key: "max_position_weight", label: "한 종목 최대", type: "ratio", min: 0, max: 100, step: 0.5, unit: "%" },
   { key: "max_country_weight", label: "한 국가 최대", type: "ratio", min: 0, max: 100, step: 1, unit: "%" },
@@ -994,6 +997,59 @@ function isPlanContextStale(analysis, snapshot) {
   return !Number.isFinite(capturedAt) || Date.now() - capturedAt > 30 * 60 * 1000;
 }
 
+function portfolioPlanLabel(option, orders, latestAnalysisId) {
+  const analysis = option?.analysis;
+  const orderPlan = option?.order_plan;
+  const executionApproval = option?.execution_approval;
+  const planOrders = orderPlan
+    ? orders.filter((order) => order.order_plan_id === orderPlan.id)
+    : [];
+  const waiting = planOrders.filter((order) => order.state === "RISK_APPROVED").length;
+  const active = planOrders.filter((order) =>
+    ["SUBMITTING", "SUBMITTED", "PARTIALLY_FILLED", "CANCEL_REQUESTED", "UNKNOWN"].includes(order.state)
+  ).length;
+  const filled = planOrders.filter((order) => order.state === "FILLED").length;
+  const canceled = planOrders.filter((order) =>
+    ["CANCELED", "EXPIRED"].includes(order.state)
+  ).length;
+  let status = "분석 결과";
+  if (executionApproval && waiting) status = `승인됨 · 정규장 대기 ${waiting}건`;
+  else if (executionApproval && active) status = `승인됨 · 진행 중 ${active}건`;
+  else if (executionApproval && filled) status = `승인됨 · 체결 ${filled}건`;
+  else if (executionApproval && canceled) status = `이전 승인 · 취소 ${canceled}건`;
+  else if (executionApproval) status = "이전 승인 계획";
+  else if (option?.proposal_approval) status = "승인 저장됨";
+  else if (analysis?.id === latestAnalysisId) status = "새 계획 · 미승인";
+  else status = "이전 미승인 계획";
+  const createdAt = analysis?.created_at
+    ? new Date(analysis.created_at).toLocaleString("ko-KR")
+    : "";
+  return `계획 #${analysis?.id} · ${status}${createdAt ? ` · ${createdAt}` : ""}`;
+}
+
+function selectPortfolioPlan(options, latestAnalysis, orders) {
+  const latestId = Number(latestAnalysis?.id || 0) || null;
+  if (latestId && latestId !== newestPortfolioAnalysisId) {
+    selectedPortfolioAnalysisId = latestId;
+    newestPortfolioAnalysisId = latestId;
+  }
+  if (!options.some((option) => option.analysis?.id === selectedPortfolioAnalysisId)) {
+    selectedPortfolioAnalysisId = options[0]?.analysis?.id || latestId;
+  }
+  elements.portfolioPlanSelect.replaceChildren();
+  for (const option of options) {
+    const item = document.createElement("option");
+    item.value = String(option.analysis.id);
+    item.textContent = portfolioPlanLabel(option, orders, latestId);
+    item.selected = option.analysis.id === selectedPortfolioAnalysisId;
+    elements.portfolioPlanSelect.append(item);
+  }
+  elements.portfolioPlanSelect.disabled = options.length < 2;
+  return options.find(
+    (option) => option.analysis?.id === selectedPortfolioAnalysisId
+  ) || null;
+}
+
 function renderApproval(analysis, risk, approval, orderPlan, executionApproval, snapshot, operation, orders = []) {
   const workflowRunning = ["shadow-run", "automated-run"].includes(operation?.command)
     && operation.status === "running";
@@ -1299,10 +1355,17 @@ function renderOrderHistory(orders) {
   }
 }
 
-function renderOrderControl(control) {
+function renderOrderControl(control, selectedPlan, orders = []) {
   const enabled = Boolean(control?.orders_enabled);
   const unresolved = Number(control?.unresolved_order_count || 0);
   const open = Number(control?.open_order_count || 0);
+  const nonReplaceable = Number(
+    control?.non_replaceable_open_order_count ?? unresolved
+  );
+  const selectedOrderPlanId = selectedPlan?.order_plan?.id;
+  const replaceableFromAnotherPlan = orders.some((order) =>
+    order.state === "RISK_APPROVED" && order.order_plan_id !== selectedOrderPlanId
+  );
   elements.ordersEnabled.checked = enabled;
   elements.orderControlLabel.textContent = unresolved > 0
     ? `확인 필요 ${unresolved}건`
@@ -1312,7 +1375,16 @@ function renderOrderControl(control) {
     "paused",
     !enabled || open > 0,
   );
-  if (!enabled || open > 0) elements.approvePortfolioChange.disabled = true;
+  if (!enabled || nonReplaceable > 0) {
+    elements.approvePortfolioChange.disabled = true;
+  } else if (
+    replaceableFromAnotherPlan
+    && elements.approvePortfolioChange.dataset.analysisId
+    && !elements.approvePortfolioChange.disabled
+  ) {
+    elements.approvePortfolioChange.textContent = "대기 계획 교체 승인";
+    elements.approvalStatus.textContent += " 승인하면 기존 계획의 KIS 미전송 대기 주문은 취소되고 이 계획으로 교체됩니다.";
+  }
 }
 
 function renderRiskEvaluation(evaluation) {
@@ -1451,6 +1523,7 @@ async function loadDashboard() {
       historyResponse,
       analysisResponse,
       analysisHistoryResponse,
+      portfolioPlansResponse,
       auditResponse,
       healthResponse,
       riskResponse,
@@ -1458,9 +1531,6 @@ async function loadDashboard() {
       latestOperationResponse,
       operationHistoryResponse,
       scheduleResponse,
-      approvalResponse,
-      orderPlanResponse,
-      executionApprovalResponse,
       ordersResponse,
       orderControlResponse,
       riskPolicyResponse,
@@ -1469,6 +1539,7 @@ async function loadDashboard() {
       fetch("/api/snapshots?limit=20", { cache: "no-store" }),
       fetch("/api/analyses/latest", { cache: "no-store" }),
       fetch("/api/analyses?limit=20", { cache: "no-store" }),
+      fetch("/api/portfolio-plans?limit=20", { cache: "no-store" }),
       fetch("/api/audit?limit=50", { cache: "no-store" }),
       fetch("/api/health", { cache: "no-store" }),
       fetch("/api/risk/latest", { cache: "no-store" }),
@@ -1476,9 +1547,6 @@ async function loadDashboard() {
       fetch("/api/operations/latest", { cache: "no-store" }),
       fetch("/api/operations?limit=20", { cache: "no-store" }),
       fetch("/api/schedule", { cache: "no-store" }),
-      fetch("/api/approvals/latest", { cache: "no-store" }),
-      fetch("/api/order-plans/latest", { cache: "no-store" }),
-      fetch("/api/execution-approvals/latest", { cache: "no-store" }),
       fetch("/api/orders?limit=50", { cache: "no-store" }),
       fetch("/api/order-control", { cache: "no-store" }),
       fetch("/api/risk-policy", { cache: "no-store" }),
@@ -1488,6 +1556,7 @@ async function loadDashboard() {
       || !historyResponse.ok
       || !analysisResponse.ok
       || !analysisHistoryResponse.ok
+      || !portfolioPlansResponse.ok
       || !auditResponse.ok
       || !healthResponse.ok
       || !riskResponse.ok
@@ -1495,9 +1564,6 @@ async function loadDashboard() {
       || !latestOperationResponse.ok
       || !operationHistoryResponse.ok
       || !scheduleResponse.ok
-      || !approvalResponse.ok
-      || !orderPlanResponse.ok
-      || !executionApprovalResponse.ok
       || !ordersResponse.ok
       || !orderControlResponse.ok
       || !riskPolicyResponse.ok
@@ -1507,10 +1573,8 @@ async function loadDashboard() {
     const latest = await latestResponse.json();
     const history = await historyResponse.json();
     const analysis = await analysisResponse.json();
+    const portfolioPlans = await portfolioPlansResponse.json();
     const risk = await riskResponse.json();
-    const approval = await approvalResponse.json();
-    const orderPlan = await orderPlanResponse.json();
-    const executionApproval = await executionApprovalResponse.json();
     const orders = await ordersResponse.json();
     const orderControl = await orderControlResponse.json();
     const latestOperation = await latestOperationResponse.json();
@@ -1524,11 +1588,19 @@ async function loadDashboard() {
     renderSnapshot(latest);
     renderHistory(history);
     renderCharts(latest, history);
-    renderAnalysis(analysis);
+    const selectedPlan = selectPortfolioPlan(portfolioPlans, analysis, orders);
+    const selectedAnalysis = selectedPlan?.analysis || analysis;
+    const selectedRisk = selectedPlan?.risk || (
+      selectedAnalysis?.id === analysis?.id ? risk : null
+    );
+    const selectedApproval = selectedPlan?.proposal_approval || null;
+    const selectedOrderPlan = selectedPlan?.order_plan || null;
+    const selectedExecutionApproval = selectedPlan?.execution_approval || null;
+    renderAnalysis(selectedAnalysis);
     renderAnalysisHistory(await analysisHistoryResponse.json());
     renderAuditHistory(await auditResponse.json());
     renderHealth(await healthResponse.json());
-    renderRiskEvaluation(risk);
+    renderRiskEvaluation(selectedRisk);
     renderResearchContext(await researchResponse.json());
     renderOperations(
       latestOperation,
@@ -1538,18 +1610,18 @@ async function loadDashboard() {
     );
     renderSchedule(await scheduleResponse.json());
     renderApproval(
-      analysis,
-      risk,
-      approval,
-      orderPlan,
-      executionApproval,
+      selectedAnalysis,
+      selectedRisk,
+      selectedApproval,
+      selectedOrderPlan,
+      selectedExecutionApproval,
       latest,
       latestOperation,
       orders,
     );
-    renderOrderPlan(orderPlan, executionApproval, latest, orders);
+    renderOrderPlan(selectedOrderPlan, selectedExecutionApproval, latest, orders);
     renderOrderHistory(orders);
-    renderOrderControl(orderControl);
+    renderOrderControl(orderControl, selectedPlan, orders);
     if (planWorkflowRequested && ["failed", "canceled"].includes(latestOperation?.status)) {
       planWorkflowRequested = false;
       planWorkflowRetryCount = 0;
@@ -1822,7 +1894,7 @@ elements.approvePortfolioChange.addEventListener("click", async () => {
     const message = awaitingFx
       ? `계획 보관 완료 · ${funding}. 환전하고 계좌 동기화한 뒤 같은 계획을 다시 승인해 주세요.`
       : orderCount
-      ? `승인 완료 · 내부 주문 ${orderCount}건 생성 · 시장별 정규장 전송 대기`
+      ? `${Number(result.superseded_order_count || 0) > 0 ? `기존 미전송 주문 ${result.superseded_order_count}건 취소 · ` : ""}승인 완료 · 내부 주문 ${orderCount}건 생성 · 시장별 정규장 전송 대기`
       : "승인 완료 · 실행할 주문 없음";
     elements.approvePortfolioChange.textContent = "승인 완료";
     elements.approvalStatus.textContent = message;
@@ -1833,5 +1905,9 @@ elements.approvePortfolioChange.addEventListener("click", async () => {
     elements.approvePortfolioChange.textContent = "승인";
     elements.approvePortfolioChange.disabled = false;
   }
+});
+elements.portfolioPlanSelect.addEventListener("change", async () => {
+  selectedPortfolioAnalysisId = Number(elements.portfolioPlanSelect.value);
+  await loadDashboard();
 });
 loadDashboard();

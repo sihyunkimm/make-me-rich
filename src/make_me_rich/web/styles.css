@@ -434,6 +434,9 @@ main { padding-bottom: 48px; }
 .automation-settings #automation-status { margin-left: auto; text-align: right; }
 .proposal-approval p { max-width: 520px; margin: 0; text-align: right; line-height: 1.55; font-size: 0.76rem; }
 .proposal-approval .workflow-feedback { flex: 1 1 360px; max-width: 430px; }
+.plan-selection { display: grid; gap: 4px; min-width: min(320px, 100%); color: #334139; font-size: 0.76rem; }
+.plan-selection span { font-weight: 700; }
+.plan-selection select { min-height: 36px; padding: 6px 9px; border: 1px solid var(--border); border-radius: 7px; background: #fff; }
 .approval-buttons { display: flex; align-items: center; justify-content: center; gap: 10px; }
 .proposal-approval button { min-width: 122px; background: var(--green); border-color: var(--green); transition: transform 140ms ease, box-shadow 140ms ease, background 140ms ease; }
 .proposal-approval button:not(:disabled):hover { transform: translateY(-1px); box-shadow: 0 7px 16px rgba(23, 107, 69, 0.16); }
@@ -637,6 +640,7 @@ th:first-child, td:first-child { text-align: left; }
   .proposal-approval { align-items: stretch; flex-direction: column; }
   .proposal-approval p { max-width: none; text-align: left; }
   .proposal-approval .workflow-feedback { width: 100%; max-width: none; flex-basis: auto; }
+  .plan-selection { width: 100%; }
   .approval-buttons { justify-content: flex-end; }
 }
 

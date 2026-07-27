@@ -777,6 +777,55 @@ class SnapshotStore:
             raise ValueError("실행 승인할 주문이 없습니다.")
         timestamp = datetime.now(timezone.utc)
         with self._connect() as connection:
+            pending_rows = connection.execute(
+                """
+                SELECT id, order_plan_id
+                FROM broker_orders
+                WHERE state = 'RISK_APPROVED' AND order_plan_id != ?
+                ORDER BY id ASC
+                """,
+                (order_plan_id,),
+            ).fetchall()
+            if pending_rows:
+                connection.execute(
+                    """
+                    UPDATE broker_orders
+                    SET state = 'CANCELED'
+                    WHERE state = 'RISK_APPROVED' AND order_plan_id != ?
+                    """,
+                    (order_plan_id,),
+                )
+            blocking_row = connection.execute(
+                """
+                SELECT COUNT(*) AS count
+                FROM broker_orders
+                WHERE order_plan_id != ?
+                  AND state IN (
+                      'SUBMITTING', 'SUBMITTED', 'PARTIALLY_FILLED',
+                      'CANCEL_REQUESTED', 'UNKNOWN'
+                  )
+                """,
+                (order_plan_id,),
+            ).fetchone()
+            if int(blocking_row["count"]) > 0:
+                raise ValueError(
+                    "이미 KIS에 전송된 주문 또는 미확정 주문을 먼저 "
+                    "취소·확인해야 실행 승인할 수 있습니다."
+                )
+            for row in pending_rows:
+                self._insert_audit_event(
+                    connection,
+                    "order.state_changed",
+                    "broker_order",
+                    row["id"],
+                    {
+                        "from": "RISK_APPROVED",
+                        "to": "CANCELED",
+                        "reason": "superseded_by_order_plan",
+                        "replacement_order_plan_id": order_plan_id,
+                    },
+                    timestamp,
+                )
             try:
                 cursor = connection.execute(
                     """
@@ -869,6 +918,8 @@ class SnapshotStore:
             "updated_at": row["updated_at"],
             "unresolved_order_count": self.unresolved_order_count(),
             "open_order_count": self.open_order_count(),
+            "replaceable_pending_order_count": self.replaceable_pending_order_count(),
+            "non_replaceable_open_order_count": self.non_replaceable_open_order_count(),
         }
 
     def unresolved_order_count(self) -> int:
@@ -893,6 +944,33 @@ class SnapshotStore:
                 WHERE state IN (
                     'RISK_APPROVED', 'SUBMITTING', 'SUBMITTED',
                     'PARTIALLY_FILLED', 'CANCEL_REQUESTED', 'UNKNOWN'
+                )
+                """
+            ).fetchone()
+        return int(row["count"])
+
+    def replaceable_pending_order_count(self) -> int:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT COUNT(*) AS count
+                FROM broker_orders
+                WHERE state = 'RISK_APPROVED'
+                """
+            ).fetchone()
+        return int(row["count"])
+
+    def non_replaceable_open_order_count(self) -> int:
+        self.initialize()
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT COUNT(*) AS count
+                FROM broker_orders
+                WHERE state IN (
+                    'SUBMITTING', 'SUBMITTED', 'PARTIALLY_FILLED',
+                    'CANCEL_REQUESTED', 'UNKNOWN'
                 )
                 """
             ).fetchone()

@@ -497,6 +497,100 @@ class SnapshotStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "이미 실행 승인"):
             self.store.approve_execution(order_plan["id"], risk_id, orders)
 
+    def test_new_execution_approval_supersedes_only_unsubmitted_waiting_orders(self):
+        old_order_id = self._create_risk_approved_order("c" * 64)
+        snapshot_id = self.store.save_balance({"positions": [], "summary": []}, "paper")
+        analysis_id = self.store.save_analysis(
+            snapshot_id, "model", "new-response", {"decision": "review"}
+        )
+        risk_id = self.store.save_risk_evaluation("new-hash", {}, [])
+        proposal = self.store.approve_proposal(
+            analysis_id, risk_id, snapshot_id, {"allocations": []}
+        )
+        plan = self.store.save_order_plan(
+            proposal["id"],
+            snapshot_id,
+            {"status": "DRAFT", "orders": [], "blockers": []},
+        )
+        new_order = {
+            "idempotency_key": "d" * 64,
+            "symbol": "000660",
+            "market": "KRX",
+            "currency": "KRW",
+            "side": "BUY",
+            "quantity": 1,
+            "limit_price": "20000",
+            "reference_price": "20000",
+            "base_price": "20000",
+            "minimum_price": "19000",
+            "maximum_price": "21000",
+            "max_price_deviation_rate": 0.05,
+        }
+
+        self.store.approve_execution(plan["id"], risk_id, [new_order])
+
+        orders = {order["id"]: order for order in self.store.order_history()}
+        self.assertEqual("CANCELED", orders[old_order_id]["state"])
+        self.assertEqual(
+            ["RISK_APPROVED"],
+            [
+                order["state"]
+                for order in orders.values()
+                if order["order_plan_id"] == plan["id"]
+            ],
+        )
+        self.assertEqual(1, self.store.replaceable_pending_order_count())
+        self.assertEqual(0, self.store.non_replaceable_open_order_count())
+        replacement_event = next(
+            event
+            for event in self.store.audit_history()
+            if event["entity_id"] == old_order_id
+            and event["event_type"] == "order.state_changed"
+        )
+        self.assertEqual(
+            "superseded_by_order_plan", replacement_event["payload"]["reason"]
+        )
+
+    def test_new_execution_approval_does_not_replace_an_order_being_submitted(self):
+        old_order_id = self._create_risk_approved_order("e" * 64)
+        self.store.transition_order(old_order_id, "RISK_APPROVED", "SUBMITTING")
+        snapshot_id = self.store.save_balance({"positions": [], "summary": []}, "paper")
+        analysis_id = self.store.save_analysis(
+            snapshot_id, "model", "new-response", {"decision": "review"}
+        )
+        risk_id = self.store.save_risk_evaluation("new-hash", {}, [])
+        proposal = self.store.approve_proposal(
+            analysis_id, risk_id, snapshot_id, {"allocations": []}
+        )
+        plan = self.store.save_order_plan(
+            proposal["id"],
+            snapshot_id,
+            {"status": "DRAFT", "orders": [], "blockers": []},
+        )
+        new_order = {
+            "idempotency_key": "f" * 64,
+            "symbol": "000660",
+            "market": "KRX",
+            "currency": "KRW",
+            "side": "BUY",
+            "quantity": 1,
+            "limit_price": "20000",
+            "reference_price": "20000",
+            "base_price": "20000",
+            "minimum_price": "19000",
+            "maximum_price": "21000",
+            "max_price_deviation_rate": 0.05,
+        }
+
+        with self.assertRaisesRegex(ValueError, "KIS에 전송"):
+            self.store.approve_execution(plan["id"], risk_id, [new_order])
+
+        orders = self.store.order_history()
+        self.assertEqual("SUBMITTING", next(
+            order["state"] for order in orders if order["id"] == old_order_id
+        ))
+        self.assertIsNone(self.store.execution_approval_for_plan(plan["id"]))
+
     def test_stale_submitting_order_is_quarantined_as_unknown(self):
         order_id = self._create_risk_approved_order()
         self.store.transition_order(order_id, "RISK_APPROVED", "SUBMITTING")

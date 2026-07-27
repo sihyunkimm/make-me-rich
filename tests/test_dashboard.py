@@ -392,6 +392,28 @@ class DashboardHandlerTests(unittest.TestCase):
         self.assertIsNone(result["execution_approval"])
         handler.server.store.approve_execution.assert_not_called()
 
+    def test_combined_approval_replaces_only_unsubmitted_waiting_orders(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.store.order_submission_control.return_value = {
+            "orders_enabled": True,
+            "open_order_count": 2,
+            "replaceable_pending_order_count": 2,
+            "non_replaceable_open_order_count": 0,
+        }
+        handler.server.store.approval_for_analysis.return_value = {"id": 3}
+        handler.server.store.order_plan_for_approval.return_value = {
+            "id": 8,
+            "status": "DRAFT",
+        }
+        handler.server.store.execution_approval_for_plan.return_value = None
+        handler._approve_order_execution = Mock(return_value={"id": 9})
+
+        result = handler._approve_portfolio_change(11)
+
+        self.assertEqual(2, result["superseded_order_count"])
+        handler._approve_order_execution.assert_called_once_with(8)
+
     def test_shadow_run_route_starts_background_analysis(self):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.path = "/api/operations/shadow-run"
@@ -505,6 +527,48 @@ class DashboardHandlerTests(unittest.TestCase):
 
         handler.server.store.latest_order_plan.assert_called_once_with()
         handler._send_json.assert_called_once_with({"id": 5})
+
+    def test_portfolio_plan_route_returns_selectable_history(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.path = "/api/portfolio-plans?limit=7"
+        handler.server = Mock()
+        handler._portfolio_plan_options_payload = Mock(
+            return_value=[{"analysis": {"id": 8}}]
+        )
+        handler._send_json = Mock()
+
+        handler.do_GET()
+
+        handler._portfolio_plan_options_payload.assert_called_once_with(7)
+        handler._send_json.assert_called_once_with([{"analysis": {"id": 8}}])
+
+    def test_portfolio_plan_options_keep_approved_and_new_analysis(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.store.analysis_history.return_value = [
+            {"id": 8},
+            {"id": 7},
+        ]
+        handler.server.store.latest_risk_evaluation.return_value = {
+            "id": 12,
+            "plan": {"analysis_id": 8},
+        }
+        handler.server.store.approval_for_analysis.side_effect = [
+            None,
+            {"id": 3, "risk_evaluation_id": 10},
+        ]
+        handler.server.store.order_plan_for_approval.return_value = {"id": 5}
+        handler.server.store.execution_approval_for_plan.return_value = {"id": 6}
+        handler.server.store.get_risk_evaluation.return_value = {"id": 10}
+
+        options = handler._portfolio_plan_options_payload()
+
+        self.assertEqual([8, 7], [item["analysis"]["id"] for item in options])
+        self.assertIsNone(options[0]["proposal_approval"])
+        self.assertEqual(12, options[0]["risk"]["id"])
+        self.assertEqual(3, options[1]["proposal_approval"]["id"])
+        self.assertEqual(5, options[1]["order_plan"]["id"])
+        self.assertEqual(6, options[1]["execution_approval"]["id"])
 
     def test_latest_order_plan_revalidates_an_unexecuted_saved_plan(self):
         handler = DashboardHandler.__new__(DashboardHandler)

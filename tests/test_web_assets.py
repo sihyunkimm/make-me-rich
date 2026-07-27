@@ -23,6 +23,7 @@ class WebAssetTests(unittest.TestCase):
             "build-order-plan",
             "cancel-order-plan",
             "ai-plan-request",
+            "portfolio-plan-select",
             "approve-portfolio-change",
             "overseas-currency-details",
             "account-action-feedback",
@@ -68,6 +69,7 @@ class WebAssetTests(unittest.TestCase):
             "profit-rate",
             "build-order-plan",
             "cancel-order-plan",
+            "portfolio-plan-select",
             "approve-portfolio-change",
             "overseas-currency-details",
             "account-action-feedback",
@@ -115,6 +117,15 @@ class WebAssetTests(unittest.TestCase):
         self.assertIn("시장별 정규장 전송 대기", self.script)
         self.assertIn("RISK_APPROVED", self.script)
         self.assertIn("KIS 전송 전 취소됐습니다", self.script)
+
+    def test_plan_selector_keeps_approved_plan_and_allows_safe_replacement(self):
+        self.assertIn('fetch("/api/portfolio-plans?limit=20"', self.script)
+        self.assertIn("function selectPortfolioPlan(options, latestAnalysis, orders)", self.script)
+        self.assertIn('"새 계획 · 미승인"', self.script)
+        self.assertIn("승인됨 · 정규장 대기", self.script)
+        self.assertIn('"대기 계획 교체 승인"', self.script)
+        self.assertIn("KIS 미전송 대기 주문은 취소", self.script)
+        self.assertIn("result.superseded_order_count", self.script)
 
     def test_order_plan_button_uses_preview_endpoint(self):
         self.assertIn('fetch("/api/order-plans/preview"', self.script)

@@ -202,6 +202,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/order-plans/latest":
             self._send_json(self._latest_order_plan_payload())
             return
+        if parsed.path == "/api/portfolio-plans":
+            query = parse_qs(parsed.query)
+            try:
+                limit = int(query.get("limit", ["20"])[0])
+            except ValueError:
+                limit = 20
+            self._send_json(self._portfolio_plan_options_payload(limit))
+            return
         if parsed.path == "/api/execution-approvals/latest":
             self._send_json(self.server.store.latest_execution_approval())
             return
@@ -365,13 +373,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         control = self.server.store.order_submission_control()
         if not control["orders_enabled"]:
             raise ValueError("신규 주문이 중지되어 변경을 승인할 수 없습니다.")
-        if control.get(
-            "open_order_count", control.get("unresolved_order_count", 0)
-        ) > 0:
+        if self._non_replaceable_order_count(control) > 0:
             raise ValueError(
-                "진행 중인 주문 또는 미확정 주문을 먼저 취소·확인해야 "
+                "이미 KIS에 전송된 주문 또는 미확정 주문을 먼저 취소·확인해야 "
                 "변경을 승인할 수 있습니다."
             )
+        replaceable_order_count = int(
+            control.get("replaceable_pending_order_count", 0)
+        )
 
         approval = self.server.store.approval_for_analysis(analysis_id)
         if not approval:
@@ -383,15 +392,69 @@ class DashboardHandler(BaseHTTPRequestHandler):
         execution_approval = self.server.store.execution_approval_for_plan(
             order_plan["id"]
         )
+        execution_created = False
         if order_plan["status"] == "AWAITING_FX":
             order_plan = self._refresh_order_plan_funding(order_plan, approval)
         if order_plan["status"] == "DRAFT" and not execution_approval:
             execution_approval = self._approve_order_execution(order_plan["id"])
+            execution_created = True
         return {
             "proposal_approval": approval,
             "order_plan": order_plan,
             "execution_approval": execution_approval,
+            "superseded_order_count": (
+                replaceable_order_count if execution_created else 0
+            ),
         }
+
+    def _portfolio_plan_options_payload(
+        self, limit: int = 20
+    ) -> list[dict[str, object]]:
+        safe_limit = max(1, min(limit, 100))
+        latest_risk = self.server.store.latest_risk_evaluation()
+        options: list[dict[str, object]] = []
+        for analysis in self.server.store.analysis_history(safe_limit):
+            approval = self.server.store.approval_for_analysis(analysis["id"])
+            order_plan = (
+                self.server.store.order_plan_for_approval(approval["id"])
+                if approval
+                else None
+            )
+            execution_approval = (
+                self.server.store.execution_approval_for_plan(order_plan["id"])
+                if order_plan
+                else None
+            )
+            if approval:
+                risk = self.server.store.get_risk_evaluation(
+                    approval["risk_evaluation_id"]
+                )
+            else:
+                risk_plan = latest_risk.get("plan", {}) if latest_risk else {}
+                risk = (
+                    latest_risk
+                    if risk_plan.get("analysis_id") == analysis["id"]
+                    else None
+                )
+            options.append(
+                {
+                    "analysis": analysis,
+                    "risk": risk,
+                    "proposal_approval": approval,
+                    "order_plan": order_plan,
+                    "execution_approval": execution_approval,
+                }
+            )
+        return options
+
+    @staticmethod
+    def _non_replaceable_order_count(control: dict[str, object]) -> int:
+        explicit = control.get("non_replaceable_open_order_count")
+        if explicit is not None:
+            return int(explicit)
+        return int(
+            control.get("open_order_count", control.get("unresolved_order_count", 0))
+        )
 
     def _latest_order_plan_payload(self) -> dict[str, object] | None:
         order_plan = self.server.store.latest_order_plan()
@@ -530,7 +593,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "value": f"{APPROVAL_SNAPSHOT_MAX_AGE_MINUTES}분 이내, 구성 동일",
                 },
                 {"label": "제출 시간", "value": "시장별 평일 정규장"},
-                {"label": "중복 방지", "value": "진행·미확정 주문이 있으면 새 승인 차단"},
+                {
+                    "label": "계획 교체",
+                    "value": (
+                        "KIS 미전송 대기 주문만 새 계획 승인 시 취소·대체, "
+                        "전송·미확정 주문은 새 승인 차단"
+                    ),
+                },
                 {"label": "승인 전 검사", "value": "제안과 주문 계획 리스크 검사 필수"},
                 {"label": "AI 권한", "value": "리스크 정책 변경 불가"},
             ],
@@ -884,11 +953,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         control = self.server.store.order_submission_control()
         if not control["orders_enabled"]:
             raise ValueError("신규 주문이 중지되어 실행 승인할 수 없습니다.")
-        if control.get(
-            "open_order_count", control.get("unresolved_order_count", 0)
-        ) > 0:
+        if self._non_replaceable_order_count(control) > 0:
             raise ValueError(
-                "진행 중인 주문 또는 미확정 주문을 먼저 취소·확인해야 "
+                "이미 KIS에 전송된 주문 또는 미확정 주문을 먼저 취소·확인해야 "
                 "실행 승인할 수 있습니다."
             )
         order_plan = self.server.store.latest_order_plan()
