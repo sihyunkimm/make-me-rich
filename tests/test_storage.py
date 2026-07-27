@@ -541,6 +541,7 @@ class SnapshotStoreTests(unittest.TestCase):
         )
         self.assertEqual(1, self.store.replaceable_pending_order_count())
         self.assertEqual(0, self.store.non_replaceable_open_order_count())
+        self.assertEqual({plan["id"]}, self.store.active_order_plan_ids())
         replacement_event = next(
             event
             for event in self.store.audit_history()

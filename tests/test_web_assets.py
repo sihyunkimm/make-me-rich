@@ -127,6 +127,21 @@ class WebAssetTests(unittest.TestCase):
         self.assertIn("KIS 미전송 대기 주문은 취소", self.script)
         self.assertIn("result.superseded_order_count", self.script)
 
+    def test_expired_plan_is_not_presented_as_approvable_after_account_sync(self):
+        self.assertIn("승인 가능한 계획 없음 · 새 계획 생성 필요", self.script)
+        self.assertIn("다시 승인할 수 없습니다. 새 계획을 생성해 주세요", self.script)
+        self.assertIn("기존 계획은 계좌 기준 시간이 만료됐거나 이미 종료", self.script)
+        self.assertNotIn(
+            "보유 종목이 그대로면 이 목표 수량을 최신 잔고로 다시 계산해 승인",
+            self.script,
+        )
+        stale_branch = self.script[
+            self.script.index("if (isPlanContextStale(analysis, snapshot))"):
+            self.script.index("if (currentOrderPlan?.status === \"BLOCKED\")")
+        ]
+        self.assertNotIn("disabled = false", stale_branch)
+        self.assertNotIn("dataset.analysisId", stale_branch)
+
     def test_order_plan_button_uses_preview_endpoint(self):
         self.assertIn('fetch("/api/order-plans/preview"', self.script)
         self.assertIn('elements.buildOrderPlan.dataset.action = "refresh"', self.script)

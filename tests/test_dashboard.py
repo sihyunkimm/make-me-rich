@@ -173,6 +173,16 @@ class DashboardHandlerTests(unittest.TestCase):
                 snapshot, snapshot, "주문 계획"
             )
 
+    def test_stale_snapshot_requires_a_new_plan_after_sync(self):
+        snapshot = {
+            "captured_at": (
+                datetime.now(timezone.utc) - timedelta(minutes=31)
+            ).isoformat()
+        }
+
+        with self.assertRaisesRegex(ValueError, "다시 승인할 수 없으므로 새 주문 계획"):
+            DashboardHandler._ensure_snapshot_recent(snapshot)
+
     def test_latest_fx_balance_reuses_plan_when_holdings_are_unchanged(self):
         captured_at = datetime.now(timezone.utc).isoformat()
         positions = [
@@ -545,9 +555,19 @@ class DashboardHandlerTests(unittest.TestCase):
     def test_portfolio_plan_options_keep_approved_and_new_analysis(self):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.server = Mock()
+        fresh = datetime.now(timezone.utc).isoformat()
+        stale = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
         handler.server.store.analysis_history.return_value = [
-            {"id": 8},
-            {"id": 7},
+            {
+                "id": 8,
+                "snapshot_id": 18,
+                "result": {"proposal": {"status": "proposed"}},
+            },
+            {
+                "id": 7,
+                "snapshot_id": 17,
+                "result": {"proposal": {"status": "proposed"}},
+            },
         ]
         handler.server.store.latest_risk_evaluation.return_value = {
             "id": 12,
@@ -560,6 +580,11 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server.store.order_plan_for_approval.return_value = {"id": 5}
         handler.server.store.execution_approval_for_plan.return_value = {"id": 6}
         handler.server.store.get_risk_evaluation.return_value = {"id": 10}
+        handler.server.store.active_order_plan_ids.return_value = {5}
+        handler.server.store.get_snapshot.side_effect = [
+            {"captured_at": fresh},
+            {"captured_at": stale},
+        ]
 
         options = handler._portfolio_plan_options_payload()
 
@@ -569,6 +594,55 @@ class DashboardHandlerTests(unittest.TestCase):
         self.assertEqual(3, options[1]["proposal_approval"]["id"])
         self.assertEqual(5, options[1]["order_plan"]["id"])
         self.assertEqual(6, options[1]["execution_approval"]["id"])
+
+    def test_portfolio_plan_options_hide_stale_unapproved_analysis(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.store.analysis_history.return_value = [
+            {
+                "id": 8,
+                "snapshot_id": 18,
+                "result": {"proposal": {"status": "proposed"}},
+            }
+        ]
+        handler.server.store.latest_risk_evaluation.return_value = {
+            "id": 12,
+            "plan": {"analysis_id": 8},
+        }
+        handler.server.store.approval_for_analysis.return_value = None
+        handler.server.store.active_order_plan_ids.return_value = set()
+        handler.server.store.get_snapshot.return_value = {
+            "captured_at": (
+                datetime.now(timezone.utc) - timedelta(hours=1)
+            ).isoformat()
+        }
+
+        options = handler._portfolio_plan_options_payload()
+
+        self.assertEqual([], options)
+
+    def test_portfolio_plan_options_hide_completed_or_canceled_execution(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.store.analysis_history.return_value = [
+            {
+                "id": 7,
+                "snapshot_id": 17,
+                "result": {"proposal": {"status": "proposed"}},
+            }
+        ]
+        handler.server.store.latest_risk_evaluation.return_value = None
+        handler.server.store.active_order_plan_ids.return_value = set()
+        handler.server.store.approval_for_analysis.return_value = {
+            "id": 3,
+            "risk_evaluation_id": 10,
+        }
+        handler.server.store.order_plan_for_approval.return_value = {"id": 5}
+        handler.server.store.execution_approval_for_plan.return_value = {"id": 6}
+
+        options = handler._portfolio_plan_options_payload()
+
+        self.assertEqual([], options)
 
     def test_latest_order_plan_revalidates_an_unexecuted_saved_plan(self):
         handler = DashboardHandler.__new__(DashboardHandler)

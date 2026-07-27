@@ -949,6 +949,21 @@ class SnapshotStore:
             ).fetchone()
         return int(row["count"])
 
+    def active_order_plan_ids(self) -> set[int]:
+        self.initialize()
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT DISTINCT order_plan_id
+                FROM broker_orders
+                WHERE state IN (
+                    'RISK_APPROVED', 'SUBMITTING', 'SUBMITTED',
+                    'PARTIALLY_FILLED', 'CANCEL_REQUESTED', 'UNKNOWN'
+                )
+                """
+            ).fetchall()
+        return {int(row["order_plan_id"]) for row in rows}
+
     def replaceable_pending_order_count(self) -> int:
         self.initialize()
         with self._connect() as connection:

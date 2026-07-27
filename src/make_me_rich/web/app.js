@@ -1037,6 +1037,11 @@ function selectPortfolioPlan(options, latestAnalysis, orders) {
     selectedPortfolioAnalysisId = options[0]?.analysis?.id || latestId;
   }
   elements.portfolioPlanSelect.replaceChildren();
+  if (!options.length) {
+    const empty = document.createElement("option");
+    empty.textContent = "승인 가능한 계획 없음 · 새 계획 생성 필요";
+    elements.portfolioPlanSelect.append(empty);
+  }
   for (const option of options) {
     const item = document.createElement("option");
     item.value = String(option.analysis.id);
@@ -1123,9 +1128,7 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
     return;
   }
   if (isPlanContextStale(analysis, snapshot)) {
-    elements.approvalStatus.textContent = "계좌가 동기화되었습니다. 보유 종목이 그대로면 이 목표 수량을 최신 잔고로 다시 계산해 승인할 수 있습니다.";
-    elements.approvePortfolioChange.dataset.analysisId = String(analysis.id);
-    elements.approvePortfolioChange.disabled = false;
+    elements.approvalStatus.textContent = "이 계획의 계좌 기준 시간이 만료되어 다시 승인할 수 없습니다. 새 계획을 생성해 주세요.";
     return;
   }
   if (currentOrderPlan?.status === "BLOCKED") {
@@ -1589,7 +1592,7 @@ async function loadDashboard() {
     renderHistory(history);
     renderCharts(latest, history);
     const selectedPlan = selectPortfolioPlan(portfolioPlans, analysis, orders);
-    const selectedAnalysis = selectedPlan?.analysis || analysis;
+    const selectedAnalysis = selectedPlan?.analysis || null;
     const selectedRisk = selectedPlan?.risk || (
       selectedAnalysis?.id === analysis?.id ? risk : null
     );
@@ -1619,6 +1622,12 @@ async function loadDashboard() {
       latestOperation,
       orders,
     );
+    if (!selectedPlan && analysis) {
+      elements.analysisDecision.textContent = "새 계획 필요";
+      elements.analysisDecision.className = "decision review";
+      elements.analysisSummary.textContent = "기존 계획은 계좌 기준 시간이 만료됐거나 이미 종료되어 승인할 수 없습니다. 새 계획을 생성해 주세요.";
+      elements.approvalStatus.textContent = "승인 가능한 계획이 없습니다. 새 계획을 생성해 주세요.";
+    }
     renderOrderPlan(selectedOrderPlan, selectedExecutionApproval, latest, orders);
     renderOrderHistory(orders);
     renderOrderControl(orderControl, selectedPlan, orders);

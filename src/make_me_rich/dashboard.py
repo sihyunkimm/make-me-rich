@@ -412,8 +412,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
     ) -> list[dict[str, object]]:
         safe_limit = max(1, min(limit, 100))
         latest_risk = self.server.store.latest_risk_evaluation()
+        active_order_plan_ids = self.server.store.active_order_plan_ids()
         options: list[dict[str, object]] = []
         for analysis in self.server.store.analysis_history(safe_limit):
+            proposal = (analysis.get("result") or {}).get("proposal") or {}
+            if proposal.get("status") != "proposed":
+                continue
             approval = self.server.store.approval_for_analysis(analysis["id"])
             order_plan = (
                 self.server.store.order_plan_for_approval(approval["id"])
@@ -425,6 +429,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if order_plan
                 else None
             )
+            if (
+                execution_approval
+                and order_plan["id"] not in active_order_plan_ids
+            ):
+                continue
+            reference_snapshot = self.server.store.get_snapshot(
+                analysis["snapshot_id"]
+            )
+            reusable_waiting_plan = (
+                order_plan and order_plan.get("status") == "AWAITING_FX"
+            )
+            if (
+                not execution_approval
+                and not reusable_waiting_plan
+                and (
+                    order_plan and order_plan.get("status") == "BLOCKED"
+                    or not self._snapshot_is_recent(reference_snapshot)
+                )
+            ):
+                continue
             if approval:
                 risk = self.server.store.get_risk_evaluation(
                     approval["risk_evaluation_id"]
@@ -1083,16 +1107,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _ensure_snapshot_recent(snapshot: dict[str, object]) -> None:
-        captured_at = datetime.fromisoformat(str(snapshot["captured_at"])).astimezone(
-            timezone.utc
-        )
-        if datetime.now(timezone.utc) - captured_at > timedelta(
-            minutes=APPROVAL_SNAPSHOT_MAX_AGE_MINUTES
-        ):
+        if not DashboardHandler._snapshot_is_recent(snapshot):
             raise ValueError(
-                "계좌 정보가 오래되어 안전하게 승인할 수 없어요. "
-                "계좌를 다시 동기화해 주세요."
+                "이 계획의 계좌 기준 시간이 만료됐습니다. "
+                "이 계획은 다시 승인할 수 없으므로 새 주문 계획을 만들어 주세요."
             )
+
+    @staticmethod
+    def _snapshot_is_recent(snapshot: dict[str, object] | None) -> bool:
+        if not snapshot:
+            return False
+        try:
+            captured_at = datetime.fromisoformat(
+                str(snapshot["captured_at"])
+            ).astimezone(timezone.utc)
+        except (KeyError, TypeError, ValueError):
+            return False
+        return datetime.now(timezone.utc) - captured_at <= timedelta(
+            minutes=APPROVAL_SNAPSHOT_MAX_AGE_MINUTES
+        )
 
     @staticmethod
     def _holdings_signature(snapshot: dict[str, object]) -> tuple[object, ...]:
