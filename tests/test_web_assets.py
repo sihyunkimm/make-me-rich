@@ -90,7 +90,8 @@ class WebAssetTests(unittest.TestCase):
             "require_source_attribution",
         ):
             self.assertIn(f'key: "{key}"', self.script)
-        self.assertIn("고정 실행 조건", self.html)
+        self.assertIn("안전 조건 보기", self.html)
+        self.assertIn('<details class="fixed-constraints">', self.html)
         self.assertIn("fixed_constraints", self.script)
         self.assertNotRegex(
             self.script,
@@ -180,7 +181,6 @@ class WebAssetTests(unittest.TestCase):
 
     def test_order_plan_uses_plain_language_status(self):
         self.assertIn('blocked ? "주문 보류" : "주문 준비안"', self.script)
-        self.assertIn('payload.status === "DRAFT"', self.script)
         self.assertIn('placeholder="시간/일"', self.html)
         self.assertIn('"UNKNOWN", "REJECTED"', self.script)
         self.assertIn(
@@ -259,14 +259,27 @@ class WebAssetTests(unittest.TestCase):
         self.assertIn("유효한 계좌와 자료는 다음 생성 때 재사용", self.script)
         self.assertNotIn("config/schedule.toml 파일이 필요합니다", self.script)
 
-    def test_operation_history_names_completed_work(self):
-        self.assertIn("const commandLabels", self.script)
+    def test_default_screen_hides_operator_diagnostics(self):
+        for element_id in (
+            "operation-meta",
+            "operation-history",
+            "analysis-history",
+            "history",
+            "audit-history",
+        ):
+            self.assertNotIn(f'id="{element_id}"', self.html)
+        for endpoint in (
+            'fetch("/api/analyses?limit=20"',
+            'fetch("/api/audit?limit=50"',
+            'fetch("/api/operations?limit=20"',
+        ):
+            self.assertNotIn(endpoint, self.script)
+        self.assertNotIn("policy_hash", self.script)
+        self.assertNotIn("계획 #", self.script)
+        self.assertNotIn("승인 #", self.script)
+        self.assertNotIn("const commandLabels", self.script)
         self.assertIn("const completionLabels", self.script)
-        self.assertIn("commandLabels[operation.command]", self.script)
-        self.assertIn('operation.status === "completed"', self.script)
-        self.assertIn(
-            'history.filter((item) => item.command !== "monitor")', self.script
-        )
+        self.assertIn('evaluation.passed ? "통과" : "확인 필요"', self.script)
 
 
 if __name__ == "__main__":

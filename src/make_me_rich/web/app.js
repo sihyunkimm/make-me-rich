@@ -20,8 +20,6 @@ const elements = {
   overseasProfitLoss: document.querySelector("#overseas-profit-loss"),
   positions: document.querySelector("#positions"),
   emptyState: document.querySelector("#empty-state"),
-  history: document.querySelector("#history"),
-  historyCount: document.querySelector("#history-count"),
   syncAccount: document.querySelector("#sync-account"),
   syncFeedback: document.querySelector("#sync-feedback"),
   accountActionFeedback: document.querySelector("#account-action-feedback"),
@@ -52,19 +50,13 @@ const elements = {
   orderCount: document.querySelector("#order-count"),
   reconcileOrders: document.querySelector("#reconcile-orders"),
   orderSyncStatus: document.querySelector("#order-sync-status"),
-  analysisHistory: document.querySelector("#analysis-history"),
-  analysisHistoryCount: document.querySelector("#analysis-history-count"),
-  auditHistory: document.querySelector("#audit-history"),
-  auditCount: document.querySelector("#audit-count"),
   riskMeta: document.querySelector("#risk-meta"),
   riskStatus: document.querySelector("#risk-status"),
   riskViolations: document.querySelector("#risk-violations"),
   researchMeta: document.querySelector("#research-meta"),
   researchItems: document.querySelector("#research-items"),
-  operationMeta: document.querySelector("#operation-meta"),
   operationStatus: document.querySelector("#operation-status"),
   operationSummary: document.querySelector("#operation-summary"),
-  operationHistory: document.querySelector("#operation-history"),
   scheduleSummary: document.querySelector("#schedule-summary"),
   automationEnabled: document.querySelector("#automation-enabled"),
   automationIntervalValue: document.querySelector("#automation-interval-value"),
@@ -567,27 +559,6 @@ function renderPositions(snapshot) {
   }
 }
 
-function renderHistory(history) {
-  elements.history.replaceChildren();
-  elements.historyCount.textContent = `${history.length}건`;
-  for (const snapshot of history) {
-    const item = document.createElement("li");
-    const values = [
-      new Date(snapshot.captured_at).toLocaleString("ko-KR"),
-      `${snapshot.position_count}종목`,
-      money(snapshot.total_evaluation_amount),
-      money(snapshot.evaluation_profit_loss),
-    ];
-    for (const value of values) {
-      const span = document.createElement("span");
-      span.textContent = value;
-      item.append(span);
-    }
-    setProfitStyle(item.lastElementChild, snapshot.evaluation_profit_loss);
-    elements.history.append(item);
-  }
-}
-
 function renderSnapshot(snapshot) {
   if (!snapshot) {
     elements.environment.textContent = "NO DATA";
@@ -713,7 +684,7 @@ function renderHealth(health) {
   elements.statusLabel.textContent = label;
 }
 
-function renderOperations(latest, history, risk, analysis) {
+function renderOperations(latest, risk, analysis) {
   const statusLabels = {
     running: "진행 중",
     completed: "완료",
@@ -725,11 +696,6 @@ function renderOperations(latest, history, risk, analysis) {
     completed: "hold",
     failed: "blocked",
     canceled: "review",
-  };
-  const commandLabels = {
-    monitor: "주문 감시",
-    "shadow-run": "AI 주문 계획",
-    "automated-run": "자동 운용",
   };
   const completionLabels = {
     monitor: "주문 상태 확인을 마쳤어요.",
@@ -753,9 +719,7 @@ function renderOperations(latest, history, risk, analysis) {
     canceled: "취소됨",
   };
 
-  elements.operationHistory.replaceChildren();
   if (!latest) {
-    elements.operationMeta.textContent = "";
     elements.operationStatus.textContent = "실행 없음";
     elements.operationStatus.className = "decision";
     elements.operationSummary.textContent = "저장된 자동 운용 실행이 없습니다.";
@@ -775,7 +739,6 @@ function renderOperations(latest, history, risk, analysis) {
     operationPollTimer = null;
   }
 
-  elements.operationMeta.textContent = `${commandLabels[latest.command] || latest.command} #${latest.id} · ${new Date(latest.started_at).toLocaleString("ko-KR")}`;
   elements.operationStatus.textContent = statusLabels[latest.status] || latest.status.toUpperCase();
   elements.operationStatus.className = `decision ${statusClasses[latest.status] || ""}`;
   if (latest.status === "canceled") {
@@ -807,10 +770,6 @@ function renderOperations(latest, history, risk, analysis) {
       );
     }
   } else {
-    const references = [
-      latest.snapshot_id ? `스냅샷 #${latest.snapshot_id}` : null,
-      latest.analysis_id ? `분석 #${latest.analysis_id}` : null,
-    ].filter(Boolean);
     const completion = completionLabels[latest.command] || "작업을 마쳤어요.";
     const planCommand = ["shadow-run", "automated-run"].includes(latest.command);
     const matchingAnalysis = analysis?.id === latest.analysis_id ? analysis : null;
@@ -827,9 +786,7 @@ function renderOperations(latest, history, risk, analysis) {
         "analysis",
       );
     } else {
-      elements.operationSummary.textContent = references.length
-        ? `${completion} · ${references.join(" · ")}`
-        : completion;
+      elements.operationSummary.textContent = completion;
     }
     if (planCommand && proposalReady) {
       const matchingBlockedRisk = risk?.plan?.evaluation_scope === "proposal"
@@ -855,50 +812,11 @@ function renderOperations(latest, history, risk, analysis) {
     }
   }
 
-  for (const operation of history.filter((item) => item.command !== "monitor")) {
-    const item = document.createElement("li");
-    const started = new Date(operation.started_at);
-    const completed = operation.completed_at ? new Date(operation.completed_at) : null;
-    const elapsed = completed
-      ? `${Math.max(0, Math.round((completed - started) / 1000))}초`
-      : "진행 중";
-    const command = commandLabels[operation.command] || operation.command;
-    const completion = completionLabels[operation.command] || "작업을 마쳤어요.";
-    const detail = operation.error
-      ? friendlyOperationError(operation.error)
-      : operation.status === "completed"
-        ? completion
-      : [operation.snapshot_id ? `스냅샷 #${operation.snapshot_id}` : null, operation.analysis_id ? `분석 #${operation.analysis_id}` : null]
-        .filter(Boolean)
-        .join(" · ")
-      || stageLabels[operation.stage]
-      || operation.stage;
-    for (const value of [
-      started.toLocaleString("ko-KR"),
-      command,
-      statusLabels[operation.status] || operation.status.toUpperCase(),
-      elapsed,
-      detail,
-    ]) {
-      const span = document.createElement("span");
-      span.textContent = value;
-      item.append(span);
-    }
-    item.classList.add(operation.status);
-    elements.operationHistory.append(item);
-  }
 }
 
 function renderSchedule(schedule) {
   const settings = schedule || {};
   const policy = settings.provider_policy || {};
-  const automationRuntime = settings.runtime?.status || "not_started";
-  const automationRuntimeLabels = {
-    running: "백엔드 실행 중",
-    stopped: "백엔드 중지",
-    unresponsive: "백엔드 응답 없음",
-    not_started: "백엔드 시작 전",
-  };
   elements.automationEnabled.checked = Boolean(settings.enabled);
   elements.automationEnabled.disabled = policy.automatic_orders_allowed === false;
   elements.automationIntervalValue.value = settings.interval_value || "";
@@ -906,22 +824,10 @@ function renderSchedule(schedule) {
   const next = settings.next_run_at
     ? `다음 ${new Date(settings.next_run_at).toLocaleString("ko-KR")}`
     : "자동 운용 꺼짐";
-  elements.scheduleSummary.textContent = `${automationRuntimeLabels[automationRuntime] || automationRuntime} · ${next}`;
-  elements.automationStatus.textContent = policy.message || "";
-  return;
-  const weekdays = schedule.weekdays.length === 5
-    && schedule.weekdays.every((value, index) => value === index + 1)
-    ? "평일"
-    : schedule.weekdays.join(", ");
-  const runtimeLabels = {
-    running: "실행 중",
-    stopped: "중지됨",
-    unresponsive: "응답 없음",
-    not_started: "시작 안 됨",
-  };
-  const runtime = schedule.runtime?.status || "not_started";
-  const nextRun = schedule.runtime?.next_run_at || schedule.next_run_at;
-  elements.scheduleSummary.textContent = `${runtimeLabels[runtime] || runtime} · ${weekdays} ${schedule.times.join(", ")} · 다음 ${new Date(nextRun).toLocaleString("ko-KR")}`;
+  elements.scheduleSummary.textContent = next;
+  elements.automationStatus.textContent = policy.automatic_orders_allowed === false
+    ? policy.message || "자동 주문을 사용할 수 없습니다."
+    : "";
 }
 
 function renderList(container, items, mapItem = (item) => item) {
@@ -936,8 +842,8 @@ function renderList(container, items, mapItem = (item) => item) {
 function renderAnalysis(analysis) {
   if (!analysis) return;
   const result = analysis.result;
-  elements.analysisMeta.textContent = `${analysis.model} · ${new Date(analysis.created_at).toLocaleString("ko-KR")}`;
-  elements.analysisDecision.textContent = result.decision === "hold" ? "HOLD · 유지 결정" : "REVIEW · 변경 검토";
+  elements.analysisMeta.textContent = new Date(analysis.created_at).toLocaleString("ko-KR");
+  elements.analysisDecision.textContent = result.decision === "hold" ? "유지" : "변경 검토";
   elements.analysisDecision.className = `decision ${result.decision}`;
   elements.analysisSummary.textContent = result.summary;
   renderList(elements.analysisObservations, result.observations, (item) => `${item.title}: ${item.detail}`);
@@ -953,7 +859,7 @@ function renderProposal(proposal, decision) {
     const empty = document.createElement("li");
     empty.className = "proposal-empty";
     empty.textContent = decision === "hold"
-      ? "HOLD 결정이 완료되었습니다. 현재 배분을 유지하며 실행할 주문은 없습니다."
+      ? "현재 배분을 유지하며 실행할 주문은 없습니다."
       : "변경 검토 결정이 기록됐지만 실행할 목표 수량 제안은 없습니다.";
     elements.proposalAllocations.append(empty);
     return;
@@ -1023,7 +929,7 @@ function portfolioPlanLabel(option, orders, latestAnalysisId) {
   const createdAt = analysis?.created_at
     ? new Date(analysis.created_at).toLocaleString("ko-KR")
     : "";
-  return `계획 #${analysis?.id} · ${status}${createdAt ? ` · ${createdAt}` : ""}`;
+  return `${status}${createdAt ? ` · ${createdAt}` : ""}`;
 }
 
 function selectPortfolioPlan(options, latestAnalysis, orders) {
@@ -1074,7 +980,7 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
     elements.approvalStatus.textContent = !analysis
       ? "승인할 목표 포트폴리오 제안이 없습니다."
       : analysis.result.decision === "hold"
-        ? "HOLD 결정 완료 · 실행할 주문 없음"
+        ? "유지 결정 · 실행할 주문 없음"
         : "변경 검토 완료 · 실행할 목표 수량 제안 없음";
     return;
   }
@@ -1201,7 +1107,7 @@ function renderOrderPlan(orderPlan, executionApproval, snapshot, orders = []) {
       || Date.now() - snapshotCapturedAt > 30 * 60 * 1000);
   elements.orderPlanMeta.textContent = orderPlan.preview
     ? "승인 전 미리보기 · 저장되지 않음"
-    : `승인 #${orderPlan.approval_id} · ${new Date(orderPlan.created_at).toLocaleString("ko-KR")}`;
+    : new Date(orderPlan.created_at).toLocaleString("ko-KR");
   elements.orderPlanStatus.textContent = quantityPlanBlocked ? "새 수량 계획 필요" : awaitingFx ? "환전 대기" : stale ? "갱신 필요" : blocked ? "주문 보류" : "주문 준비안";
   elements.orderPlanStatus.className = `decision ${blocked || stale || awaitingFx ? "blocked" : "review"}`;
 
@@ -1263,42 +1169,6 @@ function renderOrderPlan(orderPlan, executionApproval, snapshot, orders = []) {
     return;
   }
   elements.executionApprovalStatus.textContent = "통합 승인을 완료하면 내부 주문이 생성됩니다. KIS 주문은 별도 제출입니다.";
-}
-
-function renderAnalysisHistory(history) {
-  elements.analysisHistory.replaceChildren();
-  elements.analysisHistoryCount.textContent = `${history.length}건`;
-  if (history.length === 0) {
-    const empty = document.createElement("li");
-    empty.className = "analysis-history-empty";
-    empty.textContent = "저장된 AI 판단이 없습니다.";
-    elements.analysisHistory.append(empty);
-    return;
-  }
-  for (const analysis of history) {
-    const item = document.createElement("li");
-    const result = analysis.result;
-    const decision = document.createElement("span");
-    decision.className = `decision ${result.decision}`;
-    decision.textContent = result.decision === "hold" ? "HOLD" : "REVIEW";
-    const confidence = Number(result.confidence);
-    const values = [
-      new Date(analysis.created_at).toLocaleString("ko-KR"),
-      decision,
-      Number.isFinite(confidence) ? `${number.format(confidence * 100)}%` : "-",
-      result.summary || "-",
-    ];
-    for (const value of values) {
-      if (value instanceof HTMLElement) {
-        item.append(value);
-      } else {
-        const span = document.createElement("span");
-        span.textContent = value;
-        item.append(span);
-      }
-    }
-    elements.analysisHistory.append(item);
-  }
 }
 
 function renderOrderHistory(orders) {
@@ -1392,8 +1262,8 @@ function renderRiskEvaluation(evaluation) {
   const scope = evaluation.plan?.evaluation_scope === "proposal"
     ? "제안 사전검사"
     : "주문 계획 검사";
-  elements.riskMeta.textContent = `${scope} · ${new Date(evaluation.created_at).toLocaleString("ko-KR")} · ${evaluation.policy_hash.slice(0, 8)}`;
-  elements.riskStatus.textContent = evaluation.passed ? "PASS" : "BLOCKED";
+  elements.riskMeta.textContent = `${scope} · ${new Date(evaluation.created_at).toLocaleString("ko-KR")}`;
+  elements.riskStatus.textContent = evaluation.passed ? "통과" : "확인 필요";
   elements.riskStatus.className = `decision ${evaluation.passed ? "hold" : "blocked"}`;
   const violations = evaluation.violations || [];
   if (violations.length === 0) {
@@ -1404,7 +1274,7 @@ function renderRiskEvaluation(evaluation) {
   }
   for (const violation of violations) {
     const item = document.createElement("li");
-    item.textContent = `${violation.code}: ${violation.message}`;
+    item.textContent = violation.message;
     elements.riskViolations.append(item);
   }
 }
@@ -1440,95 +1310,17 @@ function renderResearchContext(storedContext) {
   }
 }
 
-function renderAuditHistory(events) {
-  elements.auditHistory.replaceChildren();
-  elements.auditCount.textContent = `${events.length}건`;
-  if (events.length === 0) {
-    const empty = document.createElement("li");
-    empty.className = "audit-empty";
-    empty.textContent = "저장된 운용 기록이 없습니다.";
-    elements.auditHistory.append(empty);
-    return;
-  }
-
-  const labels = {
-    "account_snapshot.saved": "계좌 스냅샷",
-    "ai_analysis.saved": "AI 분석",
-    "risk_evaluation.completed": "리스크 검사",
-    "proposal.approved": "포트폴리오 제안 승인",
-    "order_plan.created": "주문 초안 생성",
-    "order_execution.approved": "주문 실행 승인",
-    "order.created": "내부 주문 생성",
-    "order.price_checked": "AI 허용 가격 확인",
-    "order.state_changed": "주문 상태 변경",
-    "order.reconciled": "체결 대조",
-    "order_submission.enabled": "신규 주문 허용",
-    "order_submission.disabled": "신규 주문 중지",
-    "research_context.saved": "연구 데이터",
-  };
-  for (const event of events) {
-    const item = document.createElement("li");
-    const payload = event.payload || {};
-    let detail;
-    if (event.event_type === "ai_analysis.saved") {
-      detail = `${String(payload.decision || "-").toUpperCase()} · 신뢰도 ${number.format(Number(payload.confidence || 0) * 100)}%`;
-    } else if (event.event_type === "risk_evaluation.completed") {
-      detail = payload.passed ? "PASS" : `BLOCKED · ${(payload.violation_codes || []).length}건`;
-    } else if (event.event_type === "proposal.approved") {
-      detail = `분석 #${payload.analysis_id} · 리스크 검사 #${payload.risk_evaluation_id}`;
-    } else if (event.event_type === "order_plan.created") {
-      const status = payload.status === "DRAFT"
-        ? "주문 준비안"
-        : payload.status === "BLOCKED" ? "주문 보류" : payload.status;
-      detail = `승인 #${payload.approval_id} · ${status} · ${payload.order_count}건`;
-    } else if (event.event_type === "order_execution.approved") {
-      detail = `주문 초안 #${payload.order_plan_id} · 리스크 검사 #${payload.risk_evaluation_id}`;
-    } else if (event.event_type === "order.created") {
-      detail = `${payload.symbol} · ${payload.side} · ${payload.state}`;
-    } else if (event.event_type === "order.price_checked") {
-      detail = payload.status === "ALLOWED"
-        ? `허용 · ${payload.current_price || "-"}`
-        : `대기 · ${payload.reason || "허용 범위 밖"}`;
-    } else if (event.event_type === "order.state_changed") {
-      detail = `${payload.from} → ${payload.to}`;
-    } else if (event.event_type === "order.reconciled") {
-      detail = `${payload.from} → ${payload.to} · ${quantity(payload.filled_quantity)}`;
-    } else if (event.event_type.startsWith("order_submission.")) {
-      detail = payload.orders_enabled ? "주문 제출 경로 활성화" : "주문 제출 경로 차단";
-    } else if (event.event_type === "research_context.saved") {
-      detail = `${payload.item_count || 0}건 · ${(payload.categories || []).join(", ")}`;
-    } else {
-      detail = `${payload.position_count || 0}종목 · ${payload.environment === "paper" ? "모의" : "실전"}`;
-    }
-    const values = [
-      new Date(event.created_at).toLocaleString("ko-KR"),
-      labels[event.event_type] || event.event_type,
-      `#${event.entity_id}`,
-      detail,
-    ];
-    for (const value of values) {
-      const span = document.createElement("span");
-      span.textContent = value;
-      item.append(span);
-    }
-    elements.auditHistory.append(item);
-  }
-}
-
 async function loadDashboard() {
   try {
     const [
       latestResponse,
       historyResponse,
       analysisResponse,
-      analysisHistoryResponse,
       portfolioPlansResponse,
-      auditResponse,
       healthResponse,
       riskResponse,
       researchResponse,
       latestOperationResponse,
-      operationHistoryResponse,
       scheduleResponse,
       ordersResponse,
       orderControlResponse,
@@ -1537,14 +1329,11 @@ async function loadDashboard() {
       fetch("/api/snapshots/latest", { cache: "no-store" }),
       fetch("/api/snapshots?limit=20", { cache: "no-store" }),
       fetch("/api/analyses/latest", { cache: "no-store" }),
-      fetch("/api/analyses?limit=20", { cache: "no-store" }),
       fetch("/api/portfolio-plans?limit=20", { cache: "no-store" }),
-      fetch("/api/audit?limit=50", { cache: "no-store" }),
       fetch("/api/health", { cache: "no-store" }),
       fetch("/api/risk/latest", { cache: "no-store" }),
       fetch("/api/research/latest", { cache: "no-store" }),
       fetch("/api/operations/latest", { cache: "no-store" }),
-      fetch("/api/operations?limit=20", { cache: "no-store" }),
       fetch("/api/schedule", { cache: "no-store" }),
       fetch("/api/orders?limit=50", { cache: "no-store" }),
       fetch("/api/order-control", { cache: "no-store" }),
@@ -1554,14 +1343,11 @@ async function loadDashboard() {
       !latestResponse.ok
       || !historyResponse.ok
       || !analysisResponse.ok
-      || !analysisHistoryResponse.ok
       || !portfolioPlansResponse.ok
-      || !auditResponse.ok
       || !healthResponse.ok
       || !riskResponse.ok
       || !researchResponse.ok
       || !latestOperationResponse.ok
-      || !operationHistoryResponse.ok
       || !scheduleResponse.ok
       || !ordersResponse.ok
       || !orderControlResponse.ok
@@ -1581,11 +1367,7 @@ async function loadDashboard() {
     if (elements.riskPolicyStatus.dataset.state !== "saving") {
       renderRiskPolicy(riskPolicy);
     }
-    if (!elements.riskPolicyStatus.dataset.state) {
-      setRiskPolicyStatus("이전 설정 사용 중", "");
-    }
     renderSnapshot(latest);
-    renderHistory(history);
     renderCharts(latest, history);
     const selectedPlan = selectPortfolioPlan(portfolioPlans, analysis, orders);
     const selectedAnalysis = selectedPlan?.analysis || null;
@@ -1596,14 +1378,11 @@ async function loadDashboard() {
     const selectedOrderPlan = selectedPlan?.order_plan || null;
     const selectedExecutionApproval = selectedPlan?.execution_approval || null;
     renderAnalysis(selectedAnalysis);
-    renderAnalysisHistory(await analysisHistoryResponse.json());
-    renderAuditHistory(await auditResponse.json());
     renderHealth(await healthResponse.json());
     renderRiskEvaluation(selectedRisk);
     renderResearchContext(await researchResponse.json());
     renderOperations(
       latestOperation,
-      await operationHistoryResponse.json(),
       risk,
       analysis,
     );

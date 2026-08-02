@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Make Me Rich</title>
-  <link rel="stylesheet" href="/styles.css?v=24">
+  <link rel="stylesheet" href="/styles.css?v=25">
 </head>
 <body>
   <header class="topbar">
@@ -67,7 +67,6 @@
       <article class="dashboard-panel allocation-panel">
         <div class="panel-heading">
           <div>
-            <p class="eyebrow">ALLOCATION</p>
             <h2>계좌 자산 구성</h2>
           </div>
           <span class="muted">원화 기준</span>
@@ -79,7 +78,6 @@
       <article class="dashboard-panel trend-panel">
         <div class="panel-heading">
           <div>
-            <p class="eyebrow">ASSET TREND</p>
             <h2>총자산 변동 추이</h2>
           </div>
           <span id="trend-summary" class="muted">수집 이력 없음</span>
@@ -90,26 +88,24 @@
       <article class="dashboard-panel risk-policy-panel" aria-labelledby="risk-policy-title">
         <div class="panel-heading">
           <div>
-            <p class="eyebrow">PLAN VARIABLES</p>
             <h2 id="risk-policy-title">계획 변수</h2>
           </div>
-          <span id="risk-policy-status" class="muted" role="status">이전 설정을 불러오는 중</span>
+          <span id="risk-policy-status" class="muted" role="status"></span>
         </div>
         <label class="risk-appetite-control">
           <span>투자 성향</span>
           <select id="risk-appetite"></select>
         </label>
         <div id="risk-policy-controls" class="risk-policy-controls"></div>
-        <div class="fixed-constraints">
-          <h3>고정 실행 조건</h3>
+        <details class="fixed-constraints">
+          <summary>안전 조건 보기</summary>
           <dl id="fixed-constraint-list"></dl>
-        </div>
+        </details>
       </article>
 
       <section class="dashboard-panel action-panel">
         <div class="panel-heading">
           <div>
-            <p class="eyebrow">TODAY'S ACTION</p>
             <h2>오늘의 결정과 주문</h2>
           </div>
           <span id="analysis-meta" class="muted"></span>
@@ -178,11 +174,7 @@
     <section class="workspace operation-section">
       <div class="section-heading">
         <div>
-          <p class="eyebrow">AUTOMATION RUNS</p>
           <h2>자동 운용 상태</h2>
-        </div>
-        <div class="section-actions">
-          <span id="operation-meta" class="muted"></span>
         </div>
       </div>
       <div class="automation-settings" aria-label="자동 운용 주기">
@@ -201,13 +193,11 @@
           <p id="schedule-summary" class="muted">스케줄 설정을 확인하고 있습니다.</p>
         </div>
       </div>
-      <ol id="operation-history" class="operation-history"></ol>
     </section>
 
     <section class="workspace analysis-section">
       <div class="section-heading">
         <div>
-          <p class="eyebrow">ANALYSIS DETAIL</p>
           <h2>AI 판단 근거</h2>
         </div>
       </div>
@@ -229,21 +219,9 @@
       </div>
     </section>
 
-    <section class="workspace analysis-history-section">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">DECISION HISTORY</p>
-          <h2>AI 판단 이력</h2>
-        </div>
-        <span id="analysis-history-count" class="muted"></span>
-      </div>
-      <ol id="analysis-history" class="analysis-history"></ol>
-    </section>
-
     <section class="workspace orders-section">
       <div class="section-heading">
         <div>
-          <p class="eyebrow">ORDER TIMELINE</p>
           <h2>주문 상태</h2>
         </div>
         <div class="section-actions">
@@ -258,7 +236,6 @@
     <section class="workspace research-section">
       <div class="section-heading">
         <div>
-          <p class="eyebrow">RESEARCH CONTEXT</p>
           <h2>분석 데이터 출처</h2>
         </div>
         <span id="research-meta" class="muted"></span>
@@ -269,7 +246,6 @@
     <section class="workspace">
       <div class="section-heading">
         <div>
-          <p class="eyebrow">POSITIONS</p>
           <h2>보유 자산</h2>
         </div>
       </div>
@@ -296,29 +272,8 @@
       </div>
     </section>
 
-    <section class="workspace history-section">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">HISTORY</p>
-          <h2>수집 이력</h2>
-        </div>
-        <span id="history-count" class="muted"></span>
-      </div>
-      <ol id="history" class="history"></ol>
-    </section>
-
-    <section class="workspace audit-section">
-      <div class="section-heading">
-        <div>
-          <p class="eyebrow">AUDIT LOG</p>
-          <h2>운용 기록</h2>
-        </div>
-        <span id="audit-count" class="muted"></span>
-      </div>
-      <ol id="audit-history" class="audit-history"></ol>
-    </section>
   </main>
 
-  <script src="/app.js?v=34"></script>
+  <script src="/app.js?v=35"></script>
 </body>
 </html>
