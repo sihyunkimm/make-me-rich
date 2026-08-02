@@ -413,12 +413,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
         safe_limit = max(1, min(limit, 100))
         latest_risk = self.server.store.latest_risk_evaluation()
         active_order_plan_ids = self.server.store.active_order_plan_ids()
+        completed_plan_analysis_ids = (
+            self.server.store.completed_plan_analysis_ids()
+        )
         options: list[dict[str, object]] = []
         for analysis in self.server.store.analysis_history(safe_limit):
             proposal = (analysis.get("result") or {}).get("proposal") or {}
             if proposal.get("status") != "proposed":
                 continue
             approval = self.server.store.approval_for_analysis(analysis["id"])
+            if (
+                not approval
+                and analysis["id"] not in completed_plan_analysis_ids
+            ):
+                continue
             order_plan = (
                 self.server.store.order_plan_for_approval(approval["id"])
                 if approval

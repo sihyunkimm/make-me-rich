@@ -573,6 +573,7 @@ class DashboardHandlerTests(unittest.TestCase):
             "id": 12,
             "plan": {"analysis_id": 8},
         }
+        handler.server.store.completed_plan_analysis_ids.return_value = {8}
         handler.server.store.approval_for_analysis.side_effect = [
             None,
             {"id": 3, "risk_evaluation_id": 10},
@@ -609,6 +610,7 @@ class DashboardHandlerTests(unittest.TestCase):
             "id": 12,
             "plan": {"analysis_id": 8},
         }
+        handler.server.store.completed_plan_analysis_ids.return_value = {8}
         handler.server.store.approval_for_analysis.return_value = None
         handler.server.store.active_order_plan_ids.return_value = set()
         handler.server.store.get_snapshot.return_value = {
@@ -620,6 +622,35 @@ class DashboardHandlerTests(unittest.TestCase):
         options = handler._portfolio_plan_options_payload()
 
         self.assertEqual([], options)
+
+    def test_portfolio_plan_options_hide_intermediate_revision(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        fresh = datetime.now(timezone.utc).isoformat()
+        handler.server.store.analysis_history.return_value = [
+            {
+                "id": 178,
+                "snapshot_id": 108,
+                "result": {"proposal": {"status": "proposed"}},
+            },
+            {
+                "id": 177,
+                "snapshot_id": 108,
+                "result": {"proposal": {"status": "proposed"}},
+            },
+        ]
+        handler.server.store.latest_risk_evaluation.return_value = {
+            "id": 56,
+            "plan": {"analysis_id": 178},
+        }
+        handler.server.store.completed_plan_analysis_ids.return_value = {178}
+        handler.server.store.active_order_plan_ids.return_value = set()
+        handler.server.store.approval_for_analysis.return_value = None
+        handler.server.store.get_snapshot.return_value = {"captured_at": fresh}
+
+        options = handler._portfolio_plan_options_payload()
+
+        self.assertEqual([178], [item["analysis"]["id"] for item in options])
 
     def test_portfolio_plan_options_hide_completed_or_canceled_execution(self):
         handler = DashboardHandler.__new__(DashboardHandler)

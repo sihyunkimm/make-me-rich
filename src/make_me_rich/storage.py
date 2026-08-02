@@ -1438,6 +1438,20 @@ class SnapshotStore:
             ).fetchall()
         return [self._row_to_operation(row) for row in rows]
 
+    def completed_plan_analysis_ids(self) -> set[int]:
+        self.initialize()
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT DISTINCT analysis_id
+                FROM operation_runs
+                WHERE status = 'completed'
+                  AND command IN ('shadow-run', 'automated-run')
+                  AND analysis_id IS NOT NULL
+                """
+            ).fetchall()
+        return {int(row["analysis_id"]) for row in rows}
+
     def save_scheduler_status(
         self,
         status: str,

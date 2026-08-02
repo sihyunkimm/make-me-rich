@@ -779,6 +779,31 @@ class SnapshotStoreTests(unittest.TestCase):
         self.assertEqual(analysis_id, run["analysis_id"])
         self.assertIsNotNone(run["completed_at"])
 
+    def test_completed_plan_analysis_ids_exclude_intermediate_revisions(self):
+        snapshot_id = self.store.save_balance(
+            {"positions": [], "summary": []}, "paper"
+        )
+        intermediate_id = self.store.save_analysis(
+            snapshot_id, "model", "intermediate", {"decision": "rebalance"}
+        )
+        final_id = self.store.save_analysis(
+            snapshot_id, "model", "final", {"decision": "rebalance"}
+        )
+        completed_id = self.store.start_operation("shadow-run")
+        self.store.update_operation(
+            completed_id, "risk_checking", analysis_id=intermediate_id
+        )
+        self.store.complete_operation(completed_id, analysis_id=final_id)
+        canceled_id = self.store.start_operation("automated-run")
+        self.store.update_operation(
+            canceled_id, "risk_checking", analysis_id=intermediate_id
+        )
+        self.store.cancel_operation(canceled_id)
+
+        analysis_ids = self.store.completed_plan_analysis_ids()
+
+        self.assertEqual({final_id}, analysis_ids)
+
     def test_operation_run_tracks_failure(self):
         run_id = self.store.start_operation("shadow-run")
 
