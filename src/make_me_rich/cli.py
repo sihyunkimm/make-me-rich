@@ -174,6 +174,7 @@ def _planning_quote_positions(
         str(item.get("symbol") or "")
         for item in [
             *OllamaClient._position_target_constraints(user_request, by_symbol),
+            *OllamaClient._position_weight_limit_constraints(user_request, by_symbol),
             *OllamaClient._position_quantity_constraints(user_request, by_symbol),
         ]
         if item.get("symbol")

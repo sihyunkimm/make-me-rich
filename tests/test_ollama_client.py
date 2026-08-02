@@ -886,6 +886,77 @@ class OllamaClientTests(unittest.TestCase):
             ),
         )
 
+    def test_named_maximum_weight_is_not_parsed_as_an_exact_target(self):
+        positions = {
+            "AAPL": {"pdno": "AAPL", "prdt_name": "Apple"},
+            "MSFT": {"pdno": "MSFT", "prdt_name": "Microsoft"},
+        }
+
+        self.assertEqual(
+            [],
+            self.client._position_target_constraints(
+                "AAPL은 최대 10%로 제한해.",
+                positions,
+            ),
+        )
+        self.assertEqual(
+            [
+                {"symbol": "AAPL", "max_weight": 0.1},
+                {"symbol": "MSFT", "max_weight": 0.1},
+            ],
+            self.client._position_weight_limit_constraints(
+                "AAPL과 MSFT를 각각 최대 10%로 제한해.",
+                positions,
+            ),
+        )
+
+    def test_named_maximum_weight_caps_and_validates_quantity(self):
+        result = {
+            "proposal": {
+                "status": "proposed",
+                "allocations": [
+                    {
+                        "symbol": "AAPL",
+                        "target_quantity": 5,
+                        "rationale": "미국 주식",
+                    }
+                ],
+            }
+        }
+        snapshot = {
+            "total_evaluation_amount": "1000",
+            "positions": [
+                {
+                    "pdno": "AAPL",
+                    "market": "NASD",
+                    "currency": "USD",
+                    "market_data": {"base_price": "40"},
+                }
+            ],
+        }
+        constraints = {
+            "max_symbol_weights": [{"symbol": "AAPL", "max_weight": 0.1}]
+        }
+
+        with self.assertRaisesRegex(OllamaApiError, "사용자 지정 상한"):
+            self.client._validate_user_request_constraints(
+                result["proposal"],
+                snapshot,
+                constraints,
+            )
+
+        self.client._apply_requested_max_symbol_weights(
+            result,
+            snapshot,
+            constraints,
+        )
+        self.client._validate_user_request_constraints(
+            result["proposal"],
+            snapshot,
+            constraints,
+        )
+        self.assertEqual(2, result["proposal"]["allocations"][0]["target_quantity"])
+
     def test_requested_share_quantities_are_applied_and_validated(self):
         result = {
             "proposal": {

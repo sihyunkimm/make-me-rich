@@ -263,12 +263,18 @@ class OllamaClient:
             normalized_user_request,
             allowed_positions,
         )
+        position_weight_limits = self._position_weight_limit_constraints(
+            normalized_user_request,
+            allowed_positions,
+        )
         quantity_targets = self._position_quantity_constraints(
             normalized_user_request,
             allowed_positions,
         )
         if position_targets:
             user_request_constraints["target_symbols"] = position_targets
+        if position_weight_limits:
+            user_request_constraints["max_symbol_weights"] = position_weight_limits
         if quantity_targets:
             user_request_constraints["target_quantities"] = quantity_targets
         if (
@@ -628,6 +634,11 @@ class OllamaClient:
             user_request_constraints,
         )
         self._normalize_proposal_quantities(result, snapshot, risk_constraints)
+        self._apply_requested_max_symbol_weights(
+            result,
+            snapshot,
+            user_request_constraints,
+        )
         self._apply_requested_target_quantities(
             result,
             snapshot,
@@ -807,6 +818,12 @@ class OllamaClient:
                 )
                 if match:
                     between = match.group("between").lower()
+                    following = text[match.end() : match.end() + 8]
+                    if any(
+                        keyword in between or keyword in following
+                        for keyword in ("최대", "이하", "한도", "at most")
+                    ):
+                        continue
                     if re.search(r"\d+\s*주", between):
                         continue
                     if "현금" in between or "cash" in between:
@@ -836,6 +853,64 @@ class OllamaClient:
                     break
             if weight is not None:
                 targets.append({"symbol": symbol, "target_weight": weight})
+        return targets
+
+    @staticmethod
+    def _position_weight_limit_constraints(
+        user_request: str,
+        allowed_positions: dict[str, dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        text = " ".join(str(user_request or "").lower().split())
+        targets = []
+        known_aliases = {
+            alias
+            for symbol, position in allowed_positions.items()
+            for alias in (
+                str(symbol or "").strip().lower(),
+                str(position.get("prdt_name") or "").strip().lower(),
+            )
+            if len(alias) >= 2
+        }
+        for symbol, position in sorted(allowed_positions.items()):
+            aliases = {
+                str(symbol or "").strip().lower(),
+                str(position.get("prdt_name") or "").strip().lower(),
+            }
+            maximum = None
+            for alias in sorted(aliases, key=len, reverse=True):
+                if len(alias) < 2:
+                    continue
+                match = re.search(
+                    rf"(?<![0-9a-z]){re.escape(alias)}(?![0-9a-z])"
+                    rf"(?P<between>.{{0,40}}?){_PERCENT_PATTERN.pattern}"
+                    r"(?P<suffix>\s*(?:이하|한도))?",
+                    text,
+                    re.IGNORECASE,
+                )
+                if not match:
+                    continue
+                between = match.group("between").lower()
+                suffix = str(match.group("suffix") or "").lower()
+                if not any(
+                    keyword in between or keyword in suffix
+                    for keyword in ("최대", "이하", "한도", "at most")
+                ):
+                    continue
+                if "현금" in between or "cash" in between:
+                    continue
+                crosses_other_alias = any(
+                    other_alias not in aliases and other_alias in between
+                    for other_alias in known_aliases
+                )
+                shared_limit = any(
+                    keyword in between for keyword in ("각각", "모두", "전부")
+                )
+                if crosses_other_alias and not shared_limit:
+                    continue
+                maximum = float(match.group(2)) / 100
+                break
+            if maximum is not None:
+                targets.append({"symbol": symbol, "max_weight": maximum})
         return targets
 
     @staticmethod
@@ -1459,6 +1534,75 @@ class OllamaClient:
                 max_individual_stock_weight=individual_cap,
                 restrict_additions_to_targets=targets_cover_portfolio,
             )
+
+    @staticmethod
+    def _apply_requested_max_symbol_weights(
+        result: Any,
+        snapshot: dict[str, Any],
+        constraints: dict[str, Any],
+    ) -> None:
+        limits = constraints.get("max_symbol_weights") or []
+        if not limits or not isinstance(result, dict):
+            return
+        proposal = result.get("proposal")
+        allocations = proposal.get("allocations") if isinstance(proposal, dict) else None
+        if not isinstance(allocations, list):
+            return
+        try:
+            total_value = float(snapshot.get("total_evaluation_amount") or 0)
+        except (TypeError, ValueError):
+            return
+        if total_value <= 0:
+            return
+        positions = {
+            str(position.get("pdno") or ""): position
+            for position in snapshot.get("positions") or []
+        }
+        allocations_by_symbol = {
+            str(allocation.get("symbol") or ""): allocation
+            for allocation in allocations
+            if isinstance(allocation, dict)
+        }
+        for limit in limits:
+            symbol = str(limit.get("symbol") or "")
+            maximum = limit.get("max_weight")
+            allocation = allocations_by_symbol.get(symbol)
+            position = positions.get(symbol)
+            if (
+                allocation is None
+                or position is None
+                or isinstance(maximum, bool)
+                or not isinstance(maximum, (int, float))
+            ):
+                continue
+            market_data = position.get("market_data") or {}
+            raw_price = (
+                market_data.get("price")
+                if str(position.get("currency") or "KRW") == "KRW"
+                else market_data.get("base_price")
+            )
+            try:
+                price = float(raw_price or 0)
+            except (TypeError, ValueError):
+                continue
+            if price <= 0:
+                continue
+            maximum_quantity = math.floor(
+                total_value * max(0.0, float(maximum)) / price
+            )
+            current_target = allocation.get("target_quantity")
+            if (
+                isinstance(current_target, int)
+                and not isinstance(current_target, bool)
+                and current_target > maximum_quantity
+            ):
+                allocation["target_quantity"] = maximum_quantity
+                rationale = str(allocation.get("rationale") or "").strip()
+                adjustment = (
+                    "애플리케이션이 사용자 지정 종목 상한에 맞춰 목표 수량을 "
+                    f"{maximum_quantity}주로 조정했습니다."
+                )
+                allocation["rationale"] = f"{rationale} {adjustment}".strip()
 
     @staticmethod
     def _apply_requested_target_quantities(
@@ -2253,6 +2397,21 @@ class OllamaClient:
                 snapshot.get("total_evaluation_amount"),
             )
         )
+        for limit in constraints.get("max_symbol_weights") or []:
+            symbol = str(limit.get("symbol") or "")
+            maximum = limit.get("max_weight")
+            if (
+                not symbol
+                or isinstance(maximum, bool)
+                or not isinstance(maximum, (int, float))
+            ):
+                continue
+            actual = allocation_weights.get(symbol, 0.0)
+            if actual > float(maximum) + 0.0001:
+                raise OllamaApiError(
+                    f"{symbol} 목표 비중이 사용자 지정 상한을 초과합니다: "
+                    f"상한 {float(maximum):.2%}, 제안 {actual:.2%}"
+                )
         bucket_weights: dict[str, float] = {}
         bucket_tolerances: dict[str, float] = {}
         allocation_buckets: dict[str, str] = {}

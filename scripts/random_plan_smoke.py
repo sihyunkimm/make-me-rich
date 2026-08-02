@@ -479,6 +479,46 @@ SCENARIOS = (
         "keep_holding_with_spy",
         "삼성전자는 그대로 두고 S&P 500 ETF 30%, 나머지는 현금으로 구성해.",
     ),
+    (
+        "named_cap_with_etfs",
+        "AAPL은 최대 10%로 제한하고 S&P 500 ETF 40%, 단기채 ETF 30%, 나머지는 현금으로 구성해.",
+    ),
+    (
+        "shared_named_caps_with_us_group",
+        "AAPL과 MSFT를 각각 최대 10%로 제한하고 미국 개별주 30%, 현금 70%로 구성해.",
+    ),
+    (
+        "held_symbol_cap",
+        "삼성전자는 최대 5%로 제한하고 S&P 500 ETF 40%, 나머지는 현금으로 구성해.",
+    ),
+    (
+        "named_cap_suffix",
+        "AAPL은 10% 이하로 제한하고 단기채 ETF 40%, 나머지는 현금으로 구성해.",
+    ),
+    (
+        "shared_caps_remainder",
+        "AAPL과 MSFT는 각각 최대 8%로 하고 나머지는 현금으로 구성해.",
+    ),
+    (
+        "quantity_with_compatible_cap",
+        "AAPL은 2주로 맞추되 최대 15%를 넘지 않게 하고 나머지는 현금으로 구성해.",
+    ),
+    (
+        "zero_quantity_with_cap",
+        "AAPL은 0주로 하고 MSFT는 최대 10%, S&P 500 ETF 40%, 나머지는 현금으로 구성해.",
+    ),
+    (
+        "us_group_with_named_cap",
+        "미국 개별주 40%로 구성하되 AAPL은 최대 5%, 종목당 최대 10%, 현금 60%로 구성해.",
+    ),
+    (
+        "cash_first_named_caps",
+        "현금 70%, AAPL과 MSFT를 각각 최대 10%, 미국 개별주 30%로 구성해.",
+    ),
+    (
+        "named_cap_with_keep",
+        "삼성전자는 현재 수량을 유지하고 AAPL은 최대 10%, 단기채 ETF 30%, 나머지는 현금으로 구성해.",
+    ),
 )
 
 
