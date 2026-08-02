@@ -537,6 +537,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _reconcile_orders(self) -> dict[str, object]:
         settings = KisSettings.from_env(self.server.env_file)
+        if settings.environment != "paper":
+            raise KisApiError(
+                "모의투자 환경에서만 모의주문 체결을 동기화할 수 있습니다."
+            )
         return reconcile_paper_orders(self.server.store, KisClient(settings))
 
     def _sync_account(self) -> dict[str, object]:

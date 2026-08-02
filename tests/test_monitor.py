@@ -85,35 +85,26 @@ class MonitorTests(unittest.TestCase):
         store.save_balance.assert_called_once_with(balance, "paper")
         store.complete_operation.assert_called_once_with(4, snapshot_id=8)
 
-    def test_live_cycle_passes_environment_to_submission_guard(self):
+    def test_live_cycle_skips_all_paper_order_work(self):
         store = Mock()
         store.orders_in_states.return_value = [{"state": "RISK_APPROVED"}]
-        store.start_operation.return_value = 4
         client = Mock()
-        submission = {
-            "submitted_orders": [],
-            "waiting_orders": [],
-            "skipped_reason": "실계좌 주문은 지원하지 않아 제출을 건너뜁니다.",
-        }
         with (
+            patch("make_me_rich.monitor.collect_account_snapshot") as collect,
             patch(
-                "make_me_rich.monitor.collect_account_snapshot",
-            ) as collect,
-            patch(
-                "make_me_rich.monitor.reconcile_paper_orders",
-                return_value={"updates": []},
+                "make_me_rich.monitor.reconcile_paper_orders"
             ) as reconcile,
-            patch(
-                "make_me_rich.monitor.submit_ready_orders",
-                return_value=submission,
-            ) as submit,
+            patch("make_me_rich.monitor.submit_ready_orders") as submit,
         ):
             result = run_monitor_cycle(store, client, "live")
 
-        reconcile.assert_called_once_with(store, client)
+        reconcile.assert_not_called()
         collect.assert_not_called()
-        submit.assert_called_once_with(store, client, "live")
-        self.assertEqual(submission, result["submission"])
+        submit.assert_not_called()
+        store.start_operation.assert_not_called()
+        self.assertIsNone(result["operation_id"])
+        self.assertIsNone(result["reconciliation"])
+        self.assertIsNone(result["submission"])
 
     def test_failed_cycle_records_operation_failure(self):
         store = Mock()

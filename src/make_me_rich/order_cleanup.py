@@ -12,7 +12,18 @@ def cancel_orders_from_previous_run(
     client: KisClient,
     environment: str,
 ) -> dict[str, Any]:
-    reconciliation = reconcile_paper_orders(store, client)
+    reconciliation = (
+        reconcile_paper_orders(store, client)
+        if environment == "paper"
+        else {
+            "quarantined_orders": [],
+            "active_order_count": 0,
+            "matched_order_count": 0,
+            "expired_order_count": 0,
+            "updates": [],
+            "skipped_reason": "실계좌에서는 모의주문 체결 대조를 실행하지 않습니다.",
+        }
+    )
 
     discarded = []
     for order in store.orders_in_state("RISK_APPROVED"):

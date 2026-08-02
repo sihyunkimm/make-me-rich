@@ -57,7 +57,6 @@ class OrderCleanupTests(unittest.TestCase):
 
     def test_live_environment_never_requests_broker_cancellation(self):
         store = Mock()
-        store.quarantine_stale_submitting_orders.return_value = []
         submitted = {
             "id": 2,
             "state": "SUBMITTED",
@@ -66,19 +65,16 @@ class OrderCleanupTests(unittest.TestCase):
             "market": "NASD",
         }
         store.orders_in_state.return_value = []
-        store.orders_in_states.side_effect = [[submitted], [submitted]]
+        store.orders_in_states.return_value = [submitted]
         client = Mock()
-        client.get_order_history.return_value = []
 
         with patch(
-            "make_me_rich.reconciliation.datetime"
-        ) as mocked_datetime:
-            mocked_datetime.now.return_value = datetime(
-                2026, 7, 18, 15, 0, tzinfo=timezone.utc
-            )
-            mocked_datetime.fromisoformat.side_effect = datetime.fromisoformat
+            "make_me_rich.order_cleanup.reconcile_paper_orders"
+        ) as reconcile:
             result = cancel_orders_from_previous_run(store, client, "live")
 
+        reconcile.assert_not_called()
+        client.get_order_history.assert_not_called()
         client.cancel_order.assert_not_called()
         store.transition_order.assert_not_called()
         self.assertEqual(1, result["skipped_live_order_count"])

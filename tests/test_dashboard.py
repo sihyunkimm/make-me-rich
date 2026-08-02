@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 from make_me_rich.dashboard import DashboardHandler, DashboardServer
 from make_me_rich.config import KisSettings
+from make_me_rich.kis import KisApiError
 from make_me_rich.risk import RiskPolicy
 
 
@@ -820,7 +821,7 @@ class DashboardHandlerTests(unittest.TestCase):
         with (
             patch(
                 "make_me_rich.dashboard.KisSettings.from_env",
-                return_value=KisSettings("live", "key", "secret", "12345678"),
+                return_value=KisSettings("paper", "key", "secret", "12345678"),
             ),
             patch("make_me_rich.dashboard.KisClient") as client,
             patch(
@@ -832,6 +833,26 @@ class DashboardHandlerTests(unittest.TestCase):
 
         self.assertEqual(expected, result)
         reconcile.assert_called_once_with(handler.server.store, client.return_value)
+
+    def test_reconcile_orders_rejects_live_environment_without_kis_call(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.env_file = Path(".env")
+        with (
+            patch(
+                "make_me_rich.dashboard.KisSettings.from_env",
+                return_value=KisSettings("live", "key", "secret", "12345678"),
+            ),
+            patch("make_me_rich.dashboard.KisClient") as client,
+            patch(
+                "make_me_rich.dashboard.reconcile_paper_orders"
+            ) as reconcile,
+            self.assertRaisesRegex(KisApiError, "모의투자 환경"),
+        ):
+            handler._reconcile_orders()
+
+        client.assert_not_called()
+        reconcile.assert_not_called()
 
     def test_sync_account_saves_kis_snapshot(self):
         handler = DashboardHandler.__new__(DashboardHandler)

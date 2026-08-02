@@ -31,13 +31,21 @@ def run_monitor_cycle(
             "submission": None,
             "skipped_reason": "감시할 승인·제출 주문이 없습니다.",
         }
+    if environment != "paper":
+        return {
+            "operation_id": None,
+            "snapshot_id": None,
+            "reconciliation": None,
+            "submission": None,
+            "skipped_reason": (
+                "실계좌에서는 모의주문 체결 대조와 제출을 실행하지 않습니다."
+            ),
+        }
     operation_id = store.start_operation("monitor")
     try:
         snapshot_id = None
         reconciliation = None
-        store.update_operation(
-            operation_id, "reconciling_orders"
-        )
+        store.update_operation(operation_id, "reconciling_orders")
         reconciliation = reconcile_paper_orders(store, client)
         store.update_operation(
             operation_id, "submitting_orders"
