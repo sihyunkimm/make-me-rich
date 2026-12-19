@@ -1,20 +1,27 @@
 version = 1
 
-# Confirm series and item codes in the ECOS statistics search before use.
+# 통계표 코드와 통계항목 코드는 ECOS 통계코드검색에서 확인했습니다.
+# https://ecos.bok.or.kr/api/#/DevGuide/StatisticalCodeSearch
 [ecos]
 series = [
-  { stat_code = "731Y001", cycle = "D", item_code = "0000001", category = "fx", currency = "USD", base_currency = "KRW", quote_unit = 1, lookback_days = 7 }
+  { stat_code = "731Y001", cycle = "D", item_code = "0000001", category = "fx", currency = "USD", base_currency = "KRW", quote_unit = 1, lookback_days = 7 },
+  { stat_code = "722Y001", cycle = "D", item_code = "0101000", category = "market" },   # 한국은행 기준금리
+  { stat_code = "817Y002", cycle = "D", item_code = "010200000", category = "market" }, # 국고채 3년
+  { stat_code = "817Y002", cycle = "D", item_code = "010210000", category = "market" }, # 국고채 10년
+  # 보유 자산이 대부분 달러 표시라 미국 금리가 국내 지표보다 직접적입니다.
+  # 두 통계표 모두 월 주기라 국내 일별 금리보다 늦게 반영됩니다.
+  { stat_code = "902Y006", cycle = "M", item_code = "US", category = "market" },        # 미국 정책금리
+  { stat_code = "902Y023", cycle = "M", item_code = "IRLT", item_code2 = "USA", category = "market" }  # 미국 장기금리(국채 10년)
 ]
 
-[dart]
-lookback_days = 3
-companies = [
-  { symbol = "005930", corp_code = "00126380" }
-]
-
-[sec]
-lookback_days = 3
-max_items_per_company = 20
-companies = [
-  { symbol = "AAPL", cik = "0000320193", forms = ["8-K", "10-Q", "10-K"] }
-]
+# 지표를 더 추가하려면 ECOS 통계코드검색에서 통계표 코드와 통계항목 코드를
+# 확인해 아래 형식으로 넣으세요. cycle은 그 통계표가 제공하는 주기여야 합니다.
+#
+# 통계표가 두 축으로 나뉘어 있으면(예: 주요국제금리 = 금리종류 × 국가)
+# item_code2까지 넣어야 계열 하나가 정해집니다.
+#
+# category는 환율만 "fx"이고 나머지 지표는 "market"으로 둡니다.
+# currency / base_currency / quote_unit은 환율 전용입니다. 다른 지표에 넣으면
+# 주문 수량 계산이 그 값을 환율로 착각합니다.
+#
+#   { stat_code = "902Y008", cycle = "M", item_code = "US", category = "market" },  # 미국 소비자물가지수

@@ -4,14 +4,11 @@
 
 __pycache__/
 *.py[cod]
-.pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .venv/
 .cache/
 
-node_modules/
-.next/
 dist/
 build/
 
@@ -20,6 +17,6 @@ build/
 *.sqlite3
 logs/
 data/private/
-config/schedule.toml
 config/official-research.toml
+config/risk-policy.toml
 config/universe.toml

@@ -13,9 +13,9 @@ set "PYTHONPATH=src"
 
 echo.
 echo Starting Make Me Rich.
-echo Dashboard and automated order worker start together in this one program.
+echo Dashboard and order monitoring start together in this one program.
 echo.
-echo Close this window to stop dashboard, order monitoring, and automation.
+echo Close this window to stop the dashboard and order monitoring.
 echo.
 ".venv\Scripts\python.exe" scripts\launch_app.py run --host "%MMR_HOST%" --port "%MMR_PORT%"
 goto finished

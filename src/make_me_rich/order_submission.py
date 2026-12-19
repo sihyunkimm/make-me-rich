@@ -8,21 +8,6 @@ from make_me_rich.kis import KisApiError, KisClient
 from make_me_rich.storage import SnapshotStore
 
 
-def submit_ready_paper_orders(
-    store: SnapshotStore,
-    client: KisClient,
-    environment: str,
-    *,
-    strict: bool = False,
-) -> dict[str, Any]:
-    if environment != "paper":
-        if strict:
-            raise KisApiError("paper 환경에서만 paper-submit을 실행할 수 있습니다.")
-        return _skipped("paper 환경이 아니어서 모의주문 제출을 건너뜁니다.")
-
-    return submit_ready_orders(store, client, environment, strict=strict)
-
-
 def submit_ready_orders(
     store: SnapshotStore,
     client: KisClient,
@@ -49,9 +34,14 @@ def submit_ready_orders(
 
     orders = store.orders_in_state("RISK_APPROVED")
     ready_orders, waiting_orders = split_orders_by_submission_session(orders)
+    # A rebalance pays for its buys with its sells, and a draft is built one
+    # symbol at a time in code order - so a buy whose code sorts early went out
+    # while the deposit still held nothing and the broker refused it. Selling
+    # first does not make the proceeds settle; it stops the order of submission
+    # from being the reason the buy fails. Stable, so the rest keeps its order.
+    ready_orders.sort(key=lambda order: str(order.get("side") or "") != "SELL")
     submitted_orders = []
     price_blocked_orders = []
-    funding_blocked_orders = []
     for order in ready_orders:
         price_check = _check_order_price_range(client, order)
         store.record_order_price_check(
@@ -62,10 +52,6 @@ def submit_ready_orders(
         )
         if not price_check["allowed"]:
             price_blocked_orders.append({"order": order, **price_check})
-            continue
-        funding_check = _check_overseas_buying_power(client, order)
-        if not funding_check["allowed"]:
-            funding_blocked_orders.append({"order": order, **funding_check})
             continue
         store.transition_order(order["id"], "RISK_APPROVED", "SUBMITTING")
         try:
@@ -90,7 +76,6 @@ def submit_ready_orders(
         "submitted_orders": submitted_orders,
         "waiting_orders": waiting_orders,
         "price_blocked_orders": price_blocked_orders,
-        "funding_blocked_orders": funding_blocked_orders,
         "skipped_reason": None,
     }
 
@@ -139,51 +124,6 @@ def _check_order_price_range(
     }
 
 
-def _check_overseas_buying_power(
-    client: KisClient,
-    order: dict[str, Any],
-) -> dict[str, Any]:
-    if (
-        order.get("side") != "BUY"
-        or str(order.get("currency") or "KRW").upper() == "KRW"
-    ):
-        return {"allowed": True, "reason": None}
-    try:
-        result = client.get_overseas_buying_power(
-            str(order.get("market") or ""),
-            str(order.get("symbol") or ""),
-            str(order.get("limit_price") or ""),
-        )
-        quantity = _positive_decimal(order.get("quantity"), "해외 주문 수량")
-        maximum_quantity = _positive_decimal(
-            result.get("ovrs_max_ord_psbl_qty")
-            or result.get("max_ord_psbl_qty"),
-            "KIS 해외 최대주문가능수량",
-        )
-    except Exception as exc:
-        return {
-            "allowed": False,
-            "reason": f"KIS 해외주식 주문가능금액을 확인하지 못했습니다: {exc}",
-        }
-    if quantity > maximum_quantity:
-        currency = str(result.get("tr_crcy_cd") or order.get("currency") or "")
-        return {
-            "allowed": False,
-            "currency": currency,
-            "maximum_quantity": format(maximum_quantity, "f"),
-            "reason": (
-                f"KIS 통합 주문가능수량이 부족합니다. 주문 {format(quantity, 'f')}주, "
-                f"가능 {format(maximum_quantity, 'f')}주"
-            ),
-        }
-    return {
-        "allowed": True,
-        "currency": str(result.get("tr_crcy_cd") or order.get("currency") or ""),
-        "maximum_quantity": format(maximum_quantity, "f"),
-        "reason": None,
-    }
-
-
 def _positive_decimal(value: Any, label: str) -> Decimal:
     if isinstance(value, bool):
         raise ValueError(f"{label}이 숫자가 아닙니다.")
@@ -201,6 +141,5 @@ def _skipped(reason: str) -> dict[str, Any]:
         "submitted_orders": [],
         "waiting_orders": [],
         "price_blocked_orders": [],
-        "funding_blocked_orders": [],
         "skipped_reason": reason,
     }

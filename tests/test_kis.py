@@ -1,15 +1,28 @@
 import io
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, timedelta
+from threading import Event
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
+from http.client import IncompleteRead
 from urllib.error import HTTPError, URLError
 
-from make_me_rich.account_sync import add_overseas_krw_values, collect_account_snapshot
+from make_me_rich.account_sync import (
+    PAPER_OVERSEAS_MARKETS,
+    add_overseas_krw_values,
+    collect_account_snapshot,
+    normalize_overseas_positions as _normalize_overseas_positions,
+    overseas_markets_for_positions,
+)
 from make_me_rich.config import KisSettings
-from make_me_rich.cli import _normalize_overseas_positions
-from make_me_rich.kis import KisApiError, KisClient, KisResponse
+from make_me_rich import kis
+from make_me_rich.kis import (
+    KisApiError,
+    KisClient,
+    KisRequestCanceled,
+    KisResponse,
+)
 
 
 class KisClientTests(unittest.TestCase):
@@ -24,6 +37,73 @@ class KisClientTests(unittest.TestCase):
         )
 
         self.assertEqual("438432", positions[0]["krw_evaluation_amount"])
+
+    def test_present_balance_ignores_zero_krw_value(self):
+        # KIS paper reports frcr_evlu_amt2 as 0 for overseas holdings. Accepting
+        # that erased the position from the account total and allocation chart.
+        positions = [{"pdno": "AAPL", "scope": "overseas", "currency": "USD"}]
+
+        add_overseas_krw_values(
+            positions,
+            [{"pdno": "AAPL", "tr_crcy_cd": "USD", "frcr_evlu_amt2": "0.000000"}],
+        )
+
+        self.assertNotIn("krw_evaluation_amount", positions[0])
+
+    def test_overseas_market_currency_falls_back_to_exchange(self):
+        # Paper present-balance rows routinely omit tr_crcy_cd/crcy_cd; an empty
+        # currency used to propagate into every normalized position and break FX.
+        markets = overseas_markets_for_positions(
+            [
+                {"ovrs_pdno": "AAPL", "ovrs_excg_cd": "NASD"},
+                {"ovrs_pdno": "0700", "ovrs_excg_cd": "SEHK"},
+            ],
+            PAPER_OVERSEAS_MARKETS,
+        )
+
+        self.assertEqual((("NASD", "USD"), ("SEHK", "HKD")), markets)
+
+    def test_overseas_market_currency_prefers_reported_code(self):
+        markets = overseas_markets_for_positions(
+            [{"ovrs_pdno": "AAPL", "ovrs_excg_cd": "NASD", "tr_crcy_cd": "usd"}],
+            PAPER_OVERSEAS_MARKETS,
+        )
+
+        self.assertEqual((("NASD", "USD"),), markets)
+
+    def test_snapshot_counts_a_holding_once_across_exchange_queries(self):
+        # KIS returns the same US holding under more than one exchange query.
+        # Counting it per market double-counted the position in the account
+        # total and the allocation chart.
+        client = Mock()
+        client.get_domestic_balance.return_value = {"positions": [], "summary": []}
+        client.get_overseas_present_balance.return_value = {
+            "positions": [
+                {"ovrs_pdno": "BIL", "ovrs_excg_cd": "AMEX", "tr_crcy_cd": "USD"},
+                {"ovrs_pdno": "AAPL", "ovrs_excg_cd": "NASD", "tr_crcy_cd": "USD"},
+            ],
+            "cash": [],
+            "summary": [],
+        }
+
+        def balance(exchange, currency):
+            return {
+                "exchange": exchange,
+                "currency": currency,
+                "positions": [
+                    {"ovrs_pdno": "BIL", "ovrs_cblc_qty": "3"},
+                    {"ovrs_pdno": "AAPL", "ovrs_cblc_qty": "1"},
+                ],
+            }
+
+        client.get_overseas_balance.side_effect = balance
+
+        result = collect_account_snapshot(client, "paper")
+
+        symbols = [p["pdno"] for p in result["positions"]]
+        self.assertEqual(["BIL", "AAPL"], symbols)
+        markets = {p["pdno"]: p["market"] for p in result["positions"]}
+        self.assertEqual({"BIL": "AMEX", "AAPL": "NASD"}, markets)
 
     def test_snapshot_skips_market_queries_without_overseas_holdings(self):
         client = Mock()
@@ -173,37 +253,6 @@ class KisClientTests(unittest.TestCase):
         self.assertEqual("AAPL", request.kwargs["query"]["SYMB"])
         self.assertEqual("210.5", quote["last"])
 
-    def test_overseas_buying_power_uses_paper_tr_id(self):
-        self.client.get_access_token = Mock(return_value="token")
-        self.client._request_json = Mock(
-            return_value=KisResponse(
-                {
-                    "rt_cd": "0",
-                    "output": {
-                        "tr_crcy_cd": "USD",
-                        "ovrs_ord_psbl_amt": "100000.00",
-                        "frcr_ord_psbl_amt1": "211514.98",
-                    },
-                },
-                {},
-            )
-        )
-
-        result = self.client.get_overseas_buying_power(
-            "nasd", "aapl", "333.01"
-        )
-
-        request = self.client._request_json.call_args
-        self.assertEqual(
-            "/uapi/overseas-stock/v1/trading/inquire-psamount",
-            request.args[1],
-        )
-        self.assertEqual("VTTS3007R", request.kwargs["headers"]["tr_id"])
-        self.assertEqual("NASD", request.kwargs["query"]["OVRS_EXCG_CD"])
-        self.assertEqual("AAPL", request.kwargs["query"]["ITEM_CD"])
-        self.assertEqual("333.01", request.kwargs["query"]["OVRS_ORD_UNPR"])
-        self.assertEqual("211514.98", result["frcr_ord_psbl_amt1"])
-
     def test_domestic_paper_buy_uses_limit_order_endpoint(self):
         self.client.get_access_token = Mock(return_value="token")
         self.client._request_json = Mock(
@@ -233,25 +282,34 @@ class KisClientTests(unittest.TestCase):
         self.assertEqual("00", request.kwargs["body"]["ORD_DVSN"])
         self.assertEqual("12345", result["broker_order_number"])
 
-    def test_overseas_paper_sell_uses_market_specific_tr_id(self):
+    def test_an_overseas_order_has_no_path_to_the_broker(self):
+        """The request body and TR ids that sent one are gone, not guarded.
+
+        A path that cannot be reached is a path that goes wrong unnoticed: the
+        모의투자 table carried the live 미국 매도 TR id for as long as it existed,
+        and only a real liquidation attempt surfaced it.
+        """
         self.client.get_access_token = Mock(return_value="token")
-        self.client._request_json = Mock(
-            return_value=KisResponse({"rt_cd": "0", "output": {"ODNO": "9"}}, {})
-        )
+        self.client._request_json = Mock()
+        order = {
+            "symbol": "AAPL",
+            "market": "NASD",
+            "side": "SELL",
+            "quantity": 1,
+            "limit_price": "300.00",
+            "broker_order_number": "9",
+            "filled_quantity": 0,
+        }
 
-        self.client.submit_paper_order(
-            {
-                "symbol": "AAPL",
-                "market": "NASD",
-                "side": "SELL",
-                "quantity": 1,
-                "limit_price": "300.00",
-            }
-        )
+        for call in (
+            lambda: self.client.submit_paper_order(order),
+            lambda: self.client.submit_order(order),
+            lambda: self.client.cancel_order(order),
+        ):
+            with self.assertRaisesRegex(KisApiError, "해외 주문은 지원하지 않습니다"):
+                call()
 
-        request = self.client._request_json.call_args
-        self.assertEqual("VTTT1006U", request.kwargs["headers"]["tr_id"])
-        self.assertEqual("00", request.kwargs["body"]["ORD_DVSN"])
+        self.client._request_json.assert_not_called()
 
     def test_domestic_paper_cancel_uses_original_order_identifiers(self):
         self.client.get_access_token = Mock(return_value="token")
@@ -279,33 +337,6 @@ class KisClientTests(unittest.TestCase):
         self.assertEqual("2", request.kwargs["body"]["ORD_QTY"])
         self.assertEqual("12346", result["broker_order_number"])
 
-    def test_overseas_live_cancel_uses_cancel_endpoint(self):
-        client = KisClient(
-            KisSettings("live", "key", "secret", "12345678"),
-            Path(self.temporary_directory.name),
-        )
-        client.get_access_token = Mock(return_value="token")
-        client._request_json = Mock(
-            return_value=KisResponse({"rt_cd": "0", "output": {"ODNO": "44"}}, {})
-        )
-
-        client.cancel_order(
-            {
-                "symbol": "AAPL",
-                "market": "NASD",
-                "quantity": 2,
-                "filled_quantity": 0,
-                "broker_order_number": "43",
-            }
-        )
-
-        request = client._request_json.call_args
-        self.assertEqual(
-            "/uapi/overseas-stock/v1/trading/order-rvsecncl", request.args[1]
-        )
-        self.assertEqual("TTTT1004U", request.kwargs["headers"]["tr_id"])
-        self.assertEqual("0", request.kwargs["body"]["OVRS_ORD_UNPR"])
-
     def test_live_domestic_buy_uses_live_order_tr_id(self):
         client = KisClient(
             KisSettings("live", "key", "secret", "12345678"),
@@ -331,30 +362,6 @@ class KisClientTests(unittest.TestCase):
         self.assertEqual("70000", request.kwargs["body"]["ORD_UNPR"])
         self.assertEqual("42", result["broker_order_number"])
 
-    def test_live_overseas_sell_uses_live_order_tr_id(self):
-        client = KisClient(
-            KisSettings("live", "key", "secret", "12345678"),
-            Path(self.temporary_directory.name),
-        )
-        client.get_access_token = Mock(return_value="token")
-        client._request_json = Mock(
-            return_value=KisResponse({"rt_cd": "0", "output": {"ODNO": "43"}}, {})
-        )
-
-        client.submit_order(
-            {
-                "symbol": "AAPL",
-                "market": "NASD",
-                "side": "SELL",
-                "quantity": 1,
-                "limit_price": "300.00",
-            }
-        )
-
-        request = client._request_json.call_args
-        self.assertEqual("TTTT1006U", request.kwargs["headers"]["tr_id"])
-        self.assertEqual("300.00", request.kwargs["body"]["OVRS_ORD_UNPR"])
-
     def test_domestic_paper_order_history_is_normalized(self):
         self.client.get_access_token = Mock(return_value="token")
         self.client._request_json = Mock(
@@ -378,7 +385,7 @@ class KisClientTests(unittest.TestCase):
             )
         )
 
-        result = self.client.get_paper_order_history("KRX", date(2026, 7, 3), date(2026, 7, 3))
+        result = self.client.get_order_history("KRX", date(2026, 7, 3), date(2026, 7, 3))
 
         request = self.client._request_json.call_args
         self.assertEqual("VTTC0081R", request.kwargs["headers"]["tr_id"])
@@ -422,7 +429,7 @@ class KisClientTests(unittest.TestCase):
             )
         )
 
-        result = self.client.get_paper_order_history("NASD", date(2026, 7, 1), date(2026, 7, 3))
+        result = self.client.get_order_history("NASD", date(2026, 7, 1), date(2026, 7, 3))
 
         request = self.client._request_json.call_args
         self.assertEqual("VTTS3035R", request.kwargs["headers"]["tr_id"])
@@ -540,6 +547,62 @@ class KisClientTests(unittest.TestCase):
             [item.args[0] for item in self.client._sleep.call_args_list],
         )
 
+    def test_a_truncated_response_is_retried_with_friendly_error(self):
+        """A connection that dies mid-body raises from `read()`.
+
+        `urlopen` has already returned by then, so the failure is neither an
+        HTTPError nor a URLError and escaped the retry loop entirely: the user
+        saw the raw "IncompleteRead(0 bytes read, 12106 more expected)" and the
+        quote collection stopped.
+        """
+        self.client._wait_for_rate_limit = Mock()
+        self.client._sleep = Mock()
+        response = MagicMock()
+        response.__enter__.return_value.read.side_effect = IncompleteRead(b"", 12106)
+
+        with (
+            patch("make_me_rich.kis.urlopen", return_value=response),
+            self.assertRaisesRegex(KisApiError, "중간에 끊겨"),
+        ):
+            self.client._request_json("GET", "/test")
+
+        self.assertEqual(
+            [1.0, 2.0, 3.0, 4.0],
+            [item.args[0] for item in self.client._sleep.call_args_list],
+        )
+
+    def test_a_truncated_response_that_recovers_is_not_an_error(self):
+        self.client._wait_for_rate_limit = Mock()
+        self.client._sleep = Mock()
+        failing = MagicMock()
+        failing.__enter__.return_value.read.side_effect = IncompleteRead(b"", 12106)
+        working = MagicMock()
+        working.__enter__.return_value.read.return_value = b'{"rt_cd": "0"}'
+        working.__enter__.return_value.headers.items.return_value = []
+
+        with patch(
+            "make_me_rich.kis.urlopen", side_effect=[failing, working]
+        ):
+            response = self.client._request_json("GET", "/test")
+
+        self.assertEqual({"rt_cd": "0"}, response.body)
+
+    def test_a_reset_connection_is_retried(self):
+        self.client._wait_for_rate_limit = Mock()
+        self.client._sleep = Mock()
+        response = MagicMock()
+        response.__enter__.return_value.read.side_effect = ConnectionResetError(
+            10054, "reset"
+        )
+
+        with (
+            patch("make_me_rich.kis.urlopen", return_value=response),
+            self.assertRaisesRegex(KisApiError, "중간에 끊겨"),
+        ):
+            self.client._request_json("GET", "/test")
+
+        self.assertEqual(4, self.client._sleep.call_count)
+
     def test_live_requests_use_conservative_spacing(self):
         settings = KisSettings("live", "key", "secret", "12345678")
         clock = Mock(side_effect=[0.0, 0.0, 0.12])
@@ -550,6 +613,108 @@ class KisClientTests(unittest.TestCase):
         client._wait_for_rate_limit()
 
         sleep.assert_called_once_with(0.12)
+
+
+class DailyCloseCacheTests(unittest.TestCase):
+    """Settled history is worth one request per symbol per day.
+
+    Every plan run builds its own client, so without a shared cache the same
+    twenty symbols are downloaded again on every run - and in 모의투자 each of
+    those requests costs a second and a quarter of enforced spacing.
+    """
+
+    def setUp(self):
+        kis._DAILY_CLOSES.clear()
+        self.addCleanup(kis._DAILY_CLOSES.clear)
+
+    def _client(self, environment="paper"):
+        client = KisClient(KisSettings(environment, "key", "secret", "12345678"))
+        client.get_access_token = Mock(return_value="token")
+        client._request_json = Mock(
+            return_value=KisResponse(
+                {
+                    "rt_cd": "0",
+                    "output1": {"hts_kor_isnm": "삼성전자"},
+                    "output2": [{"stck_clpr": "100"}, {"stck_clpr": "90"}],
+                },
+                {},
+            )
+        )
+        return client
+
+    def test_a_later_run_reuses_the_history_the_first_one_paid_for(self):
+        first = self._client()
+        second = self._client()
+
+        collected = first.get_domestic_daily_chart("005930")
+        reused = second.get_domestic_daily_chart("005930")
+
+        # The name comes back from the cache too: losing it on a hit would let
+        # the second plan of the day label its orders from the config again.
+        self.assertEqual(("삼성전자", ["100", "90"]), reused)
+        self.assertEqual(collected, reused)
+        second._request_json.assert_not_called()
+
+    def test_each_symbol_is_collected_on_its_own(self):
+        client = self._client()
+
+        client.get_domestic_daily_chart("005930")
+        client.get_domestic_daily_chart("000660")
+
+        self.assertEqual(2, client._request_json.call_count)
+
+    def test_paper_and_live_histories_stay_apart(self):
+        paper = self._client("paper")
+        live = self._client("live")
+        paper.get_domestic_daily_chart("005930")
+
+        live.get_domestic_daily_chart("005930")
+
+        live._request_json.assert_called_once()
+
+    def test_yesterdays_history_is_not_served_today(self):
+        client = self._client()
+        kis._DAILY_CLOSES[("paper", "005930", 30)] = ("어제이름", ["1", "2"])
+        kis._DAILY_CLOSES_DATE = date.today() - timedelta(days=1)
+
+        self.assertEqual(
+            ("삼성전자", ["100", "90"]), client.get_domestic_daily_chart("005930")
+        )
+
+
+class CanceledRunTests(unittest.TestCase):
+    def test_a_canceled_run_stops_asking_kis_for_anything(self):
+        # Cancel raises in the thread that started the work, not in the worker
+        # doing it. Without this the abandoned worker keeps spending the
+        # account's request budget, and the run replacing it waits behind those
+        # requests at 1.25s apiece.
+        event = Event()
+        event.set()
+        client = KisClient(
+            KisSettings("paper", "key", "secret", "12345678"), cancel_event=event
+        )
+
+        with (
+            patch("make_me_rich.kis.urlopen") as urlopen,
+            self.assertRaises(KisRequestCanceled),
+        ):
+            client._request_json("GET", "/test")
+
+        urlopen.assert_not_called()
+
+    def test_an_uncanceled_run_is_left_alone(self):
+        client = KisClient(
+            KisSettings("paper", "key", "secret", "12345678"), cancel_event=Event()
+        )
+        client._wait_for_rate_limit = Mock()
+        response = MagicMock()
+        response.__enter__.return_value.read.return_value = b'{"rt_cd": "0"}'
+        response.__enter__.return_value.headers.items.return_value = []
+
+        with patch("make_me_rich.kis.urlopen", return_value=response):
+            result = client._request_json("GET", "/test")
+
+        self.assertEqual({"rt_cd": "0"}, result.body)
 
 
 if __name__ == "__main__":

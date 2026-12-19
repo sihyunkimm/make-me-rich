@@ -3,7 +3,8 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from make_me_rich.kis import KisClient
+from make_me_rich.kis import KisApiError, KisClient
+from make_me_rich.market_data import add_fx_valuation, add_market_context
 
 
 PAPER_OVERSEAS_MARKETS = (
@@ -26,6 +27,13 @@ LIVE_OVERSEAS_MARKETS = (
     ("HASE", "VND"),
     ("VNSE", "VND"),
 )
+# An exchange settles in exactly one currency, so the exchange code is enough to
+# recover it. KIS paper responses often omit the per-position currency code, and
+# without it every downstream FX conversion silently produces zero.
+OVERSEAS_MARKET_CURRENCIES = {
+    exchange: currency
+    for exchange, currency in (*PAPER_OVERSEAS_MARKETS, *LIVE_OVERSEAS_MARKETS)
+}
 
 
 def normalize_domestic_positions(
@@ -112,7 +120,7 @@ def add_overseas_krw_values(
             and str(item.get("tr_crcy_cd") or item.get("crcy_cd") or currency)
             == currency
         ]
-        if len(matches) == 1 and matches[0].get("frcr_evlu_amt2") not in (None, ""):
+        if len(matches) == 1 and _nonzero(matches[0].get("frcr_evlu_amt2")):
             position["krw_evaluation_amount"] = matches[0]["frcr_evlu_amt2"]
 
 
@@ -120,13 +128,17 @@ def overseas_markets_for_positions(
     positions: list[dict[str, Any]],
     fallback: tuple[tuple[str, str], ...],
 ) -> tuple[tuple[str, str], ...]:
-    markets = {
-        (
-            str(position.get("ovrs_excg_cd") or "").upper(),
-            str(position.get("tr_crcy_cd") or position.get("crcy_cd") or "").upper(),
-        )
-        for position in positions
-    }
+    markets = set()
+    for position in positions:
+        exchange = str(position.get("ovrs_excg_cd") or "").upper()
+        currency = str(
+            position.get("tr_crcy_cd") or position.get("crcy_cd") or ""
+        ).upper()
+        if not currency:
+            # Paper responses routinely omit the currency; derive it from the
+            # exchange rather than propagating "" into every normalized position.
+            currency = OVERSEAS_MARKET_CURRENCIES.get(exchange, "")
+        markets.add((exchange, currency))
     markets.discard(("", ""))
     return tuple(sorted(markets)) if markets else (fallback if positions else ())
 
@@ -138,9 +150,30 @@ def collect_account_snapshot(client: KisClient, environment: str) -> dict[str, A
     fallback = PAPER_OVERSEAS_MARKETS if environment == "paper" else LIVE_OVERSEAS_MARKETS
     markets = overseas_markets_for_positions(overseas_present["positions"], fallback)
 
+    reported_exchanges = {
+        str(position.get("ovrs_pdno") or "").upper(): str(
+            position.get("ovrs_excg_cd") or ""
+        ).upper()
+        for position in overseas_present["positions"]
+        if position.get("ovrs_pdno")
+    }
+    seen_symbols: set[str] = set()
     for exchange, currency in markets:
         overseas = client.get_overseas_balance(exchange, currency)
-        positions.extend(normalize_overseas_positions(overseas))
+        for position in normalize_overseas_positions(overseas):
+            symbol = str(position.get("pdno") or "").upper()
+            if not symbol:
+                continue
+            # KIS returns the same US holding under more than one exchange
+            # query, so without this a position is counted once per market.
+            # Trust the exchange the present-balance reported for the symbol.
+            expected = reported_exchanges.get(symbol)
+            if expected and expected != str(position.get("market") or "").upper():
+                continue
+            if symbol in seen_symbols:
+                continue
+            seen_symbols.add(symbol)
+            positions.append(position)
 
     add_overseas_krw_values(positions, overseas_present["positions"])
     return {
@@ -152,3 +185,35 @@ def collect_account_snapshot(client: KisClient, environment: str) -> dict[str, A
             overseas_present["cash"]
         ),
     }
+
+
+def enrich_snapshot_valuation(
+    client: KisClient,
+    balance: dict[str, Any],
+    research_context: dict[str, Any] | None,
+) -> None:
+    """Attach live quotes and a KRW valuation to a freshly read balance.
+
+    Without this an overseas holding is stored with no price and no FX rate, so
+    it contributes nothing to the account total: snapshots written by the
+    monitor valued four overseas holdings at zero and reported the account 23%
+    smaller than it was, which moved every weight the planner works from.
+
+    Quote or FX failures are tolerated — a snapshot missing a valuation is still
+    worth storing, and the dashboard reports the gap rather than pretending the
+    holding is worth zero. One at a time, because the quote loop raises on the
+    first symbol it cannot read: catching that for the whole batch cost every
+    holding after the bad one its price too, which is the same zero-valuation
+    the paragraph above describes.
+    """
+    positions = balance.get("positions") or []
+    for position in positions:
+        try:
+            add_market_context(client, [position])
+        except KisApiError:
+            continue
+    add_fx_valuation(
+        positions,
+        research_context,
+        balance.get("overseas_exchange_rates") or balance.get("overseas_cash") or [],
+    )

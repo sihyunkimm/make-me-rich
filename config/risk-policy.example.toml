@@ -15,6 +15,7 @@ max_quote_age_minutes = 10
 
 [automation]
 default_mode = "shadow"
+investment_appetite = "default"
 require_source_attribution = true
 require_risk_approval = true
 allow_ai_policy_changes = false

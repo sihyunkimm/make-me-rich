@@ -3,16 +3,54 @@ from datetime import datetime, timedelta, timezone
 
 from make_me_rich.execution import (
     OrderPlanError,
-    apply_broker_buying_power,
     build_order_draft,
     build_order_risk_plan,
     is_order_submission_open,
-    refresh_order_draft_funding,
     split_orders_by_submission_session,
 )
 
 
 class OrderDraftTests(unittest.TestCase):
+    def test_an_overseas_holding_cannot_be_drafted_into_an_order(self):
+        """A plan stored before the universe became KRX-only still names one.
+
+        This reads the snapshot as collected, not the KRX-only view the planner
+        gets, so the row is right there to build an order from - and the broker
+        path that would have sent it is gone, so the draft could only fail later
+        and less clearly.
+        """
+        snapshot = {
+            "id": 4,
+            "total_evaluation_amount": "1000000",
+            "positions": [
+                {
+                    "pdno": "AAPL",
+                    "prdt_name": "Apple",
+                    "hldg_qty": "2",
+                    "market": "NASD",
+                    "currency": "USD",
+                    "market_data": {"price": "300", "base_price": "400000"},
+                }
+            ],
+        }
+        approval = {
+            "id": 3,
+            "analysis_id": 2,
+            "proposal": {"allocations": [{
+                "symbol": "AAPL",
+                "target_quantity": 10,
+                "max_price_deviation_rate": 0.05,
+            }]},
+        }
+
+        draft = build_order_draft(snapshot, approval)
+
+        self.assertEqual([], draft["orders"])
+        # The row is in the snapshot, so the reason must not be "not found".
+        blockers = " ".join(draft["blockers"])
+        self.assertIn("AAPL은 해외 종목이라 주문할 수 없습니다", blockers)
+        self.assertNotIn("찾을 수 없습니다", blockers)
+
     def test_builds_limit_order_from_approved_target_quantity(self):
         snapshot = {
             "id": 4,
@@ -133,211 +171,6 @@ class OrderDraftTests(unittest.TestCase):
         self.assertEqual("BLOCKED", draft["status"])
         self.assertEqual([], draft["orders"])
         self.assertIn("AAPL", draft["blockers"][0])
-
-    def test_overseas_order_uses_base_price_and_keeps_foreign_limit_price(self):
-        snapshot = {
-            "id": 4,
-            "total_evaluation_amount": "3000000",
-            "overseas_currencies": [{"currency": "USD", "amount": "1000"}],
-            "positions": [
-                {
-                    "pdno": "AAPL",
-                    "hldg_qty": "2",
-                    "market": "NASD",
-                    "currency": "USD",
-                    "market_data": {"price": "200", "base_price": "300000"},
-                }
-            ],
-        }
-        approval = {
-            "id": 3,
-            "analysis_id": 2,
-            "proposal": {
-                "allocations": [{
-                    "symbol": "AAPL",
-                    "target_quantity": 5,
-                    "max_price_deviation_rate": 0.05,
-                }]
-            },
-        }
-
-        draft = build_order_draft(snapshot, approval)
-
-        self.assertEqual("DRAFT", draft["status"])
-        order = draft["orders"][0]
-        self.assertEqual("BUY", order["side"])
-        self.assertEqual(3, order["quantity"])
-        self.assertEqual(5, order["target_quantity"])
-        self.assertEqual("200", order["limit_price"])
-        self.assertEqual("190.00", order["minimum_price"])
-        self.assertEqual("210.00", order["maximum_price"])
-        self.assertEqual("USD", order["currency"])
-        self.assertEqual("300000", order["base_price"])
-        self.assertEqual("KRW", order["base_currency"])
-        self.assertEqual("us", order["submission_session"]["group"])
-        self.assertEqual("미국 정규장", order["submission_session"]["label"])
-
-    def test_overseas_buy_waits_for_currency_exchange_without_invalidating_plan(self):
-        snapshot = {
-            "id": 4,
-            "total_evaluation_amount": "1000000",
-            "overseas_currencies": [],
-            "positions": [
-                {
-                    "pdno": "AAPL",
-                    "hldg_qty": "0",
-                    "market": "NASD",
-                    "currency": "USD",
-                    "market_data": {"price": "100", "base_price": "100000"},
-                }
-            ],
-        }
-        approval = {
-            "id": 3,
-            "proposal": {
-                "allocations": [{
-                    "symbol": "AAPL",
-                    "target_quantity": 1,
-                    "max_price_deviation_rate": 0.05,
-                }]
-            },
-        }
-
-        draft = build_order_draft(snapshot, approval)
-
-        self.assertEqual("AWAITING_FX", draft["status"])
-        self.assertEqual([], draft["blockers"])
-        self.assertEqual(
-            [{
-                "currency": "USD",
-                "required_amount": "100",
-                "available_amount": "0",
-                "shortfall_amount": "100",
-            }],
-            draft["foreign_funding"],
-        )
-        self.assertTrue(draft["requires_foreign_exchange"])
-        self.assertEqual(
-            [
-                {
-                    "from_currency": "KRW",
-                    "to_currency": "USD",
-                    "amount": "100",
-                    "reason": "foreign_buy_shortfall",
-                }
-            ],
-            draft["foreign_exchange_actions"],
-        )
-
-        funded = refresh_order_draft_funding(
-            draft,
-            {"overseas_currencies": [{"currency": "USD", "amount": "100"}]},
-        )
-
-        self.assertEqual("DRAFT", funded["status"])
-        self.assertFalse(funded["requires_foreign_exchange"])
-        self.assertEqual([], funded["foreign_exchange_actions"])
-
-    def test_paper_overseas_buy_never_waits_for_manual_exchange(self):
-        snapshot = {
-            "id": 4,
-            "environment": "paper",
-            "total_evaluation_amount": "1000000",
-            "overseas_currencies": [],
-            "positions": [
-                {
-                    "pdno": "AAPL",
-                    "hldg_qty": "0",
-                    "market": "NASD",
-                    "currency": "USD",
-                    "market_data": {"price": "100", "base_price": "140000"},
-                }
-            ],
-        }
-        approval = {
-            "id": 3,
-            "proposal": {
-                "allocations": [{
-                    "symbol": "AAPL",
-                    "target_quantity": 1,
-                    "max_price_deviation_rate": 0.05,
-                }]
-            },
-        }
-
-        draft = build_order_draft(snapshot, approval)
-
-        self.assertEqual("DRAFT", draft["status"])
-        self.assertEqual("paper_broker_managed", draft["funding_mode"])
-        self.assertFalse(draft["requires_foreign_exchange"])
-        self.assertEqual([], draft["foreign_exchange_actions"])
-
-    def test_paper_broker_integrated_buying_power_allows_order(self):
-        draft = {
-            "status": "DRAFT",
-            "orders": [{
-                "symbol": "AAPL",
-                "market": "NASD",
-                "currency": "USD",
-                "side": "BUY",
-                "quantity": 600,
-                "limit_price": "200",
-            }],
-            "blockers": [],
-        }
-
-        refreshed = apply_broker_buying_power(
-            draft,
-            {"environment": "paper"},
-            [{
-                "tr_crcy_cd": "USD",
-                "ovrs_ord_psbl_amt": "100000",
-                "frcr_ord_psbl_amt1": "211514.98",
-                "echm_af_ord_psbl_amt": "100000",
-                "exrt": "1469.4",
-            }],
-        )
-
-        self.assertEqual("DRAFT", refreshed["status"])
-        self.assertFalse(refreshed["requires_foreign_exchange"])
-        self.assertEqual(
-            "paper_virtual_integrated",
-            refreshed["foreign_funding"][0]["funding_mode"],
-        )
-        self.assertEqual(
-            "211514.98",
-            refreshed["foreign_funding"][0]["available_amount"],
-        )
-
-    def test_live_only_waits_for_fx_when_integrated_buying_power_is_insufficient(self):
-        draft = {
-            "status": "DRAFT",
-            "orders": [{
-                "symbol": "AAPL",
-                "market": "NASD",
-                "currency": "USD",
-                "side": "BUY",
-                "quantity": 2,
-                "limit_price": "100",
-            }],
-            "blockers": [],
-        }
-
-        refreshed = apply_broker_buying_power(
-            draft,
-            {"environment": "live"},
-            [{
-                "tr_crcy_cd": "USD",
-                "ovrs_ord_psbl_amt": "50",
-                "frcr_ord_psbl_amt1": "150",
-                "echm_af_ord_psbl_amt": "250",
-                "exrt": "1400",
-            }],
-        )
-
-        self.assertEqual("AWAITING_FX", refreshed["status"])
-        self.assertTrue(refreshed["requires_foreign_exchange"])
-        self.assertEqual("50", refreshed["foreign_exchange_actions"][0]["amount"])
 
     def test_domestic_order_carries_submission_session(self):
         snapshot = {

@@ -92,6 +92,13 @@ class RiskPolicy:
             raise RiskPolicyError("주문 횟수와 시세 허용 시간 정책이 올바르지 않습니다.")
 
 
+#: A weight is a sum of per-symbol quotients, so a plan built to land exactly on
+#: a limit overshoots it in the last bits: ten holdings of 7% add up to
+#: 0.7000000000000002. Without this the limit the user set could never be used
+#: in full - every plan that reached it was refused.
+_WEIGHT_TOLERANCE = 1e-9
+
+
 class RiskEngine:
     def __init__(self, policy: RiskPolicy) -> None:
         self.policy = policy
@@ -160,7 +167,15 @@ class RiskEngine:
                     "목표 수량의 평가금액이 계좌 총자산을 초과합니다.",
                 )
             )
-        if not math.isclose(allocation_total + cash_weight, 1.0, abs_tol=0.0001):
+        # Plans stored before the account was modelled per currency have no
+        # foreign balance recorded, and an account holding none never will.
+        foreign_cash_weight = (
+            self._number(plan, "foreign_cash_weight")
+            if plan.get("foreign_cash_weight") is not None
+            else 0.0
+        )
+        accounted = allocation_total + cash_weight + foreign_cash_weight
+        if not math.isclose(accounted, 1.0, abs_tol=0.0001):
             violations.append(RiskViolation("allocation_total", "목표 비중과 현금 비중의 합이 100%가 아닙니다."))
         if cash_weight < self.policy.min_cash_weight:
             violations.append(RiskViolation("min_cash_weight", "목표 현금 비중이 최소 한도보다 낮습니다."))
@@ -190,8 +205,38 @@ class RiskEngine:
         violations: list[RiskViolation],
     ) -> None:
         for name, weight in weights.items():
-            if weight > limit:
+            if weight > limit + _WEIGHT_TOLERANCE:
                 violations.append(RiskViolation(code, f"{name} 비중 {weight:.2%}가 한도를 초과합니다."))
+
+
+#: KRX-listed funds are named after their sponsor's brand, not with the word
+#: "ETF", so a name test looking for that word read every one of them as an
+#: individual stock and sorted them into the wrong bucket. Sponsors rename
+#: these: KBSTAR became RISE, ARIRANG became PLUS, KINDEX became ACE and KOSEF
+#: became KIWOOM, and the retired names stay listed because an old holding can
+#: still carry one.
+_KRX_FUND_BRANDS = (
+    "kodex",
+    "tiger",
+    "kbstar",
+    "arirang",
+    "kindex",
+    "hanaro",
+    "kosef",
+    "kiwoom",
+    "ace ",
+    "sol ",
+    "rise ",
+    "plus ",
+    "timefolio",
+    "히어로즈",
+)
+
+
+def _is_fund(name: str) -> bool:
+    """Whether a product name belongs to a fund rather than a single company."""
+    lowered = str(name or "").strip().lower()
+    return "etf" in lowered or lowered.startswith(_KRX_FUND_BRANDS)
 
 
 MARKET_COUNTRIES = {
@@ -206,6 +251,131 @@ MARKET_COUNTRIES = {
     "HASE": "VN",
     "VNSE": "VN",
 }
+
+#: What a fund's name says it holds. A won-denominated KRX fund tracking the
+#: S&P 500 carries American market risk, not Korean, so reading its country off
+#: the exchange it trades on made every holding in this account KR - which left
+#: 국가 비중 한도 enforcing nothing and made a country request unsatisfiable.
+#: A single company is different: it belongs to the market it is listed on, and
+#: its name is a name, so only funds are read this way.
+_FUND_COUNTRY_MARKERS = (
+    (("미국", "s&p", "나스닥", "nasdaq", "다우존스", "dow jones"), "US"),
+    (("중국", "차이나", "china", "csi", "항셍", "hang seng"), "CN"),
+    (("일본", "japan", "니케이", "nikkei", "topix"), "JP"),
+    (("유로", "유럽", "europe", "stoxx"), "EU"),
+    (("인도", "india", "nifty"), "IN"),
+    (("베트남", "vietnam"), "VN"),
+)
+
+
+def instrument_country(position: dict[str, Any]) -> str:
+    """Which country's market a holding is exposed to.
+
+    Named after no marker - a domestic index, a 국고채, a commodity - a fund
+    falls back to its exchange like any single company does.
+    """
+    name = str(position.get("prdt_name") or "")
+    if _is_fund(name):
+        lowered = name.lower()
+        for markers, country in _FUND_COUNTRY_MARKERS:
+            if any(marker in lowered for marker in markers):
+                return country
+    return MARKET_COUNTRIES.get(str(position.get("market") or "").upper(), "UNKNOWN")
+
+
+
+def project_account_after_plan(
+    snapshot: dict[str, Any],
+    allocations: list[dict[str, Any]] | None,
+) -> dict[str, float]:
+    """Where the account lands if every target quantity is reached.
+
+    A KRX order settles from the 원화 예수금. An overseas order in the paper
+    environment is funded by the broker's own per-currency buying power, so it
+    adds an asset without drawing on that deposit: across the seven fills in
+    this account's history the KRW cash line moved exactly once, for the one
+    domestic buy, and never for the six overseas ones.
+
+    So a purchase does not simply convert cash into holdings. Domestic buying
+    lowers the deposit at constant total assets; overseas buying raises total
+    assets at a constant deposit. Both move the cash weight, in different
+    directions, and `1 - invested` describes neither.
+
+    Cash weight here is the 원화 예수금 over total assets. Foreign currency
+    balances are assets, not the cash a domestic order can spend.
+    """
+    positions = {
+        str(position.get("pdno") or ""): position
+        for position in snapshot.get("positions") or []
+    }
+    total_value = _decimal_or_zero(snapshot.get("total_evaluation_amount"))
+    overseas_cash = sum(
+        _decimal_or_zero(item.get("krw_amount"))
+        for item in snapshot.get("overseas_currencies") or []
+    )
+    if snapshot.get("cash_evaluation_amount") is not None:
+        total_cash = _decimal_or_zero(snapshot.get("cash_evaluation_amount"))
+    else:
+        # Same derivation the store uses when the broker does not report a cash
+        # line: whatever the account is worth beyond what it holds.
+        total_cash = total_value - sum(
+            (_krw_unit_price(position) or 0.0)
+            * float(position.get("hldg_qty") or 0)
+            for position in positions.values()
+        )
+    krw_cash = max(0.0, total_cash - overseas_cash)
+    domestic_spend = 0.0
+    overseas_spend = 0.0
+    for allocation in allocations or []:
+        if not isinstance(allocation, dict):
+            continue
+        position = positions.get(str(allocation.get("symbol") or ""))
+        if position is None:
+            continue
+        price = _krw_unit_price(position)
+        if price is None:
+            continue
+        try:
+            change = int(allocation.get("target_quantity") or 0) - int(
+                float(position.get("hldg_qty") or 0)
+            )
+        except (TypeError, ValueError):
+            continue
+        if str(position.get("market") or "") == "KRX":
+            domestic_spend += change * price
+        else:
+            overseas_spend += change * price
+
+    projected_cash = krw_cash - domestic_spend
+    projected_total = total_value + overseas_spend
+    return {
+        "krw_cash": projected_cash,
+        "total_value": projected_total,
+        "cash_weight": (
+            projected_cash / projected_total if projected_total > 0 else 0.0
+        ),
+    }
+
+
+def _decimal_or_zero(value: Any) -> float:
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _krw_unit_price(position: dict[str, Any]) -> float | None:
+    market_data = position.get("market_data") or {}
+    raw = (
+        market_data.get("price")
+        if str(position.get("currency") or "KRW") == "KRW"
+        else market_data.get("base_price")
+    )
+    try:
+        price = float(raw or 0)
+    except (TypeError, ValueError):
+        return None
+    return price if price > 0 else None
 
 
 def build_proposal_risk_plan(
@@ -224,6 +394,10 @@ def build_proposal_risk_plan(
         raise RiskPolicyError("총 평가금액이 숫자가 아닙니다.") from exc
     if total_value <= 0:
         raise RiskPolicyError("총 평가금액이 0보다 커야 목표 수량을 평가할 수 있습니다.")
+    projected = project_account_after_plan(
+        snapshot, proposal.get("allocations") or []
+    )
+    weight_basis = projected["total_value"] or total_value
     allocations = []
     allocation_total = 0.0
     for proposed in proposal.get("allocations") or []:
@@ -231,7 +405,6 @@ def build_proposal_risk_plan(
         position = positions.get(symbol)
         if not position:
             raise RiskPolicyError(f"제안 종목을 계좌에서 찾을 수 없습니다: {symbol or '-'}")
-        market = str(position.get("market") or "UNKNOWN")
         quote_age = _quote_age_minutes(position, current_time)
         market_data = position.get("market_data") or {}
         raw_base_price = (
@@ -256,12 +429,12 @@ def build_proposal_risk_plan(
             or target_quantity < 0
         ):
             raise RiskPolicyError(f"{symbol}의 목표 수량이 올바르지 않습니다.")
-        target_weight = base_price * target_quantity / total_value
+        target_weight = base_price * target_quantity / weight_basis
         allocation_total += target_weight
         allocations.append(
             {
                 "symbol": symbol,
-                "country": MARKET_COUNTRIES.get(market, "UNKNOWN"),
+                "country": instrument_country(position),
                 "currency": str(position.get("currency") or "UNKNOWN"),
                 "target_weight": target_weight,
                 "target_quantity": target_quantity,
@@ -271,10 +444,17 @@ def build_proposal_risk_plan(
                 "quote_age_minutes": quote_age,
             }
         )
+    foreign_cash = sum(
+        _decimal_or_zero(item.get("krw_amount"))
+        for item in snapshot.get("overseas_currencies") or []
+    )
     return {
         "evaluation_scope": "proposal",
         "allocations": allocations,
-        "cash_weight": 1.0 - allocation_total,
+        "cash_weight": projected["cash_weight"],
+        "foreign_cash_weight": foreign_cash / weight_basis if weight_basis else 0.0,
+        "projected_total_value": projected["total_value"],
+        "projected_krw_cash": projected["krw_cash"],
         "all_sources_attributed": all(
             bool(item.get("source_urls")) for item in proposal.get("allocations") or []
         ),

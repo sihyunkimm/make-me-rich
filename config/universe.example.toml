@@ -1,5 +1,13 @@
 version = 1
 
+# 모든 후보는 KRX 종목입니다. 모의투자에서 해외 주문은 KIS가 통화별 주문가능금액으로
+# 처리해 원화 예수금과 이어지지 않으므로, 해외 종목은 계좌가 낼 수 없는 매수입니다.
+# 해외 자산에는 아래처럼 KRX에 상장된 해외 지수·채권 ETF로 투자합니다.
+# 이 파일에 KRX가 아닌 종목을 적으면 설정을 읽는 단계에서 거부합니다.
+#
+# 아래 ETF 종목코드는 KIS로 확인하지 않았습니다(이 프로젝트는 검증 목적으로도
+# 실제 KIS API를 호출하지 않습니다). 사용 전에 직접 확인하세요.
+
 [[instruments]]
 symbol = "005930"
 name = "삼성전자"
@@ -25,31 +33,61 @@ market = "KRX"
 currency = "KRW"
 
 [[instruments]]
-symbol = "AAPL"
-name = "Apple"
-market = "NASD"
-currency = "USD"
+symbol = "069500"
+name = "KODEX 200"
+market = "KRX"
+currency = "KRW"
 
 [[instruments]]
-symbol = "MSFT"
-name = "Microsoft"
-market = "NASD"
-currency = "USD"
+symbol = "102110"
+name = "TIGER 200"
+market = "KRX"
+currency = "KRW"
 
 [[instruments]]
-symbol = "NVDA"
-name = "NVIDIA"
-market = "NASD"
-currency = "USD"
+symbol = "229200"
+name = "KODEX 코스닥150"
+market = "KRX"
+currency = "KRW"
 
 [[instruments]]
-symbol = "AMZN"
-name = "Amazon"
-market = "NASD"
-currency = "USD"
+symbol = "360750"
+name = "TIGER 미국S&P500"
+market = "KRX"
+currency = "KRW"
 
 [[instruments]]
-symbol = "GOOGL"
-name = "Alphabet"
-market = "NASD"
-currency = "USD"
+symbol = "379800"
+name = "KODEX 미국S&P500TR"
+market = "KRX"
+currency = "KRW"
+
+[[instruments]]
+symbol = "133690"
+name = "TIGER 미국나스닥100"
+market = "KRX"
+currency = "KRW"
+
+[[instruments]]
+symbol = "379810"
+name = "KODEX 미국나스닥100TR"
+market = "KRX"
+currency = "KRW"
+
+[[instruments]]
+symbol = "305080"
+name = "TIGER 미국채10년선물"
+market = "KRX"
+currency = "KRW"
+
+[[instruments]]
+symbol = "153130"
+name = "KODEX 단기채권"
+market = "KRX"
+currency = "KRW"
+
+[[instruments]]
+symbol = "132030"
+name = "KODEX 골드선물(H)"
+market = "KRX"
+currency = "KRW"

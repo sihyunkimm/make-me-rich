@@ -5,30 +5,48 @@ from pathlib import Path
 from threading import Event, Thread
 from unittest.mock import Mock, patch
 
+from make_me_rich import cli
 from make_me_rich.cli import (
+    ANALYSIS_STALLED_FORMAT_ATTEMPTS,
     PlanGenerationCanceled,
+    build_parser,
     _add_fx_valuation,
     _add_market_context,
     _collect_snapshot,
     _ensure_snapshot_fresh,
     _ensure_planning_research_context,
-    _execution_state,
-    _needs_initial_portfolio_run,
     _planning_quote_positions,
     _prepare_planning_market_context,
     _proposal_uses_deferred_quote,
     _risk_failure_message,
-    _run_automated_cycle,
     _run_shadow,
     _reusable_snapshot,
     _save_proposal_risk_evaluation,
     _save_analysis,
     main,
 )
+from make_me_rich.dashboard import APPROVAL_SNAPSHOT_MAX_AGE_MINUTES
 from make_me_rich.ollama_client import OllamaApiError, OllamaTransientError
 from make_me_rich.config import KisSettings, OllamaSettings
-from make_me_rich.kis import KisApiError
+from make_me_rich.kis import KisApiError, KisRequestCanceled
+from make_me_rich.universe import DEFAULT_INSTRUMENTS
+from make_me_rich.reconciliation import execution_state as _execution_state
+from make_me_rich.risk import RiskPolicy
 from make_me_rich.storage import SnapshotStore
+
+
+def run_shadow_flow(argv: list[str]) -> int:
+    """Run the planning flow with CLI defaults, the way the dashboard drives it.
+
+    The CLI only exposes `run` and `token` now, so these tests call the planner
+    directly. The exit-code contract of the old subcommand is reproduced here so
+    the assertions still describe what a caller observes on failure.
+    """
+    try:
+        _run_shadow(build_parser().parse_args(argv))
+    except (OllamaApiError, KisApiError):
+        return 1
+    return 0
 
 
 class CliTests(unittest.TestCase):
@@ -141,37 +159,68 @@ class CliTests(unittest.TestCase):
         self.assertIn("BIL", symbols)
         self.assertIn("SGOV", symbols)
 
-    def test_planning_quotes_prioritize_the_only_requested_country(self):
-        positions = [
+    #: Ten companies and three funds, in the order the universe lists them:
+    #: every company first, which is what used to starve the funds.
+    def _stocks_and_funds(self):
+        return [
             *[
                 {
                     "pdno": f"KR{index:02d}",
+                    "prdt_name": f"한국 종목 {index}",
                     "market": "KRX",
                     "hldg_qty": "0",
                     "eligible_for_proposal": True,
                 }
-                for index in range(5)
+                for index in range(10)
             ],
             *[
                 {
-                    "pdno": f"US{index:02d}",
-                    "market": "NASD",
+                    "pdno": symbol,
+                    "prdt_name": name,
+                    "market": "KRX",
                     "hldg_qty": "0",
                     "eligible_for_proposal": True,
                 }
-                for index in range(5)
+                for symbol, name in (
+                    ("069500", "KODEX 200"),
+                    ("360750", "TIGER 미국S&P500"),
+                    ("153130", "KODEX 단기채권"),
+                )
             ],
         ]
 
+    def test_a_fund_is_quoted_even_when_nothing_asks_for_one(self):
+        # Taking candidates in list order spent the whole quote budget on
+        # companies, so the model could only reach a fund it had no price for.
         selected = _planning_quote_positions(
-            positions,
-            "미국 개별주 70%, 현금 30%로 구성해.",
-            candidate_limit=4,
+            self._stocks_and_funds(), "", candidate_limit=4
         )
 
         self.assertEqual(
-            ["US00", "US01", "US02", "US03"],
+            ["KR00", "069500", "KR01", "360750"],
             [item["pdno"] for item in selected],
+        )
+
+    def test_a_requested_bucket_brings_its_own_funds_forward(self):
+        # Which funds those are is the classifier's answer, not a ticker list
+        # kept here - that list still named SPY and BIL long after the account
+        # stopped being able to buy either.
+        selected = _planning_quote_positions(
+            self._stocks_and_funds(), "S&P500 30%로 구성해.", candidate_limit=4
+        )
+
+        self.assertEqual(
+            ["KR00", "360750", "KR01", "069500"],
+            [item["pdno"] for item in selected],
+        )
+
+    def test_a_requested_bond_bucket_brings_its_own_funds_forward(self):
+        selected = _planning_quote_positions(
+            self._stocks_and_funds(), "단기채 ETF 20%로 구성해.", candidate_limit=2
+        )
+
+        self.assertEqual(
+            ["KR00", "153130"], [item["pdno"] for item in selected]
         )
 
     def test_planning_quotes_keep_named_quantities_outside_requested_country(self):
@@ -270,7 +319,7 @@ class CliTests(unittest.TestCase):
                 "hldg_qty": "0",
                 "eligible_for_proposal": True,
             }
-            for index in range(28)
+            for index in range(48)
         ]
         client = Mock()
 
@@ -287,7 +336,7 @@ class CliTests(unittest.TestCase):
         ) as add_market_context_mock:
             _prepare_planning_market_context(client, positions)
 
-        self.assertEqual(20, add_market_context_mock.call_count)
+        self.assertEqual(40, add_market_context_mock.call_count)
         deferred = [
             item
             for item in positions
@@ -323,6 +372,30 @@ class CliTests(unittest.TestCase):
             )
         )
 
+    def test_a_canceled_run_stops_instead_of_finishing_the_candidate_list(self):
+        # A failed quote means "this candidate is unavailable, try the next
+        # one". A cancel means the opposite, and the loop above would otherwise
+        # walk all twenty candidates before anyone noticed.
+        positions = [
+            {
+                "pdno": f"SYM{index:02d}",
+                "market": "KRX",
+                "currency": "KRW",
+                "hldg_qty": "0",
+                "eligible_for_proposal": True,
+            }
+            for index in range(5)
+        ]
+
+        with patch(
+            "make_me_rich.cli._add_market_context",
+            side_effect=KisRequestCanceled("취소"),
+        ) as add_market_context:
+            with self.assertRaises(KisRequestCanceled):
+                _prepare_planning_market_context(Mock(), positions)
+
+        self.assertEqual(1, add_market_context.call_count)
+
     def test_account_exchange_rate_adds_overseas_base_price_without_research(self):
         positions = [
             {
@@ -339,110 +412,6 @@ class CliTests(unittest.TestCase):
         )
 
         self.assertEqual("280000", positions[0]["market_data"]["base_price"])
-
-    def test_automated_cycle_records_no_proposal_after_planning(self):
-        store = Mock()
-        store.start_operation.return_value = 14
-        store.latest_analysis.return_value = {
-            "id": 9,
-            "result": {"proposal": {"status": "hold"}},
-        }
-        server = Mock()
-        server.store = store
-
-        _run_automated_cycle(Mock(env_file=Path(".env")), server)
-
-        server.run_shadow_sync.assert_called_once_with()
-        store.start_operation.assert_called_once_with("automated-run")
-        store.complete_operation.assert_called_once_with(14, analysis_id=9)
-
-    def test_paper_submit_is_blocked_by_order_control(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            database = Path(temporary_directory) / "control.db"
-            SnapshotStore(database).set_order_submission_enabled(False)
-            with (
-                patch(
-                    "make_me_rich.cli.KisSettings.from_env",
-                    return_value=KisSettings("paper", "key", "secret", "12345678"),
-                ),
-                patch("make_me_rich.cli.KisClient") as client,
-            ):
-                exit_code = main(["paper-submit", "--db", str(database)])
-
-        self.assertEqual(1, exit_code)
-        client.assert_not_called()
-
-    def test_paper_submit_is_blocked_by_unresolved_order(self):
-        store = Mock()
-        store.order_submission_control.return_value = {"orders_enabled": True}
-        store.unresolved_order_count.return_value = 1
-        with (
-            patch(
-                "make_me_rich.cli.KisSettings.from_env",
-                return_value=KisSettings("paper", "key", "secret", "12345678"),
-            ),
-            patch("make_me_rich.cli.SnapshotStore", return_value=store),
-            patch("make_me_rich.cli.KisClient") as client,
-        ):
-            exit_code = main(["paper-submit"])
-
-        self.assertEqual(1, exit_code)
-        client.assert_not_called()
-
-    def test_paper_submit_only_submits_orders_in_open_session(self):
-        ready_order = {
-            "id": 1,
-            "market": "KRX",
-            "symbol": "005930",
-            "side": "BUY",
-            "quantity": 1,
-            "limit_price": "70000",
-            "minimum_price": "66500",
-            "maximum_price": "73500",
-        }
-        waiting_order = {
-            "id": 2,
-            "market": "NASD",
-            "symbol": "AAPL",
-            "side": "BUY",
-            "quantity": 1,
-            "limit_price": "200",
-            "minimum_price": "190",
-            "maximum_price": "210",
-        }
-        store = Mock()
-        store.order_submission_control.return_value = {"orders_enabled": True}
-        store.unresolved_order_count.return_value = 0
-        store.orders_in_state.return_value = [ready_order, waiting_order]
-        client = Mock()
-        client.get_domestic_quote.return_value = {"stck_prpr": "70000"}
-        client.submit_order.return_value = {"broker_order_number": "12345"}
-        store.transition_order.side_effect = [
-            {**ready_order, "state": "SUBMITTING"},
-            {**ready_order, "state": "SUBMITTED", "broker_order_number": "12345"},
-        ]
-        with (
-            patch(
-                "make_me_rich.cli.KisSettings.from_env",
-                return_value=KisSettings("paper", "key", "secret", "12345678"),
-            ),
-            patch("make_me_rich.cli.SnapshotStore", return_value=store),
-            patch("make_me_rich.cli.KisClient", return_value=client),
-            patch(
-                "make_me_rich.order_submission.split_orders_by_submission_session",
-                return_value=([ready_order], [waiting_order]),
-            ),
-        ):
-            exit_code = main(["paper-submit"])
-
-        self.assertEqual(0, exit_code)
-        client.submit_order.assert_called_once_with(ready_order)
-        store.transition_order.assert_any_call(1, "RISK_APPROVED", "SUBMITTING")
-        self.assertEqual(2, store.transition_order.call_count)
-        transitioned_order_ids = [
-            call.args[0] for call in store.transition_order.call_args_list
-        ]
-        self.assertNotIn(2, transitioned_order_ids)
 
     def test_execution_state_distinguishes_partial_and_terminal_results(self):
         self.assertEqual(
@@ -579,73 +548,6 @@ class CliTests(unittest.TestCase):
             [{"currency": "USD", "exchange_rate": "1400"}],
             balance["overseas_exchange_rates"],
         )
-
-    @patch("make_me_rich.cli.collect_official_context")
-    def test_official_collect_saves_context(self, collect):
-        context = {
-            "captured_at": datetime.now(timezone.utc).isoformat(),
-            "items": [
-                {
-                    "category": "filing",
-                    "title": "Apple 8-K",
-                    "summary": "공식 공시",
-                    "symbols": ["AAPL"],
-                    "source": {
-                        "name": "U.S. SEC EDGAR",
-                        "url": "https://www.sec.gov/example",
-                        "published_at": datetime.now(timezone.utc).isoformat(),
-                    },
-                }
-            ],
-        }
-        collect.return_value = context
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            database = Path(temporary_directory) / "official.db"
-            config = Path(temporary_directory) / "official.toml"
-            config.write_text("version = 1", encoding="utf-8")
-
-            exit_code = main(
-                [
-                    "official-collect",
-                    "--db",
-                    str(database),
-                    "--official-research-config",
-                    str(config),
-                ]
-            )
-
-            self.assertEqual(0, exit_code)
-            self.assertEqual(context, SnapshotStore(database).latest_research_context()["content"])
-    @patch("make_me_rich.cli.time.sleep", side_effect=KeyboardInterrupt)
-    def test_scheduler_records_stopped_status_on_exit(self, sleep):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            database = root / "schedule.db"
-            schedule = root / "schedule.toml"
-            schedule.write_text(
-                """
-[schedule]
-timezone = "Asia/Seoul"
-times = ["09:10"]
-weekdays = [1, 2, 3, 4, 5]
-poll_interval_seconds = 30
-""".strip(),
-                encoding="utf-8",
-            )
-
-            exit_code = main(
-                [
-                    "schedule",
-                    "--db",
-                    str(database),
-                    "--schedule-config",
-                    str(schedule),
-                ]
-            )
-
-            self.assertEqual(0, exit_code)
-            self.assertEqual("stopped", SnapshotStore(database).scheduler_status()["status"])
-            sleep.assert_called_once_with(30)
 
     def test_proposed_portfolio_is_saved_as_risk_evaluation(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -828,6 +730,7 @@ poll_interval_seconds = 30
                 user_request="",
                 format_feedback=None,
                 proposal_required=False,
+                account_drift=None,
             )
             self.assertEqual(snapshot_id, store.latest_analysis()["snapshot_id"])
 
@@ -1031,51 +934,6 @@ allow_ai_policy_changes = false
             self.assertEqual(10, constraints["max_quote_age_minutes"])
             self.assertTrue(constraints["require_source_attribution"])
 
-    def test_empty_account_without_candidates_needs_initial_portfolio_run(self):
-        self.assertTrue(
-            _needs_initial_portfolio_run(
-                {"positions": [], "cash_weight": 1.0}
-            )
-        )
-        self.assertFalse(
-            _needs_initial_portfolio_run(
-                {
-                    "positions": [
-                        {
-                            "pdno": "AAPL",
-                            "hldg_qty": "0",
-                            "eligible_for_proposal": True,
-                        }
-                    ]
-                }
-            )
-        )
-
-    def test_analyze_bootstraps_shadow_run_for_empty_account(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            root = Path(temporary_directory)
-            database = root / "analysis.db"
-            universe = root / "universe.toml"
-            universe.write_text("version = 1", encoding="utf-8")
-            SnapshotStore(database).save_balance(
-                {"positions": [], "summary": [{"tot_evlu_amt": "10000000"}]},
-                "paper",
-            )
-
-            with patch("make_me_rich.cli._run_shadow") as run_shadow:
-                exit_code = main(
-                    [
-                        "analyze",
-                        "--db",
-                        str(database),
-                        "--universe-config",
-                        str(universe),
-                    ]
-                )
-
-            self.assertEqual(0, exit_code)
-            run_shadow.assert_called_once()
-
     def test_market_context_is_added_to_held_positions(self):
         client = Mock()
         client.get_domestic_quote.return_value = {
@@ -1159,6 +1017,28 @@ allow_ai_policy_changes = false
 
             self.assertEqual(snapshot_id, snapshot["id"])
 
+    def test_a_snapshot_is_not_reused_once_the_plan_would_outlive_it(self):
+        """A plan stops being approvable when its snapshot passes the approval
+        window, and the run takes minutes. Reusing one right up to that window
+        produced plans that expired before they could be read: a 23-minute-old
+        snapshot yielded a plan the approval panel refused seven minutes later,
+        while the page still announced it as ready."""
+        default_age = build_parser().parse_args([]).max_snapshot_age_minutes
+        now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
+        near_expiry = {
+            "captured_at": (
+                now
+                - timedelta(minutes=APPROVAL_SNAPSHOT_MAX_AGE_MINUTES - 1)
+            ).isoformat()
+        }
+
+        with self.assertRaises(OllamaApiError):
+            _ensure_snapshot_fresh(near_expiry, default_age, now)
+        # And what is reused still leaves most of the window to approve in.
+        self.assertLessEqual(
+            default_age * 2, APPROVAL_SNAPSHOT_MAX_AGE_MINUTES
+        )
+
     def test_shadow_run_merges_universe_into_reused_snapshot(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             root = Path(temporary_directory)
@@ -1175,10 +1055,10 @@ market = "KRX"
 currency = "KRW"
 
 [[instruments]]
-symbol = "AAPL"
-name = "Apple"
-market = "NASD"
-currency = "USD"
+symbol = "360750"
+name = "TIGER 미국S&P500"
+market = "KRX"
+currency = "KRW"
 """.strip(),
                 encoding="utf-8",
             )
@@ -1250,9 +1130,9 @@ allow_ai_policy_changes = false
                                 ],
                             },
                             {
-                                "symbol": "AAPL",
-                                "market": "NASD",
-                                "currency": "USD",
+                                "symbol": "360750",
+                                "market": "KRX",
+                                "currency": "KRW",
                                 "target_quantity": 0,
                                 "max_price_deviation_rate": 0.05,
                                 "rationale": "후보 검토",
@@ -1272,10 +1152,7 @@ allow_ai_policy_changes = false
                         "source": "KIS Open API",
                         "source_url": "https://apiportal.koreainvestment.com/",
                         "captured_at": captured_at,
-                        "price": "244000" if position["pdno"] == "005930" else "333",
-                        "base_price": (
-                            None if position["pdno"] == "005930" else "496000"
-                        ),
+                        "price": "244000" if position["pdno"] == "005930" else "20000",
                     }
 
             args = Mock(
@@ -1319,7 +1196,7 @@ allow_ai_policy_changes = false
                 position["pdno"]
                 for position in store.get_snapshot(snapshot_id)["positions"]
             }
-            self.assertTrue({"005930", "AAPL"} <= analyzed_symbols)
+            self.assertTrue({"005930", "360750"} <= analyzed_symbols)
             self.assertEqual(analyzed_symbols, stored_symbols)
             self.assertGreater(len(analyzed_symbols), 1)
 
@@ -1471,7 +1348,15 @@ allow_ai_policy_changes = false
                     "make_me_rich.cli.KisSettings.from_env",
                     return_value=KisSettings("paper", "key", "secret", "12345678"),
                 ),
-                patch("make_me_rich.cli.KisClient"),
+                # The real client always returns (name, closes); a bare
+                # MagicMock unpacks to nothing.
+                patch(
+                    "make_me_rich.cli.KisClient",
+                    **{
+                        "return_value.get_domestic_daily_chart"
+                        ".return_value": ("삼성전자", ["100"]),
+                    },
+                ),
                 patch("make_me_rich.cli.ensure_ollama_running"),
                 patch(
                     "make_me_rich.cli._collect_snapshot",
@@ -1498,9 +1383,7 @@ allow_ai_policy_changes = false
                     })
                     for position in positions
                 ]
-                exit_code = main(
-                    [
-                        "shadow-run",
+                exit_code = run_shadow_flow([
                         "--db",
                         str(database),
                         "--official-research-config",
@@ -1517,7 +1400,9 @@ allow_ai_policy_changes = false
             self.assertEqual(1, store.latest_operation()["snapshot_id"])
             self.assertEqual(1, store.latest_operation()["analysis_id"])
             self.assertGreaterEqual(add_market_context.call_count, 12)
-            self.assertEqual(62, len(store.latest()["positions"]))
+            self.assertEqual(
+                len(DEFAULT_INSTRUMENTS), len(store.latest()["positions"])
+            )
 
     def test_shadow_run_reuses_snapshot_but_fails_without_a_proposal(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -1558,9 +1443,7 @@ allow_ai_policy_changes = false
                 patch("make_me_rich.cli.KisClient") as kis_client,
             ):
                 ollama_client.return_value.analyze_snapshot.return_value = analysis
-                exit_code = main(
-                    [
-                        "shadow-run",
+                exit_code = run_shadow_flow([
                         "--db",
                         str(database),
                         "--universe-config",
@@ -1576,10 +1459,92 @@ allow_ai_policy_changes = false
             kis_client.assert_not_called()
             self.assertEqual(1, len(store.history()))
             self.assertIsNone(store.latest_analysis())
-            self.assertEqual(8, ollama_client.return_value.analyze_snapshot.call_count)
+            # The mock answers the same way every time, which is what a stuck
+            # model looks like. Spending all eight attempts on it took a live
+            # run 22 minutes to report a refusal it already had after three.
+            self.assertEqual(
+                ANALYSIS_STALLED_FORMAT_ATTEMPTS,
+                ollama_client.return_value.analyze_snapshot.call_count,
+            )
             self.assertEqual("failed", store.latest_operation()["status"])
             self.assertIn("목표 포트폴리오", store.latest_operation()["error"])
+            self.assertIn("추가 재요청을 중단", store.latest_operation()["error"])
+            # And every refusal is readable afterwards, not just the last.
+            retries = [
+                event
+                for event in store.audit_history()
+                if event["event_type"] == "analysis.retry"
+            ]
+            self.assertEqual(
+                [2, 1], [event["payload"]["attempt"] for event in retries]
+            )
             self.assertEqual(snapshot_id, store.latest_operation()["snapshot_id"])
+
+    def test_the_plan_loop_resizes_between_refreshing_quotes_and_checking_risk(self):
+        """Order is the whole point: resizing after the risk check proves nothing.
+
+        Patching the three steps and recording the order is what a reader needs,
+        because the bug was not a missing function but a function called too late.
+        """
+        calls = []
+        analysis = {
+            "response_id": "r",
+            "model": "local-model",
+            "result": {
+                "decision": "review",
+                "summary": "제안",
+                "confidence": 0.8,
+                "observations": [],
+                "risks": [],
+                "data_gaps": [],
+                "proposal": {"status": "proposed", "allocations": []},
+            },
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "shadow.db"
+            store = SnapshotStore(database)
+            snapshot_id = store.save_balance({"positions": [], "summary": []}, "paper")
+            operation_id = store.start_operation("shadow-run")
+            store.update_operation(operation_id, "analyzing", snapshot_id=snapshot_id)
+            store.fail_operation(operation_id, "invalid AI response")
+
+            def record(name, value=None):
+                def spy(*_args, **_kwargs):
+                    calls.append(name)
+                    return value
+
+                return spy
+
+            with (
+                patch("make_me_rich.cli.ensure_ollama_running"),
+                patch(
+                    "make_me_rich.cli.OllamaSettings.from_env",
+                    return_value=OllamaSettings(),
+                ),
+                patch("make_me_rich.cli.OllamaClient") as ollama_client,
+                patch("make_me_rich.cli.KisSettings.from_env"),
+                patch("make_me_rich.cli.KisClient"),
+                patch(
+                    "make_me_rich.cli._refresh_proposal_market_context",
+                    side_effect=record("refresh", store.get_snapshot(snapshot_id)),
+                ),
+                patch(
+                    "make_me_rich.cli._recalculate_after_quote_refresh",
+                    side_effect=record("recalculate"),
+                ),
+                patch(
+                    "make_me_rich.cli._save_proposal_risk_evaluation",
+                    side_effect=record("risk_check"),
+                ),
+            ):
+                ollama_client.return_value.analyze_snapshot = Mock(return_value=analysis)
+                run_shadow_flow([
+                    "--db", str(database),
+                    "--universe-config", str(Path(folder) / "missing-universe.toml"),
+                    "--official-research-config", str(Path(folder) / "missing.toml"),
+                ])
+
+        self.assertEqual(["refresh", "recalculate", "risk_check"], calls[:3])
 
     def test_shadow_run_records_failure_stage(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
@@ -1589,16 +1554,22 @@ allow_ai_policy_changes = false
                     "make_me_rich.cli.KisSettings.from_env",
                     return_value=KisSettings("paper", "key", "secret", "12345678"),
                 ),
-                patch("make_me_rich.cli.KisClient"),
+                # The real client always returns (name, closes); a bare
+                # MagicMock unpacks to nothing.
+                patch(
+                    "make_me_rich.cli.KisClient",
+                    **{
+                        "return_value.get_domestic_daily_chart"
+                        ".return_value": ("삼성전자", ["100"]),
+                    },
+                ),
                 patch("make_me_rich.cli.ensure_ollama_running"),
                 patch(
                     "make_me_rich.cli._collect_snapshot",
                     side_effect=OllamaApiError("잔고 조회 실패"),
                 ),
             ):
-                exit_code = main(
-                    [
-                        "shadow-run",
+                exit_code = run_shadow_flow([
                         "--db",
                         str(database),
                         "--official-research-config",
@@ -1705,7 +1676,15 @@ allow_ai_policy_changes = false
                     "make_me_rich.cli.KisSettings.from_env",
                     return_value=KisSettings("paper", "key", "secret", "12345678"),
                 ),
-                patch("make_me_rich.cli.KisClient"),
+                # The real client always returns (name, closes); a bare
+                # MagicMock unpacks to nothing.
+                patch(
+                    "make_me_rich.cli.KisClient",
+                    **{
+                        "return_value.get_domestic_daily_chart"
+                        ".return_value": ("삼성전자", ["100"]),
+                    },
+                ),
                 patch("make_me_rich.cli.ensure_ollama_running"),
                 patch(
                     "make_me_rich.cli._collect_snapshot",
@@ -1738,9 +1717,7 @@ allow_ai_policy_changes = false
                     first,
                     corrected,
                 ]
-                exit_code = main(
-                    [
-                        "shadow-run",
+                exit_code = run_shadow_flow([
                         "--db",
                         str(database),
                         "--universe-config",
@@ -1805,18 +1782,18 @@ allow_ai_policy_changes = false
                 "status": "proposed",
                 "allocations": [
                     {
-                        "symbol": "SPY",
-                        "market": "AMEX",
-                        "currency": "USD",
+                        "symbol": "360750",
+                        "market": "KRX",
+                        "currency": "KRW",
                         "target_quantity": 50,
                         "max_price_deviation_rate": 0.05,
                         "rationale": "S&P 500 비중",
                         "source_urls": ["https://apiportal.koreainvestment.com/"],
                     },
                     {
-                        "symbol": "SGOV",
-                        "market": "AMEX",
-                        "currency": "USD",
+                        "symbol": "153130",
+                        "market": "KRX",
+                        "currency": "KRW",
                         "target_quantity": 20,
                         "max_price_deviation_rate": 0.05,
                         "rationale": "단기채 ETF 비중",
@@ -1832,18 +1809,18 @@ allow_ai_policy_changes = false
                         "source_urls": ["https://apiportal.koreainvestment.com/"],
                     },
                     {
-                        "symbol": "AAPL",
-                        "market": "NASD",
-                        "currency": "USD",
+                        "symbol": "000660",
+                        "market": "KRX",
+                        "currency": "KRW",
                         "target_quantity": 10,
                         "max_price_deviation_rate": 0.05,
                         "rationale": "개별주 분산",
                         "source_urls": ["https://apiportal.koreainvestment.com/"],
                     },
                     {
-                        "symbol": "MSFT",
-                        "market": "NASD",
-                        "currency": "USD",
+                        "symbol": "035420",
+                        "market": "KRX",
+                        "currency": "KRW",
                         "target_quantity": 10,
                         "max_price_deviation_rate": 0.05,
                         "rationale": "개별주 분산",
@@ -1876,38 +1853,38 @@ allow_ai_policy_changes = false
                     "eligible_for_proposal": True,
                 },
                 {
-                    "pdno": "SPY",
+                    "pdno": "360750",
                     "prdt_name": "SPDR S&P 500 ETF",
                     "hldg_qty": "0",
-                    "market": "AMEX",
-                    "currency": "USD",
+                    "market": "KRX",
+                    "currency": "KRW",
                     "scope": "candidate",
                     "eligible_for_proposal": True,
                 },
                 {
-                    "pdno": "SGOV",
+                    "pdno": "153130",
                     "prdt_name": "iShares 0-3 Month Treasury Bond ETF",
                     "hldg_qty": "0",
-                    "market": "AMEX",
-                    "currency": "USD",
+                    "market": "KRX",
+                    "currency": "KRW",
                     "scope": "candidate",
                     "eligible_for_proposal": True,
                 },
                 {
-                    "pdno": "AAPL",
+                    "pdno": "000660",
                     "prdt_name": "Apple",
                     "hldg_qty": "0",
-                    "market": "NASD",
-                    "currency": "USD",
+                    "market": "KRX",
+                    "currency": "KRW",
                     "scope": "candidate",
                     "eligible_for_proposal": True,
                 },
                 {
-                    "pdno": "MSFT",
+                    "pdno": "035420",
                     "prdt_name": "Microsoft",
                     "hldg_qty": "0",
-                    "market": "NASD",
-                    "currency": "USD",
+                    "market": "KRX",
+                    "currency": "KRW",
                     "scope": "candidate",
                     "eligible_for_proposal": True,
                 },
@@ -1945,7 +1922,15 @@ allow_ai_policy_changes = false
                     "make_me_rich.cli.KisSettings.from_env",
                     return_value=KisSettings("paper", "key", "secret", "12345678"),
                 ),
-                patch("make_me_rich.cli.KisClient"),
+                # The real client always returns (name, closes); a bare
+                # MagicMock unpacks to nothing.
+                patch(
+                    "make_me_rich.cli.KisClient",
+                    **{
+                        "return_value.get_domestic_daily_chart"
+                        ".return_value": ("삼성전자", ["100"]),
+                    },
+                ),
                 patch("make_me_rich.cli.ensure_ollama_running"),
                 patch(
                     "make_me_rich.cli._collect_snapshot",
@@ -1976,7 +1961,7 @@ allow_ai_policy_changes = false
             )
             self.assertGreaterEqual(len(calls), 2)
             self.assertEqual(
-                {"005930", "SPY", "SGOV", "AAPL", "MSFT"},
+                {"005930", "360750", "153130", "000660", "035420"},
                 {
                     symbol
                     for refreshed_call in calls[1:]
@@ -2001,9 +1986,7 @@ allow_ai_policy_changes = false
                     side_effect=OllamaApiError("Ollama 시작 실패"),
                 ),
             ):
-                exit_code = main(
-                    [
-                        "shadow-run",
+                exit_code = run_shadow_flow([
                         "--db",
                         str(database),
                         "--official-research-config",
@@ -2016,6 +1999,245 @@ allow_ai_policy_changes = false
             self.assertEqual("failed", run["status"])
             self.assertEqual("starting_ollama", run["stage"])
             self.assertEqual("Ollama 시작 실패", run["error"])
+
+
+class ProposalMarketRefreshTests(unittest.TestCase):
+    def test_refreshing_the_proposal_quotes_keeps_the_price_trend(self):
+        """The retry analyses used to see less than the first one.
+
+        `_refresh_proposal_market_context` rebuilds market_data for exactly the
+        held and proposed symbols, which dropped the 5/20 day figures the model
+        was given on the first pass. Every risk-retry after that reasoned on a
+        thinner input than the attempt it was correcting.
+        """
+        position = {
+            "pdno": "005930",
+            "hldg_qty": "1",
+            "market": "KRX",
+            "currency": "KRW",
+            "market_data": {
+                "price": "100",
+                "change_rate_5d": "1.20",
+                "change_rate_20d": "-3.40",
+                "range_position": "0.65",
+                "range_days": 20,
+            },
+        }
+        snapshot = {"id": 1, "positions": [position], "overseas_currencies": []}
+
+        def refresh_quote(_client, positions):
+            # What add_market_context really does: a brand new dict.
+            positions[0]["market_data"] = {
+                "price": "101",
+                "change_rate": "1.00",
+                "source_url": "https://example.invalid/",
+                "quote_status": "current",
+            }
+
+        store = Mock()
+        store.latest_research_context.return_value = None
+        store.get_snapshot.return_value = snapshot
+
+        with patch("make_me_rich.cli._add_market_context", side_effect=refresh_quote):
+            cli._refresh_proposal_market_context(
+                store, Mock(), snapshot, {"allocations": [{"symbol": "005930"}]}
+            )
+
+        refreshed = position["market_data"]
+        self.assertEqual("101", refreshed["price"], "시세는 새로 받은 값이어야 합니다")
+        self.assertEqual("1.20", refreshed["change_rate_5d"])
+        self.assertEqual("-3.40", refreshed["change_rate_20d"])
+        self.assertEqual("0.65", refreshed["range_position"])
+
+
+class QuoteRefreshRecalculationTests(unittest.TestCase):
+    """Target quantities are sized against the quotes the model was shown.
+
+    Those quotes are then refreshed for exactly the selected symbols, so a plan
+    that fit the account a moment ago can stop fitting. The order draft is built
+    from the stored analysis, so a resize has to reach the stored row too.
+    """
+
+    #: Every limit released, so the only thing sizing the plan is the account.
+    POLICY = RiskPolicy(
+        max_position_weight=1.0,
+        max_country_weight=1.0,
+        max_currency_weight=1.0,
+        min_cash_weight=0.0,
+        max_orders_per_trading_day=10,
+        max_daily_turnover=1.0,
+        allow_market_orders=False,
+        require_fresh_quote=True,
+        max_quote_age_minutes=10,
+        require_source_attribution=True,
+        allow_ai_policy_changes=False,
+    )
+
+    def _analysis(self, quantity):
+        return {
+            "result": {
+                "decision": "review",
+                "proposal": {
+                    "status": "proposed",
+                    "allocations": [
+                        {
+                            "symbol": "005930",
+                            "target_quantity": quantity,
+                            "rationale": "",
+                        }
+                    ],
+                },
+            }
+        }
+
+    def _snapshot(self, price):
+        return {
+            "id": 1,
+            "total_evaluation_amount": "1000000",
+            "positions": [
+                {
+                    "pdno": "005930",
+                    "hldg_qty": "0",
+                    "market": "KRX",
+                    "currency": "KRW",
+                    "market_data": {"price": price},
+                }
+            ],
+        }
+
+    def _run(self, quantity, price):
+        store = Mock()
+        analysis = self._analysis(quantity)
+        cli._recalculate_after_quote_refresh(
+            store, 7, analysis, self._snapshot(price), self.POLICY
+        )
+        return store, analysis["result"]["proposal"]["allocations"][0]
+
+    def test_a_plan_that_stopped_fitting_is_resized_and_stored(self):
+        # 8 shares at 100,000 fit a 1,000,000 account; at 200,000 they do not.
+        store, allocation = self._run(8, "200000")
+
+        self.assertEqual(5, allocation["target_quantity"])
+        store.update_analysis_result.assert_called_once()
+        stored = store.update_analysis_result.call_args.args[1]
+        self.assertEqual(
+            5, stored["proposal"]["allocations"][0]["target_quantity"]
+        )
+
+    def test_a_plan_that_still_fits_is_left_alone_and_not_rewritten(self):
+        store, allocation = self._run(4, "100000")
+
+        self.assertEqual(4, allocation["target_quantity"])
+        store.update_analysis_result.assert_not_called()
+
+    def test_an_analysis_without_a_proposal_is_not_touched(self):
+        store = Mock()
+        analysis = {"result": {"decision": "hold", "proposal": {"status": "none"}}}
+
+        cli._recalculate_after_quote_refresh(
+            store, 7, analysis, self._snapshot("200000"), self.POLICY
+        )
+
+        store.update_analysis_result.assert_not_called()
+
+
+class RiskPolicySeedingTests(unittest.TestCase):
+    """The dashboard writes every settings change to the policy path.
+
+    Pointing that path at the tracked example turned the user's own limits into
+    a repository change that any checkout would overwrite.
+    """
+
+    def test_the_default_policy_path_is_not_the_tracked_example(self):
+        default = build_parser().parse_args([]).risk_policy
+
+        self.assertEqual(Path("config/risk-policy.toml"), default)
+
+    def test_a_missing_policy_is_created_from_the_shipped_defaults(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / "config"
+            config.mkdir()
+            (config / "risk-policy.example.toml").write_text(
+                "version = 1", encoding="utf-8"
+            )
+            live = config / "risk-policy.toml"
+
+            cli._seed_risk_policy(live)
+
+            self.assertEqual("version = 1", live.read_text(encoding="utf-8"))
+
+    def test_settings_already_saved_are_never_overwritten(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = Path(folder) / "config"
+            config.mkdir()
+            (config / "risk-policy.example.toml").write_text(
+                "version = 1\nshipped = true\n", encoding="utf-8"
+            )
+            live = config / "risk-policy.toml"
+            live.write_text("version = 1\nmine = true\n", encoding="utf-8")
+
+            cli._seed_risk_policy(live)
+
+            self.assertIn("mine = true", live.read_text(encoding="utf-8"))
+
+    def test_the_shipped_example_still_parses_as_a_policy(self):
+        # It is copied verbatim on first run, so a broken example is a broken
+        # first start rather than a documentation problem.
+        policy = RiskPolicy.from_toml(Path("config/risk-policy.example.toml"))
+
+        self.assertEqual(1.0, max(policy.max_position_weight, 1.0))
+
+
+class AccountDriftTests(unittest.TestCase):
+    """Each analysis starts with no memory of the last one."""
+
+    def _store(self, history):
+        store = Mock()
+        store.history.return_value = history
+        return store
+
+    def test_reports_the_move_since_the_previous_collection(self):
+        store = self._store([
+            {"id": 2, "captured_at": "2026-08-22T00:00:00+00:00",
+             "total_evaluation_amount": "11000000", "position_return_rate": 0.012},
+            {"id": 1, "captured_at": "2026-08-21T00:00:00+00:00",
+             "total_evaluation_amount": "10000000", "position_return_rate": -0.004},
+        ])
+        snapshot = {"id": 2, "total_evaluation_amount": "11000000",
+                    "position_return_rate": 0.012}
+
+        drift = cli._account_drift(store, snapshot)
+
+        self.assertEqual("2026-08-21T00:00:00+00:00", drift["previous_captured_at"])
+        self.assertEqual(10.0, drift["total_change_rate"])
+        self.assertEqual(-0.4, drift["previous_return_rate"])
+        self.assertEqual(1.2, drift["current_return_rate"])
+        # Total assets climbs on a paper account just by buying, so the basis of
+        # the honest number has to be stated.
+        self.assertIn("cost", drift["return_rate_basis"])
+
+    def test_the_first_ever_collection_has_nothing_to_compare_against(self):
+        store = self._store([
+            {"id": 1, "captured_at": "2026-08-22T00:00:00+00:00",
+             "total_evaluation_amount": "10000000", "position_return_rate": None},
+        ])
+
+        self.assertIsNone(cli._account_drift(store, {"id": 1}))
+
+    def test_an_unmeasurable_return_is_left_out_rather_than_guessed(self):
+        store = self._store([
+            {"id": 2, "captured_at": "2026-08-22T00:00:00+00:00",
+             "total_evaluation_amount": "10000000", "position_return_rate": None},
+            {"id": 1, "captured_at": "2026-08-21T00:00:00+00:00",
+             "total_evaluation_amount": "10000000", "position_return_rate": None},
+        ])
+
+        drift = cli._account_drift(store, {"id": 2, "total_evaluation_amount": "10000000",
+                                           "position_return_rate": None})
+
+        self.assertNotIn("current_return_rate", drift)
+        self.assertNotIn("previous_return_rate", drift)
+        self.assertEqual(0.0, drift["total_change_rate"])
 
 
 if __name__ == "__main__":

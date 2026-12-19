@@ -9,61 +9,78 @@ class UniverseError(ValueError):
     pass
 
 
-SUPPORTED_MARKETS = {
-    "KRX": "KRW",
-    "NASD": "USD",
-    "NYSE": "USD",
-    "AMEX": "USD",
-    "SEHK": "HKD",
-    "SHAA": "CNY",
-    "SZAA": "CNY",
-    "TKSE": "JPY",
-    "HASE": "VND",
-    "VNSE": "VND",
-}
+#: A paper overseas order is funded by the broker's own per-currency buying
+#: power and never touches the 원화 예수금, so an account whose cash is won
+#: cannot pay for one. Listing an overseas symbol here used to be accepted and
+#: then dropped without a word, which is how a config kept naming five US
+#: stocks that no plan could ever act on. Refusing it at the door says so.
+SUPPORTED_MARKETS = {"KRX": "KRW"}
 
+#: KRX names, because the plan and the order rows are labelled from here and
+#: the broker labels a holding the same way. Half the account read 삼성전자 and
+#: the other half Samsung Electronics for the same company, and in the paper
+#: environment nothing overwrites these: the quote carries no product name.
 _DEFAULT_KRX = (
-    ("005930", "Samsung Electronics"), ("000660", "SK hynix"),
-    ("005380", "Hyundai Motor"), ("035420", "NAVER"),
-    ("035720", "Kakao"), ("051910", "LG Chem"),
-    ("006400", "Samsung SDI"), ("068270", "Celltrion"),
-    ("207940", "Samsung Biologics"), ("005490", "POSCO Holdings"),
-    ("012330", "Hyundai Mobis"), ("105560", "KB Financial"),
-    ("055550", "Shinhan Financial"), ("086790", "Hana Financial"),
-    ("032830", "Samsung Life"), ("034730", "SK Inc."),
-    ("003550", "LG Corp."), ("015760", "Korea Electric Power"),
-    ("000270", "Kia"), ("028260", "Samsung C&T"),
-    ("096770", "SK Innovation"), ("009150", "Samsung Electro-Mechanics"),
-    ("018260", "Samsung SDS"), ("017670", "SK Telecom"),
-    ("066570", "LG Electronics"), ("030200", "KT"),
-    ("010130", "Korea Zinc"), ("097950", "CJ CheilJedang"),
-    ("090430", "Amorepacific"), ("010950", "S-Oil"),
+    ("005930", "삼성전자"), ("000660", "SK하이닉스"),
+    ("005380", "현대차"), ("035420", "NAVER"),
+    ("035720", "카카오"), ("051910", "LG화학"),
+    ("006400", "삼성SDI"), ("068270", "셀트리온"),
+    ("207940", "삼성바이오로직스"), ("005490", "POSCO홀딩스"),
+    ("012330", "현대모비스"), ("105560", "KB금융"),
+    ("055550", "신한지주"), ("086790", "하나금융지주"),
+    ("032830", "삼성생명"), ("034730", "SK"),
+    ("003550", "LG"), ("015760", "한국전력"),
+    ("000270", "기아"), ("028260", "삼성물산"),
+    ("096770", "SK이노베이션"), ("009150", "삼성전기"),
+    ("018260", "삼성에스디에스"), ("017670", "SK텔레콤"),
+    ("066570", "LG전자"), ("030200", "KT"),
+    ("010130", "고려아연"), ("097950", "CJ제일제당"),
+    ("090430", "아모레퍼시픽"), ("010950", "S-Oil"),
 )
-_DEFAULT_US = (
-    ("SPY", "SPDR S&P 500 ETF", "AMEX"), ("QQQ", "Invesco QQQ ETF", "NASD"),
-    ("BIL", "SPDR Bloomberg 1-3 Month T-Bill ETF", "AMEX"),
-    ("SGOV", "iShares 0-3 Month Treasury Bond ETF", "AMEX"),
-    ("AAPL", "Apple", "NASD"), ("MSFT", "Microsoft", "NASD"),
-    ("NVDA", "NVIDIA", "NASD"), ("AMZN", "Amazon", "NASD"),
-    ("GOOGL", "Alphabet", "NASD"), ("META", "Meta Platforms", "NASD"),
-    ("TSLA", "Tesla", "NASD"), ("AVGO", "Broadcom", "NASD"),
-    ("NFLX", "Netflix", "NASD"), ("AMD", "Advanced Micro Devices", "NASD"),
-    ("COST", "Costco", "NASD"), ("LLY", "Eli Lilly", "NYSE"),
-    ("CRM", "Salesforce", "NYSE"), ("ORCL", "Oracle", "NYSE"),
-    ("INTC", "Intel", "NASD"), ("PEP", "PepsiCo", "NASD"),
-    ("JPM", "JPMorgan Chase", "NYSE"), ("V", "Visa", "NYSE"),
-    ("MA", "Mastercard", "NYSE"), ("JNJ", "Johnson & Johnson", "NYSE"),
-    ("PG", "Procter & Gamble", "NYSE"), ("KO", "Coca-Cola", "NYSE"),
-    ("WMT", "Walmart", "NYSE"), ("XOM", "Exxon Mobil", "NYSE"),
-    ("UNH", "UnitedHealth", "NYSE"), ("HD", "Home Depot", "NYSE"),
-    ("DIS", "Walt Disney", "NYSE"), ("BAC", "Bank of America", "NYSE"),
+#: Every asset class this account can reach, bought on the KRX. Overseas
+#: exposure settles from the 원화 예수금 here like any other domestic order,
+#: which is what makes a weight request for it reachable at all.
+#:
+#: Every name below is the one KIS returns for that code, checked against the
+#: paper environment on 2026-08-27. Six were wrong when checked: four sponsors
+#: had renamed their brand (KBSTAR->RISE, ARIRANG->PLUS, KINDEX->ACE,
+#: KOSEF->KIWOOM) and two funds had dropped a TR suffix. A wrong name here is
+#: not cosmetic - the fund test and the country test both read it - so a code
+#: added to config/universe.toml should be checked the same way.
+_DEFAULT_KRX_ETF = (
+    # 국내 지수
+    ("069500", "KODEX 200"),
+    ("102110", "TIGER 200"),
+    ("278530", "KODEX 200TR"),
+    ("148020", "RISE 200"),
+    ("229200", "KODEX 코스닥150"),
+    ("232080", "TIGER 코스닥150"),
+    # 국내 배당·업종
+    ("161510", "PLUS 고배당주"),
+    ("091160", "KODEX 반도체"),
+    ("091170", "KODEX 은행"),
+    # 해외 지수
+    ("360750", "TIGER 미국S&P500"),
+    ("379800", "KODEX 미국S&P500"),
+    ("143850", "TIGER 미국S&P500선물(H)"),
+    ("133690", "TIGER 미국나스닥100"),
+    ("379810", "KODEX 미국나스닥100"),
+    ("195930", "TIGER 유로스탁스50(합성 H)"),
+    ("192090", "TIGER 차이나CSI300"),
+    ("238720", "ACE 일본Nikkei225(H)"),
+    # 채권
+    ("153130", "KODEX 단기채권"),
+    ("214980", "KODEX 단기채권PLUS"),
+    ("114260", "KODEX 국고채3년"),
+    ("148070", "KIWOOM 국고채10년"),
+    ("273130", "KODEX 종합채권(AA-이상)액티브"),
+    ("305080", "TIGER 미국채10년선물"),
+    # 원자재
+    ("132030", "KODEX 골드선물(H)"),
 )
 DEFAULT_INSTRUMENTS = [
     {"symbol": symbol, "name": name, "market": "KRX", "currency": "KRW"}
-    for symbol, name in _DEFAULT_KRX
-] + [
-    {"symbol": symbol, "name": name, "market": market, "currency": "USD"}
-    for symbol, name, market in _DEFAULT_US
+    for symbol, name in (*_DEFAULT_KRX, *_DEFAULT_KRX_ETF)
 ]
 
 
@@ -90,7 +107,10 @@ def load_universe(path: Path) -> list[dict[str, str]]:
         market = _required_string(raw, "market", index).upper()
         currency = _required_string(raw, "currency", index).upper()
         if market not in SUPPORTED_MARKETS:
-            raise UniverseError(f"지원하지 않는 후보 시장입니다: {market}")
+            raise UniverseError(
+                f"{symbol}은 KRX 종목이 아니라 후보로 쓸 수 없습니다: {market}. "
+                "해외 자산은 KRX에 상장된 해외 지수·채권 ETF로 담으세요."
+            )
         if currency != SUPPORTED_MARKETS[market]:
             raise UniverseError(f"{symbol} 통화가 {market} 시장과 일치하지 않습니다.")
         if symbol in symbols:

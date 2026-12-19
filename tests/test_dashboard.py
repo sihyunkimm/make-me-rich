@@ -1,3 +1,5 @@
+import os
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -5,10 +7,18 @@ from tempfile import TemporaryDirectory
 from threading import Event, Lock
 from unittest.mock import Mock, patch
 
-from make_me_rich.dashboard import DashboardHandler, DashboardServer
+from make_me_rich.dashboard import (
+    FINGERPRINTED_ASSETS,
+    WEB_ROOT,
+    DashboardHandler,
+    DashboardServer,
+    asset_fingerprint,
+    render_index_document,
+)
 from make_me_rich.config import KisSettings
 from make_me_rich.kis import KisApiError
 from make_me_rich.risk import RiskPolicy
+from make_me_rich.storage import SnapshotStore
 
 
 RISK_POLICY_TEXT = """version = 1
@@ -35,49 +45,6 @@ allow_ai_policy_changes = false
 
 
 class DashboardHandlerTests(unittest.TestCase):
-    def test_paper_plan_uses_kis_buying_power_instead_of_fx_balance(self):
-        handler = DashboardHandler.__new__(DashboardHandler)
-        handler.server = Mock()
-        handler.server.env_file = Path(".env")
-        draft = {
-            "status": "DRAFT",
-            "orders": [{
-                "symbol": "AAPL",
-                "market": "NASD",
-                "currency": "USD",
-                "side": "BUY",
-                "quantity": 1,
-                "limit_price": "200",
-            }],
-            "blockers": [],
-        }
-        settings = KisSettings("paper", "key", "secret", "12345678")
-
-        with (
-            patch(
-                "make_me_rich.dashboard.KisSettings.from_env",
-                return_value=settings,
-            ),
-            patch("make_me_rich.dashboard.KisClient") as client_class,
-        ):
-            client_class.return_value.get_overseas_buying_power.return_value = {
-                "tr_crcy_cd": "USD",
-                "ovrs_ord_psbl_amt": "100000",
-                "frcr_ord_psbl_amt1": "211514.98",
-                "echm_af_ord_psbl_amt": "100000",
-                "exrt": "1469.4",
-            }
-            refreshed = handler._refresh_draft_broker_funding(
-                draft,
-                {"environment": "paper"},
-            )
-
-        self.assertEqual("DRAFT", refreshed["status"])
-        self.assertFalse(refreshed["requires_foreign_exchange"])
-        client_class.return_value.get_overseas_buying_power.assert_called_once_with(
-            "NASD", "AAPL", "200"
-        )
-
     def test_risk_policy_payload_exposes_every_enforced_policy(self):
         with TemporaryDirectory() as temporary_directory:
             policy_path = Path(temporary_directory) / "risk.toml"
@@ -99,20 +66,21 @@ class DashboardHandlerTests(unittest.TestCase):
             {"label": "주문 환경", "value": "KIS 모의투자만"},
             payload["fixed_constraints"],
         )
-        self.assertIn(
-            {"label": "자동 주문 시장", "value": "KRX, NASDAQ, NYSE, AMEX"},
-            payload["fixed_constraints"],
-        )
-        self.assertIn(
-            {
-                "label": "환전",
-                "value": (
-                    "모의계좌는 KIS 가상 주문자금 자동 적용, "
-                    "실계좌는 통합·환전 후 주문가능금액 확인"
-                ),
-            },
-            payload["fixed_constraints"],
-        )
+        constraints = {
+            item["label"]: item["value"] for item in payload["fixed_constraints"]
+        }
+        markets = constraints["주문 가능 시장"]
+        self.assertIn("KRX", markets)
+        # Naming a market the universe loader now refuses at load time tells
+        # the user to write a config that cannot start the app.
+        for market in ("NASDAQ", "NYSE", "AMEX", "홍콩", "도쿄", "베트남"):
+            self.assertNotIn(market, markets)
+        self.assertIn("원화", constraints["결제 통화"])
+        # Scheduled operation is gone and live accounts cannot submit at all, so
+        # no safety note may still describe either as something the user gets.
+        for value in constraints.values():
+            self.assertNotIn("자동 운용", value)
+            self.assertNotIn("실계좌", value)
         self.assertEqual("default", payload["investment_appetite"])
 
     def test_update_risk_policy_persists_ratio_changes(self):
@@ -459,7 +427,7 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.do_POST()
 
         handler._send_json.assert_called_once_with(
-            {"error": "이미 자동 운용 작업이 실행 중입니다."}, status=409
+            {"error": "이미 계획을 만들고 있습니다."}, status=409
         )
 
     def test_shadow_run_cancel_route_signals_active_generation(self):
@@ -527,18 +495,6 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server.store.latest_approval.assert_called_once_with()
         handler._send_json.assert_called_once_with({"id": 3})
 
-    def test_latest_order_plan_route_returns_store_result(self):
-        handler = DashboardHandler.__new__(DashboardHandler)
-        handler.path = "/api/order-plans/latest"
-        handler.server = Mock()
-        handler.server.store.latest_order_plan.return_value = {"id": 5}
-        handler._send_json = Mock()
-
-        handler.do_GET()
-
-        handler.server.store.latest_order_plan.assert_called_once_with()
-        handler._send_json.assert_called_once_with({"id": 5})
-
     def test_portfolio_plan_route_returns_selectable_history(self):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.path = "/api/portfolio-plans?limit=7"
@@ -597,7 +553,9 @@ class DashboardHandlerTests(unittest.TestCase):
         self.assertEqual(5, options[1]["order_plan"]["id"])
         self.assertEqual(6, options[1]["execution_approval"]["id"])
 
-    def test_portfolio_plan_options_hide_stale_unapproved_analysis(self):
+    def test_an_expired_plan_is_listed_with_the_reason_it_cannot_be_approved(self):
+        """It used to vanish, which is how a run could announce itself finished
+        and leave the approval panel with nothing at all to show for it."""
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.server = Mock()
         handler.server.store.analysis_history.return_value = [
@@ -622,7 +580,9 @@ class DashboardHandlerTests(unittest.TestCase):
 
         options = handler._portfolio_plan_options_payload()
 
-        self.assertEqual([], options)
+        self.assertEqual([8], [item["analysis"]["id"] for item in options])
+        self.assertFalse(options[0]["approvable"])
+        self.assertIn("계좌 기준 시간", options[0]["unapprovable_reason"])
 
     def test_portfolio_plan_options_hide_intermediate_revision(self):
         handler = DashboardHandler.__new__(DashboardHandler)
@@ -653,7 +613,9 @@ class DashboardHandlerTests(unittest.TestCase):
 
         self.assertEqual([178], [item["analysis"]["id"] for item in options])
 
-    def test_portfolio_plan_options_hide_completed_or_canceled_execution(self):
+    def test_a_settled_approval_stays_readable_after_its_orders_finish(self):
+        """An approval the user gave used to disappear the moment its orders
+        stopped moving, leaving no record of what they had approved."""
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.server = Mock()
         handler.server.store.analysis_history.return_value = [
@@ -671,105 +633,148 @@ class DashboardHandlerTests(unittest.TestCase):
         }
         handler.server.store.order_plan_for_approval.return_value = {"id": 5}
         handler.server.store.execution_approval_for_plan.return_value = {"id": 6}
+        handler.server.store.get_snapshot.return_value = {"positions": []}
 
         options = handler._portfolio_plan_options_payload()
 
-        self.assertEqual([], options)
+        self.assertEqual([7], [item["analysis"]["id"] for item in options])
+        self.assertEqual(6, options[0]["execution_approval"]["id"])
+        self.assertFalse(options[0]["approvable"])
+        self.assertIn("실행이 끝난", options[0]["unapprovable_reason"])
 
-    def test_latest_order_plan_revalidates_an_unexecuted_saved_plan(self):
+    def test_a_plan_whose_orders_are_still_moving_stays_approvable(self):
         handler = DashboardHandler.__new__(DashboardHandler)
         handler.server = Mock()
-        handler.server.store.latest_order_plan.return_value = {
-            "id": 5,
-            "approval_id": 5,
-            "snapshot_id": 4,
-            "status": "DRAFT",
-            "plan": {"orders": [{"symbol": "005930", "side": "SELL"}]},
+        handler.server.store.analysis_history.return_value = [
+            {
+                "id": 7,
+                "snapshot_id": 17,
+                "result": {"proposal": {"status": "proposed"}},
+            }
+        ]
+        handler.server.store.latest_risk_evaluation.return_value = None
+        handler.server.store.active_order_plan_ids.return_value = {5}
+        handler.server.store.approval_for_analysis.return_value = {
+            "id": 3,
+            "risk_evaluation_id": 10,
         }
+        handler.server.store.order_plan_for_approval.return_value = {"id": 5}
+        handler.server.store.execution_approval_for_plan.return_value = {"id": 6}
+        handler.server.store.get_snapshot.return_value = {"positions": []}
+
+        options = handler._portfolio_plan_options_payload()
+
+        self.assertTrue(options[0]["approvable"])
+        self.assertIsNone(options[0]["unapprovable_reason"])
+
+    def _plan_options_across_snapshots(self, reference, latest, order_plan):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.store.analysis_history.return_value = [
+            {
+                "id": 8,
+                "snapshot_id": 4,
+                "result": {"proposal": {"status": "proposed"}},
+            }
+        ]
+        handler.server.store.latest_risk_evaluation.return_value = None
+        handler.server.store.completed_plan_analysis_ids.return_value = {8}
+        handler.server.store.active_order_plan_ids.return_value = set()
+        handler.server.store.approval_for_analysis.return_value = (
+            {"id": 3, "risk_evaluation_id": 10} if order_plan else None
+        )
+        handler.server.store.order_plan_for_approval.return_value = order_plan
         handler.server.store.execution_approval_for_plan.return_value = None
-        handler.server.store.get_approval.return_value = {
-            "id": 5,
-            "proposal": {
-                "allocations": [
-                    {"symbol": "005930", "target_weight": 0.01}
-                ],
-            },
+        handler.server.store.get_risk_evaluation.return_value = {"id": 10}
+        handler.server.store.get_snapshot.return_value = reference
+        handler.server.store.latest.return_value = latest
+        return handler._portfolio_plan_options_payload()[0]
+
+    @staticmethod
+    def _snapshot(snapshot_id, domestic):
+        return {
+            "id": snapshot_id,
+            "captured_at": datetime.now(timezone.utc).isoformat(),
+            "environment": "paper",
+            "domestic_evaluation_amount": domestic,
+            "overseas_evaluation_amount": "0",
+            "positions": [{"pdno": "005930", "market": "KRX",
+                           "currency": "KRW", "hldg_qty": "1"}],
         }
-        handler.server.store.get_snapshot.return_value = {
-            "id": 4,
-            "total_evaluation_amount": "9969960",
+
+    def test_a_newer_snapshot_does_not_by_itself_kill_an_unapproved_plan(self):
+        """A 계좌 동기화 press makes a snapshot whose holdings are identical and
+        whose valuation has drifted. The first approval rebuilds the draft
+        against it, so refusing here would refuse an approval that works - and
+        the page used to, on the plan's snapshot no longer being the newest."""
+        option = self._plan_options_across_snapshots(
+            self._snapshot(4, "10000000"), self._snapshot(5, "10008100"), None
+        )
+
+        self.assertTrue(option["approvable"])
+        self.assertIsNone(option["unapprovable_reason"])
+
+    def test_a_half_finished_approval_still_needs_the_valuation_it_was_sized_on(self):
+        """Once an order plan is stored, approving it means taking those exact
+        quantities - and they were sized from that snapshot's 평가금액."""
+        option = self._plan_options_across_snapshots(
+            self._snapshot(4, "10000000"),
+            self._snapshot(5, "10008100"),
+            {"id": 5, "status": "DRAFT"},
+        )
+
+        self.assertFalse(option["approvable"])
+        self.assertIn("평가금액", option["unapprovable_reason"])
+
+    def test_changed_holdings_stop_a_plan_whether_or_not_it_has_a_draft(self):
+        sold = self._snapshot(5, "10000000")
+        sold["positions"] = []
+
+        for order_plan in (None, {"id": 5, "status": "DRAFT"}):
+            option = self._plan_options_across_snapshots(
+                self._snapshot(4, "10000000"), sold, order_plan
+            )
+
+            self.assertFalse(option["approvable"], order_plan)
+            self.assertIn("보유 종목", option["unapprovable_reason"])
+
+    def test_a_plan_carries_the_holdings_its_amounts_are_measured_from(self):
+        """Costs are a distance from the account the plan was built against, so
+        reading them off the newest snapshot priced the wrong holdings - which
+        is why every plan but the very newest showed no money at all. Only the
+        rows the arithmetic touches travel: whole snapshots for twenty plans
+        are a third of a megabyte on every poll."""
+        snapshot = {
             "positions": [
                 {
                     "pdno": "005930",
+                    "prdt_name": "삼성전자",
                     "hldg_qty": "1",
-                    "market": "KRX",
-                    "currency": "KRW",
-                    "market_data": {"price": "255000"},
-                }
-            ],
+                    "market_data": {"price": "266000", "volume": "1234"},
+                },
+                {
+                    "pdno": "069500",
+                    "prdt_name": "KODEX 200",
+                    "hldg_qty": "0",
+                    "market_data": {"price": "108865"},
+                },
+                {
+                    "pdno": "000660",
+                    "prdt_name": "SK하이닉스",
+                    "hldg_qty": "0",
+                    "market_data": {"price": "1724000"},
+                },
+            ]
         }
+        proposal = {"allocations": [{"symbol": "069500"}]}
 
-        payload = handler._latest_order_plan_payload()
+        summary = DashboardHandler._plan_position_summary(snapshot, proposal)
 
-        self.assertEqual("BLOCKED", payload["status"])
-        self.assertTrue(payload["revalidated"])
-        self.assertEqual([], payload["plan"]["orders"])
-        self.assertIn("이전 비중 형식", payload["plan"]["blockers"][0])
-
-    def test_latest_order_plan_preserves_ai_price_range_after_quote_change(self):
-        handler = DashboardHandler.__new__(DashboardHandler)
-        handler.server = Mock()
-        stored_order = {
-            "symbol": "005930",
-            "name": "삼성전자",
-            "market": "KRX",
-            "currency": "KRW",
-            "side": "BUY",
-            "quantity": 1,
-            "current_quantity": 0,
-            "target_quantity": 1,
-            "limit_price": "100000",
-            "reference_price": "100000",
-            "minimum_price": "95000.00",
-            "maximum_price": "105000.00",
-            "max_price_deviation_rate": 0.05,
-        }
-        handler.server.store.latest_order_plan.return_value = {
-            "id": 5,
-            "approval_id": 5,
-            "snapshot_id": 4,
-            "status": "DRAFT",
-            "plan": {"status": "DRAFT", "orders": [stored_order], "blockers": []},
-        }
-        handler.server.store.execution_approval_for_plan.return_value = None
-        handler.server.store.get_approval.return_value = {
-            "id": 5,
-            "proposal": {
-                "allocations": [{
-                    "symbol": "005930",
-                    "target_quantity": 1,
-                    "max_price_deviation_rate": 0.05,
-                }]
-            },
-        }
-        handler.server.store.get_snapshot.return_value = {
-            "id": 4,
-            "total_evaluation_amount": "1000000",
-            "positions": [{
-                "pdno": "005930",
-                "prdt_name": "삼성전자",
-                "hldg_qty": "0",
-                "market": "KRX",
-                "currency": "KRW",
-                "market_data": {"price": "102000"},
-            }],
-        }
-
-        payload = handler._latest_order_plan_payload()
-
-        self.assertEqual("DRAFT", payload["status"])
-        self.assertEqual("100000", payload["plan"]["orders"][0]["reference_price"])
-        self.assertEqual("95000.00", payload["plan"]["orders"][0]["minimum_price"])
+        # The held row and the proposed row, not the untouched candidate.
+        self.assertEqual(["005930", "069500"], [row["pdno"] for row in summary])
+        self.assertEqual("KODEX 200", summary[1]["prdt_name"])
+        self.assertEqual("108865", summary[1]["market_data"]["price"])
+        self.assertNotIn("volume", summary[0]["market_data"])
 
     def test_latest_execution_approval_route_returns_store_result(self):
         handler = DashboardHandler.__new__(DashboardHandler)
@@ -807,6 +812,86 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.do_GET()
 
         handler._send_json.assert_called_once_with({"orders_enabled": False})
+
+    def test_cancel_orders_without_ids_cancels_everything_in_flight(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.env_file = Path(".env")
+        expected = {"discarded_order_count": 2, "cancel_requested_order_count": 1}
+        with (
+            patch(
+                "make_me_rich.dashboard.KisSettings.from_env",
+                return_value=KisSettings("paper", "key", "secret", "12345678"),
+            ),
+            patch("make_me_rich.dashboard.KisClient") as client,
+            patch(
+                "make_me_rich.dashboard.cancel_active_orders",
+                return_value=expected,
+            ) as cancel,
+        ):
+            result = handler._cancel_orders(None)
+
+        self.assertEqual(expected, result)
+        cancel.assert_called_once_with(
+            handler.server.store, client.return_value, "paper", None
+        )
+
+    def test_cancel_orders_passes_selected_ids(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.env_file = Path(".env")
+        with (
+            patch(
+                "make_me_rich.dashboard.KisSettings.from_env",
+                return_value=KisSettings("paper", "key", "secret", "12345678"),
+            ),
+            patch("make_me_rich.dashboard.KisClient") as client,
+            patch(
+                "make_me_rich.dashboard.cancel_active_orders", return_value={}
+            ) as cancel,
+        ):
+            handler._cancel_orders([7, 9])
+
+        cancel.assert_called_once_with(
+            handler.server.store, client.return_value, "paper", [7, 9]
+        )
+
+    def test_cancel_orders_rejects_non_integer_ids(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.env_file = Path(".env")
+        for payload in ([], "3", [True], ["3"], [1.5]):
+            with self.subTest(payload=payload):
+                with (
+                    patch("make_me_rich.dashboard.cancel_active_orders") as cancel,
+                    self.assertRaises(ValueError),
+                ):
+                    handler._cancel_orders(payload)
+                cancel.assert_not_called()
+
+    def test_submit_ready_orders_runs_submission_with_guards(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.env_file = Path(".env")
+        expected = {"submitted_orders": [{"id": 1}]}
+        with (
+            patch(
+                "make_me_rich.dashboard.KisSettings.from_env",
+                return_value=KisSettings("paper", "key", "secret", "12345678"),
+            ),
+            patch("make_me_rich.dashboard.KisClient") as client,
+            patch(
+                "make_me_rich.dashboard.submit_ready_orders",
+                return_value=expected,
+            ) as submit,
+        ):
+            result = handler._submit_ready_orders()
+
+        self.assertEqual(expected, result)
+        # Non-strict: a closed market or paused switch must report a skip, not raise.
+        submit.assert_called_once_with(
+            handler.server.store, client.return_value, "paper"
+        )
 
     def test_reconcile_orders_uses_configured_kis_environment(self):
         handler = DashboardHandler.__new__(DashboardHandler)
@@ -876,6 +961,79 @@ class DashboardHandlerTests(unittest.TestCase):
 
         self.assertEqual(8, result["id"])
         collect.assert_called_once_with(client.return_value, "paper")
+        handler.server.store.save_balance.assert_called_once_with(balance, "paper")
+
+    def test_sync_account_values_positions_before_saving(self):
+        # A sync that skips quotes and FX stores overseas holdings worth nothing,
+        # which drops them from the account total and the allocation chart.
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.env_file = Path(".env")
+        handler.server.store.save_balance.return_value = 9
+        handler.server.store.latest.return_value = {"id": 9, "environment": "paper"}
+        handler.server.store.latest_research_context.return_value = {
+            "content": {"items": []}
+        }
+        positions = [
+            {"pdno": "AAPL", "scope": "overseas", "currency": "USD", "hldg_qty": "1"}
+        ]
+        balance = {
+            "positions": positions,
+            "summary": [],
+            "overseas_summary": [],
+            "overseas_exchange_rates": [{"currency": "USD", "exchange_rate": "1400"}],
+        }
+        with (
+            patch(
+                "make_me_rich.dashboard.KisSettings.from_env",
+                return_value=KisSettings("paper", "key", "secret", "12345678"),
+            ),
+            patch("make_me_rich.dashboard.KisClient") as client,
+            patch(
+                "make_me_rich.dashboard.collect_account_snapshot",
+                return_value=balance,
+            ),
+            patch(
+                "make_me_rich.account_sync.add_market_context",
+                side_effect=lambda _client, rows: [
+                    row.update({"market_data": {"price": "100"}}) for row in rows
+                ],
+            ),
+        ):
+            handler._sync_account()
+
+        # Asserting the real conversion happened, not that a helper was called:
+        # the call moved to account_sync once the monitor needed it too, and a
+        # patch-target assertion would have passed while the monitor stayed broken.
+        self.assertEqual("140000", positions[0]["krw_evaluation_amount"])
+
+    def test_sync_account_still_saves_when_quotes_fail(self):
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler.server = Mock()
+        handler.server.env_file = Path(".env")
+        handler.server.store.save_balance.return_value = 9
+        handler.server.store.latest.return_value = {"id": 9, "environment": "paper"}
+        handler.server.store.latest_research_context.return_value = None
+        balance = {"positions": [], "summary": [], "overseas_summary": []}
+        with (
+            patch(
+                "make_me_rich.dashboard.KisSettings.from_env",
+                return_value=KisSettings("paper", "key", "secret", "12345678"),
+            ),
+            patch("make_me_rich.dashboard.KisClient"),
+            patch(
+                "make_me_rich.dashboard.collect_account_snapshot",
+                return_value=balance,
+            ),
+            patch(
+                "make_me_rich.dashboard.add_market_context",
+                side_effect=KisApiError("시세 조회 실패"),
+            ),
+            patch("make_me_rich.dashboard.add_fx_valuation"),
+        ):
+            result = handler._sync_account()
+
+        self.assertEqual(9, result["id"])
         handler.server.store.save_balance.assert_called_once_with(balance, "paper")
 
     def test_approval_requires_matching_latest_analysis_and_risk_check(self):
@@ -965,134 +1123,17 @@ class DashboardHandlerTests(unittest.TestCase):
                 "blockers": [],
             },
         )
-        save_risk.assert_called_once_with(
-            handler.server.store.save_order_plan.return_value,
-            {
-                "evaluation_scope": "proposal",
-                "allocations": [],
-                "cash_weight": 1.0,
-                "all_sources_attributed": True,
-                "analysis_id": 7,
-                "snapshot_id": 5,
-            },
-            planning_snapshot,
-        )
-
-    def test_approval_preserves_plan_while_foreign_exchange_is_pending(self):
-        handler = DashboardHandler.__new__(DashboardHandler)
-        handler.server = Mock()
-        proposal = {
-            "status": "proposed",
-            "allocations": [{
-                "symbol": "AAPL",
-                "target_quantity": 1,
-                "max_price_deviation_rate": 0.05,
-            }],
-        }
-        draft = {
-            "status": "BLOCKED",
-            "requires_foreign_exchange": True,
-            "foreign_exchange_actions": [
-                {
-                    "from_currency": "KRW",
-                    "to_currency": "USD",
-                    "amount": "100",
-                    "reason": "foreign_buy_shortfall",
-                }
-            ],
-        }
-        handler._build_order_draft_for_analysis = Mock(
-            return_value=(draft, {"id": 4}, {}, {"id": 9}, proposal)
-        )
-        handler.server.store.approve_proposal.return_value = {"id": 2}
-        handler.server.store.save_order_plan.return_value = {
-            "id": 3,
-            "approval_id": 2,
-            "status": "AWAITING_FX",
-            "plan": draft,
-        }
-        handler._save_order_plan_risk = Mock()
-
-        approval = handler._approve_latest_proposal(7)
-
-        self.assertEqual({"id": 2}, approval)
-        handler.server.store.approve_proposal.assert_called_once_with(
-            7, 9, 4, proposal
-        )
-        handler.server.store.save_order_plan.assert_called_once()
-        handler._save_order_plan_risk.assert_called_once()
-
-    def test_funded_account_revalidates_the_same_saved_plan(self):
-        handler = DashboardHandler.__new__(DashboardHandler)
-        handler.server = Mock()
-        captured_at = datetime.now(timezone.utc).isoformat()
-        holding = {
-            "pdno": "005930",
-            "market": "KRX",
-            "currency": "KRW",
-            "hldg_qty": "1",
-        }
-        handler.server.store.get_snapshot.return_value = {
-            "id": 4,
-            "captured_at": captured_at,
-            "environment": "paper",
-            "positions": [holding],
-            "overseas_currencies": [],
-        }
-        latest = {
-            "id": 8,
-            "captured_at": captured_at,
-            "environment": "paper",
-            "positions": [holding],
-            "overseas_currencies": [{"currency": "USD", "amount": "100"}],
-        }
-        handler.server.store.latest.return_value = latest
-        order_plan = {
-            "id": 5,
-            "snapshot_id": 4,
-            "status": "AWAITING_FX",
-            "plan": {
-                "status": "AWAITING_FX",
-                "orders": [
-                    {
-                        "side": "BUY",
-                        "currency": "USD",
-                        "quantity": 1,
-                        "limit_price": "100",
-                    }
-                ],
-                "blockers": [],
-            },
-        }
-        updated = {
-            **order_plan,
-            "snapshot_id": 8,
-            "status": "DRAFT",
-            "plan": {**order_plan["plan"], "status": "DRAFT"},
-        }
-        handler.server.store.update_order_plan.return_value = updated
-        handler.server.store.get_risk_evaluation.return_value = {
-            "id": 9,
-            "plan": {"evaluation_scope": "proposal"},
-        }
-        handler._save_order_plan_risk = Mock()
-
-        result = handler._refresh_order_plan_funding(
-            order_plan,
-            {"risk_evaluation_id": 9},
-        )
-
-        self.assertEqual("DRAFT", result["status"])
-        refreshed = handler.server.store.update_order_plan.call_args.args[2]
-        self.assertFalse(refreshed["requires_foreign_exchange"])
-        handler.server.store.update_order_plan.assert_called_once_with(
-            5, 8, refreshed
-        )
-        handler._save_order_plan_risk.assert_called_once_with(
-            updated,
-            {"evaluation_scope": "proposal"},
-            latest,
-        )
+        # Pinning the whole plan dict made this test fail whenever the risk plan
+        # gained a field; what it is really about is which snapshot and analysis
+        # the saved evaluation belongs to.
+        save_risk.assert_called_once()
+        order_plan, risk_plan, snapshot = save_risk.call_args.args
+        self.assertIs(handler.server.store.save_order_plan.return_value, order_plan)
+        self.assertEqual(planning_snapshot, snapshot)
+        self.assertEqual(7, risk_plan["analysis_id"])
+        self.assertEqual(5, risk_plan["snapshot_id"])
+        self.assertEqual([], risk_plan["allocations"])
+        self.assertEqual(1.0, risk_plan["cash_weight"])
 
     def test_execution_approval_requires_matching_order_plan_risk(self):
         handler = DashboardHandler.__new__(DashboardHandler)
@@ -1325,7 +1366,9 @@ class DashboardHandlerTests(unittest.TestCase):
             "orders_enabled": True
         }
 
-        with self.assertRaisesRegex(ValueError, "계좌 구성이 변경"):
+        # The holdings are identical here; only the valuation moved, and the
+        # message used to blame 구성 변경 for it.
+        with self.assertRaisesRegex(ValueError, "계좌 평가금액이 달라졌습니다"):
             handler._approve_order_execution(5)
 
         handler.server.store.approve_execution.assert_not_called()
@@ -1472,23 +1515,6 @@ class DashboardHandlerTests(unittest.TestCase):
         handler.server.store.latest_operation.assert_called_once_with()
         handler._send_json.assert_called_once_with({"status": "completed"})
 
-    def test_schedule_route_uses_server_config(self):
-        handler = DashboardHandler.__new__(DashboardHandler)
-        handler.path = "/api/schedule"
-        handler.server = Mock()
-        handler.server.schedule_config = Path("config/schedule.toml")
-        handler.server.store.scheduler_status.return_value = {"status": "running"}
-        handler.server.store.latest_operation_for_command.return_value = None
-        handler._send_json = Mock()
-
-        handler.do_GET()
-
-        handler.server.store.scheduler_status.assert_called_once_with()
-        payload = handler._send_json.call_args.args[0]
-        self.assertEqual({"status": "running"}, payload["runtime"])
-        self.assertFalse(payload["enabled"])
-
-
 class DashboardServerTests(unittest.TestCase):
     def test_stale_running_operation_is_recovered(self):
         server = DashboardServer.__new__(DashboardServer)
@@ -1554,18 +1580,6 @@ class DashboardServerTests(unittest.TestCase):
 
         self.assertFalse(server._shadow_active)
 
-    def test_sync_shadow_run_releases_lock_and_propagates_failure(self):
-        server = DashboardServer.__new__(DashboardServer)
-        server.shadow_runner = Mock(side_effect=RuntimeError("failed"))
-        server._shadow_lock = Lock()
-        server._shadow_active = False
-        server._shadow_cancel_event = None
-
-        with self.assertRaisesRegex(RuntimeError, "failed"):
-            server.run_shadow_sync()
-
-        self.assertFalse(server._shadow_active)
-
     def test_cancel_shadow_run_sets_the_current_cancel_event(self):
         server = DashboardServer.__new__(DashboardServer)
         server._shadow_lock = Lock()
@@ -1574,6 +1588,121 @@ class DashboardServerTests(unittest.TestCase):
 
         self.assertTrue(server.cancel_shadow_run())
         self.assertTrue(server._shadow_cancel_event.is_set())
+
+
+class OrphanedPlanRunTests(unittest.TestCase):
+    """A plan run whose process died leaves a row nothing can ever finish.
+
+    `latest_operation` pins a running shadow-run ahead of every other row, so
+    the page keeps showing that stage until something closes it. The only
+    control it offers there is the cancel button, so that button has to work
+    even though no thread is left to interrupt.
+    """
+
+    def _orphaned_server(self, store):
+        server = DashboardServer.__new__(DashboardServer)
+        server.store = store
+        server._shadow_lock = Lock()
+        server._shadow_active = False
+        server._shadow_cancel_event = None
+        return server
+
+    def test_cancel_closes_a_run_no_thread_is_working_on(self):
+        with TemporaryDirectory() as directory:
+            store = SnapshotStore(Path(directory) / "orphan.db")
+            store.update_operation(
+                store.start_operation("shadow-run"), "enriching_market_data"
+            )
+            server = self._orphaned_server(store)
+
+            self.assertTrue(server.cancel_shadow_run())
+
+            self.assertEqual("canceled", store.latest_operation()["status"])
+
+    def test_cancel_reports_nothing_to_cancel_when_no_run_is_open(self):
+        with TemporaryDirectory() as directory:
+            store = SnapshotStore(Path(directory) / "orphan.db")
+            store.complete_operation(store.start_operation("shadow-run"))
+            server = self._orphaned_server(store)
+
+            self.assertFalse(server.cancel_shadow_run())
+
+    def test_a_live_run_keeps_its_row_until_its_own_thread_writes_it(self):
+        # Closing the row from here would tell the page the run ended while the
+        # thread carried on spending KIS calls on it.
+        with TemporaryDirectory() as directory:
+            store = SnapshotStore(Path(directory) / "live.db")
+            store.update_operation(
+                store.start_operation("shadow-run"), "enriching_market_data"
+            )
+            server = self._orphaned_server(store)
+            server._shadow_active = True
+            server._shadow_cancel_event = Event()
+
+            self.assertTrue(server.cancel_shadow_run())
+
+            self.assertEqual("running", store.latest_operation()["status"])
+
+
+class AssetCachingTests(unittest.TestCase):
+    """The page must never serve a stale asset, and never need a manual bump."""
+
+    def test_index_pins_every_asset_to_its_content_hash(self):
+        html = render_index_document().decode("utf-8")
+        for request_path, (filename, _) in FINGERPRINTED_ASSETS.items():
+            with self.subTest(asset=request_path):
+                self.assertIn(
+                    f'"{request_path}?v={asset_fingerprint(filename)}"', html
+                )
+
+    def test_source_html_carries_no_hand_maintained_version(self):
+        # A hand-bumped counter is silently wrong the first time it is forgotten.
+        source = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("?v=", source)
+
+    def test_fingerprint_follows_the_file_contents(self):
+        path = WEB_ROOT / "app.js"
+        original = path.read_bytes()
+        before = asset_fingerprint("app.js")
+        try:
+            path.write_bytes(original + b"\n// probe\n")
+            os.utime(path, ns=(time.time_ns(), time.time_ns() + 1_000_000))
+            self.assertNotEqual(before, asset_fingerprint("app.js"))
+        finally:
+            path.write_bytes(original)
+            os.utime(path, ns=(time.time_ns(), time.time_ns() + 2_000_000))
+        self.assertEqual(before, asset_fingerprint("app.js"))
+
+    def test_only_a_fingerprinted_url_may_be_cached(self):
+        sent = {}
+
+        def capture(data, content_type, *, status=200, cache_control="no-store"):
+            sent["cache_control"] = cache_control
+
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler._send_bytes = capture
+        handler.send_error = Mock()
+
+        handler.path = "/app.js?v=deadbeef"
+        DashboardHandler.do_GET(handler)
+        self.assertEqual("public, max-age=31536000, immutable", sent["cache_control"])
+
+        handler.path = "/app.js"
+        DashboardHandler.do_GET(handler)
+        self.assertEqual("no-cache", sent["cache_control"])
+
+    def test_index_is_always_revalidated(self):
+        sent = {}
+
+        def capture(data, content_type, *, status=200, cache_control="no-store"):
+            sent["cache_control"] = cache_control
+
+        handler = DashboardHandler.__new__(DashboardHandler)
+        handler._send_bytes = capture
+        handler.path = "/"
+        DashboardHandler.do_GET(handler)
+
+        self.assertEqual("no-cache", sent["cache_control"])
 
 
 if __name__ == "__main__":

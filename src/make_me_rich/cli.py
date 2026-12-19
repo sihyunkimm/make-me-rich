@@ -3,30 +3,33 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import shutil
+import subprocess
 import sys
 import time
+import webbrowser
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from threading import Event, Thread
 from typing import Any, Callable
 
-from make_me_rich.account_sync import (
-    collect_account_snapshot as _collect_snapshot,
-    normalize_overseas_positions as _normalize_overseas_positions,
-)
+from make_me_rich.account_sync import collect_account_snapshot as _collect_snapshot
 from make_me_rich.config import ConfigError, KisSettings, OllamaSettings
-from make_me_rich.automation import AutomationSettings
-from make_me_rich.dashboard import create_dashboard_server, serve_dashboard
+from make_me_rich.dashboard import (
+    APPROVAL_SNAPSHOT_MAX_AGE_MINUTES,
+    create_dashboard_server,
+)
 from make_me_rich.execution import proposal_execution_violations
 from make_me_rich.kis import KisApiError, KisClient
 from make_me_rich.market_data import (
     add_fx_valuation as _add_fx_valuation,
     add_market_context as _add_market_context,
+    add_price_trend as _add_price_trend,
+    carry_price_trend as _carry_price_trend,
 )
 from make_me_rich.monitor import run_monitor_cycle
-from make_me_rich.order_cleanup import cancel_orders_from_previous_run
-from make_me_rich.order_submission import submit_ready_orders, submit_ready_paper_orders
+from make_me_rich.order_cleanup import reconcile_and_clear_in_flight_orders
 from make_me_rich.ollama_client import (
     OllamaApiError,
     OllamaClient,
@@ -44,13 +47,7 @@ from make_me_rich.risk import (
 from make_me_rich.research import (
     ResearchContextError,
     ensure_research_context_fresh,
-    validate_research_context,
 )
-from make_me_rich.reconciliation import (
-    execution_state as _execution_state,
-    reconcile_paper_orders,
-)
-from make_me_rich.scheduler import ScheduleError, ScheduleSettings, ShadowScheduler
 from make_me_rich.storage import SnapshotStore
 from make_me_rich.universe import (
     UniverseError,
@@ -103,40 +100,31 @@ def _number(value: Any) -> str:
         return str(value or "0")
 
 
-def _print_balance(result: dict[str, Any]) -> None:
-    positions = [item for item in result["positions"] if float(item.get("hldg_qty") or 0) != 0]
-    print(f"KIS 연결 성공: 국내 보유 종목 {len(positions)}개")
-    for item in positions:
-        print(
-            f"- {item.get('prdt_name') or item.get('pdno')} "
-            f"({_number(item.get('hldg_qty'))}주, 평가금액 {_number(item.get('evlu_amt'))}원)"
-        )
-
-    if result["summary"]:
-        summary = result["summary"][0]
-        print(f"총 평가금액: {_number(summary.get('tot_evlu_amt'))}원")
-        print(f"평가손익 합계: {_number(summary.get('evlu_pfls_smtl_amt'))}원")
-
-
-def _print_overseas_balance(result: dict[str, Any]) -> None:
-    positions = [
-        item for item in result["positions"] if float(item.get("ovrs_cblc_qty") or 0) != 0
-    ]
-    currency = result["currency"]
-    print(f"KIS 해외 잔고 조회 성공: {result['exchange']} 보유 종목 {len(positions)}개")
-    for item in positions:
-        symbol = item.get("ovrs_item_name") or item.get("ovrs_pdno") or "-"
-        print(
-            f"- {symbol} ({_number(item.get('ovrs_cblc_qty'))}주, "
-            f"평가금액 {_number(item.get('ovrs_stck_evlu_amt'))} {currency})"
-        )
-
-
 ANALYSIS_FORMAT_ATTEMPTS = 8
 ANALYSIS_TRANSPORT_ATTEMPTS = 2
 ANALYSIS_RISK_ATTEMPTS = 8
 ANALYSIS_STALLED_RISK_ATTEMPTS = 3
-PLANNING_QUOTE_CANDIDATE_LIMIT = 20
+#: How many identical refusals in a row mean the model is not going to move.
+#: The risk loop has always stopped early on a repeat; the format loop spent
+#: every attempt instead, and a live run took 22 minutes to report a refusal it
+#: had already received eight times in the same words.
+ANALYSIS_STALLED_FORMAT_ATTEMPTS = 3
+#: How many unheld candidates a plan pays a quote for. The two pools below
+#: split it evenly, so this is twice the number of single companies the model
+#: gets to choose from. Quotes are the slow part of planning - one KIS call per
+#: candidate plus one for its price history, against a paper rate limit of one
+#: request per 1.25s - so raising it buys breadth with wall-clock time: 40
+#: costs about 100s on the day's first run and about 50s once the daily closes
+#: are cached.
+PLANNING_QUOTE_CANDIDATE_LIMIT = 40
+#: How old the account snapshot under a new plan may be. A plan stops being
+#: approvable once its snapshot passes the dashboard's approval window, and the
+#: run itself takes minutes, so reusing one right up to that window produced
+#: plans that expired before they could be read: a snapshot captured at 05:45
+#: still counted as reusable at 06:08, and the resulting plan was refused seven
+#: minutes later while the page still announced it as ready. A third of the
+#: window leaves the rest for reading and approving.
+PLANNING_SNAPSHOT_MAX_AGE_MINUTES = APPROVAL_SNAPSHOT_MAX_AGE_MINUTES // 3
 KIS_MARKET_DATA_SOURCE_URL = "https://apiportal.koreainvestment.com/"
 
 
@@ -166,10 +154,6 @@ def _planning_quote_positions(
         str(item.get("bucket") or "")
         for item in constraints.get("target_buckets") or []
     }
-    requested_countries = {
-        str(item.get("country") or "")
-        for item in constraints.get("target_groups") or []
-    }
     priority_symbols = [
         str(item.get("symbol") or "")
         for item in [
@@ -179,10 +163,6 @@ def _planning_quote_positions(
         ]
         if item.get("symbol")
     ]
-    if "s_and_p_500" in requested_buckets:
-        priority_symbols.append("SPY")
-    if "short_term_bond_etf" in requested_buckets:
-        priority_symbols.extend(("BIL", "SGOV"))
 
     selected: list[dict[str, Any]] = []
     selected_symbols = {
@@ -195,14 +175,31 @@ def _planning_quote_positions(
             selected.append(position)
             selected_symbols.add(symbol)
 
-    domestic = [item for item in candidates if item.get("market") == "KRX"]
-    overseas = [item for item in candidates if item.get("market") != "KRX"]
-    if requested_countries == {"KR"}:
-        pools = (domestic,)
-    elif requested_countries == {"US"}:
-        pools = (overseas,)
-    else:
-        pools = (domestic, overseas)
+    # Funds and single companies compete for the same quote budget, and the
+    # universe lists every company before every fund, so taking candidates in
+    # order never reached a fund at all - no plan could hold an ETF without the
+    # model picking one it had no price for. Drawing from both in turn is what
+    # makes one proposable without paying for a quote on every candidate.
+    buckets = {
+        id(item): OllamaClient._allocation_bucket(
+            str(item.get("pdno") or ""), item
+        )
+        for item in candidates
+    }
+
+    def requested_first(item: dict[str, Any]) -> int:
+        # A bucket request is a request for whatever the classifier puts in that
+        # bucket. Naming the tickers here instead is how this reached for SPY
+        # and BIL long after the account stopped being able to buy either.
+        return 0 if buckets[id(item)] in requested_buckets else 1
+
+    pools = tuple(
+        sorted(
+            (item for item in candidates if (buckets[id(item)] == "individual_stocks") is stocks),
+            key=requested_first,
+        )
+        for stocks in (True, False)
+    )
     for index in range(max((len(pool) for pool in pools), default=0)):
         for pool in pools:
             if index >= len(pool) or len(selected) >= candidate_limit:
@@ -236,6 +233,9 @@ def _prepare_planning_market_context(
             _add_market_context(client, [position])
         except KisApiError:
             continue
+    # One extra call per quoted symbol. Affordable because planning runs on
+    # demand, and it replaces a single day of noise with a real trend.
+    _add_price_trend(client, quoted)
     quoted_symbols = {
         str(position.get("pdno") or "")
         for position in quoted
@@ -253,6 +253,80 @@ def _prepare_planning_market_context(
             "captured_at": captured_at,
             "quote_status": "deferred_until_selected",
         }
+
+
+def _account_drift(
+    store: SnapshotStore, snapshot: dict[str, Any]
+) -> dict[str, Any] | None:
+    """How the account moved since the collection before this one.
+
+    Each analysis starts with no memory of the last one, so without this the
+    model cannot tell a portfolio that just dropped from one that has been flat
+    for a week. Return rate is measured against cost basis, which a KIS paper
+    account cannot inflate by simply buying more.
+    """
+    history = store.history(2)
+    previous = next(
+        (item for item in history if item["id"] != snapshot.get("id")), None
+    )
+    if previous is None:
+        return None
+    drift: dict[str, Any] = {"previous_captured_at": previous["captured_at"]}
+    try:
+        before = Decimal(str(previous["total_evaluation_amount"]))
+        now = Decimal(str(snapshot["total_evaluation_amount"]))
+        if before > 0:
+            drift["total_change_rate"] = float(
+                round((now - before) / before * 100, 2)
+            )
+    except (InvalidOperation, KeyError, TypeError, ValueError):
+        pass
+    for key, source in (
+        ("previous_return_rate", previous),
+        ("current_return_rate", snapshot),
+    ):
+        rate = source.get("position_return_rate")
+        if rate is not None:
+            drift[key] = round(float(rate) * 100, 2)
+    # Total assets rises on a paper account just by buying, so say which number
+    # actually measures performance.
+    drift["return_rate_basis"] = "purchase cost of current holdings"
+    return drift
+
+
+def _recalculate_after_quote_refresh(
+    store: SnapshotStore,
+    analysis_id: int,
+    analysis: dict[str, Any],
+    snapshot: dict[str, Any],
+    policy: RiskPolicy,
+) -> None:
+    """Resize the proposal against refreshed quotes and store the result."""
+    result = analysis.get("result")
+    proposal = result.get("proposal") if isinstance(result, dict) else None
+    if not isinstance(proposal, dict) or proposal.get("status") != "proposed":
+        return
+    before = json.dumps(proposal, ensure_ascii=False, sort_keys=True)
+    OllamaClient._normalize_proposal_quantities(
+        result, snapshot, _risk_constraints(policy)
+    )
+    if json.dumps(proposal, ensure_ascii=False, sort_keys=True) != before:
+        store.update_analysis_result(analysis_id, result)
+
+
+def _risk_constraints(policy: RiskPolicy) -> dict[str, Any]:
+    """The policy fields the model is shown and the quantity sizing obeys."""
+    return {
+        "max_position_weight": policy.max_position_weight,
+        "max_country_weight": policy.max_country_weight,
+        "max_currency_weight": policy.max_currency_weight,
+        "min_cash_weight": policy.min_cash_weight,
+        "max_daily_turnover": policy.max_daily_turnover,
+        "max_orders_per_trading_day": policy.max_orders_per_trading_day,
+        "require_fresh_quote": policy.require_fresh_quote,
+        "max_quote_age_minutes": policy.max_quote_age_minutes,
+        "require_source_attribution": policy.require_source_attribution,
+    }
 
 
 def _save_analysis(
@@ -281,22 +355,13 @@ def _save_analysis(
             research_context = None
     risk_constraints = None
     if risk_policy_path is not None:
-        policy = RiskPolicy.from_toml(risk_policy_path)
-        risk_constraints = {
-            "max_position_weight": policy.max_position_weight,
-            "max_country_weight": policy.max_country_weight,
-            "max_currency_weight": policy.max_currency_weight,
-            "min_cash_weight": policy.min_cash_weight,
-            "max_daily_turnover": policy.max_daily_turnover,
-            "max_orders_per_trading_day": policy.max_orders_per_trading_day,
-            "require_fresh_quote": policy.require_fresh_quote,
-            "max_quote_age_minutes": policy.max_quote_age_minutes,
-            "require_source_attribution": policy.require_source_attribution,
-        }
+        risk_constraints = _risk_constraints(RiskPolicy.from_toml(risk_policy_path))
     client = OllamaClient(ollama_settings)
     format_feedback: list[dict[str, str]] | None = None
     format_attempt = 0
     transport_attempt = 0
+    previous_refusal: str | None = None
+    repeated_refusals = 0
     while True:
         _raise_if_plan_canceled(cancel_event)
         try:
@@ -304,6 +369,7 @@ def _save_analysis(
                 "user_request": user_request,
                 "format_feedback": format_feedback,
                 "proposal_required": require_proposal,
+                "account_drift": _account_drift(store, snapshot),
             }
             if quoted_candidates_only or transport_attempt:
                 analysis_arguments["quoted_candidates_only"] = True
@@ -341,8 +407,19 @@ def _save_analysis(
         except OllamaApiError as exc:
             transport_attempt = 0
             format_attempt += 1
+            refusal = str(exc)
+            if refusal == previous_refusal:
+                repeated_refusals += 1
+            else:
+                previous_refusal = refusal
+                repeated_refusals = 1
             if format_attempt >= ANALYSIS_FORMAT_ATTEMPTS:
                 raise
+            if repeated_refusals >= ANALYSIS_STALLED_FORMAT_ATTEMPTS:
+                raise OllamaApiError(
+                    f"{refusal} 같은 이유로 {ANALYSIS_STALLED_FORMAT_ATTEMPTS}회 "
+                    "거절되어 추가 재요청을 중단했습니다."
+                ) from exc
             if on_format_retry:
                 on_format_retry(format_attempt, exc)
             if format_feedback is None:
@@ -363,15 +440,6 @@ def _save_analysis(
     return analysis_id, analysis
 
 
-def _needs_initial_portfolio_run(snapshot: dict[str, Any]) -> bool:
-    positions = snapshot.get("positions") or []
-    has_holdings = any(float(item.get("hldg_qty") or 0) != 0 for item in positions)
-    has_candidates = any(
-        item.get("eligible_for_proposal") is True for item in positions
-    )
-    return not has_holdings and not has_candidates
-
-
 def _ensure_snapshot_fresh(
     snapshot: dict[str, Any],
     max_age_minutes: int,
@@ -390,7 +458,7 @@ def _ensure_snapshot_fresh(
     age = current_time.astimezone(timezone.utc) - captured_at.astimezone(timezone.utc)
     if age > timedelta(minutes=max_age_minutes):
         raise OllamaApiError(
-            f"스냅샷이 {max_age_minutes}분보다 오래되었습니다. snapshot을 다시 실행하세요."
+            f"스냅샷이 {max_age_minutes}분보다 오래되어 재사용할 수 없습니다."
         )
 
 
@@ -475,6 +543,9 @@ def _refresh_proposal_market_context(
                 }
             )
     for position in selected_positions:
+        # The refresh replaces market_data wholesale; the daily trend collected
+        # for this run is still valid and has to survive it.
+        previous = position.get("market_data")
         try:
             _add_market_context(client, [position])
         except KisApiError:
@@ -484,6 +555,7 @@ def _refresh_proposal_market_context(
                 "captured_at": datetime.now(timezone.utc).isoformat(),
                 "quote_status": "unavailable",
             }
+        _carry_price_trend(previous, position.get("market_data"))
     stored_context = store.latest_research_context()
     _add_fx_valuation(
         selected_positions,
@@ -727,7 +799,9 @@ def _run_shadow(
             add_universe_candidates(
                 snapshot["positions"], load_universe(universe_config)
             )
-            planning_client = KisClient(KisSettings.from_env(args.env_file))
+            planning_client = KisClient(
+                KisSettings.from_env(args.env_file), cancel_event=cancel_event
+            )
             _run_cancellable(
                 lambda: _prepare_planning_market_context(
                     planning_client,
@@ -752,123 +826,17 @@ def _run_shadow(
                 raise OllamaApiError("후보군을 병합한 계좌 스냅샷을 읽을 수 없습니다.")
             snapshot = refreshed_snapshot
         store.update_operation(operation_id, "analyzing", snapshot_id=snapshot["id"])
-
-        def record_format_retry(_attempt: int, _error: OllamaApiError) -> None:
-            store.update_operation(
-                operation_id, "revising_analysis", snapshot_id=snapshot["id"]
-            )
-
-        def record_transport_retry(
-            _attempt: int, _error: OllamaTransientError
-        ) -> None:
-            store.update_operation(
-                operation_id, "waiting_ai_retry", snapshot_id=snapshot["id"]
-            )
-
-        analysis_id, analysis = _save_analysis(
+        analysis_id, analysis, snapshot = _resolve_risk_approved_analysis(
             store,
-            snapshot,
-            args.env_file,
-            args.max_context_age_minutes,
-            args.risk_policy,
+            args,
+            snapshot=snapshot,
+            operation_id=operation_id,
             user_request=user_request,
-            on_format_retry=record_format_retry,
-            on_transport_retry=record_transport_retry,
-            require_proposal=True,
+            get_client=_planning_client_factory(
+                planning_client, args.env_file, cancel_event
+            ),
             cancel_event=cancel_event,
         )
-        risk_policy = RiskPolicy.from_toml(args.risk_policy)
-        previous_failure_fingerprint = None
-        repeated_failure_count = 0
-        risk_attempt_count = 0
-        risk_retry_stalled = False
-        for attempt in range(ANALYSIS_RISK_ATTEMPTS):
-            risk_attempt_count = attempt + 1
-            _raise_if_plan_canceled(cancel_event)
-            proposal = analysis["result"].get("proposal", {})
-            if proposal.get("status") != "proposed":
-                break
-            used_deferred_quote = _proposal_uses_deferred_quote(snapshot, proposal)
-            store.update_operation(
-                operation_id, "enriching_market_data", snapshot_id=snapshot["id"]
-            )
-            if planning_client is None:
-                planning_client = KisClient(KisSettings.from_env(args.env_file))
-            snapshot = _run_cancellable(
-                lambda: _refresh_proposal_market_context(
-                    store,
-                    planning_client,
-                    snapshot,
-                    proposal,
-                ),
-                cancel_event,
-            )
-            store.update_operation(operation_id, "risk_checking")
-            _save_proposal_risk_evaluation(
-                store,
-                snapshot,
-                proposal,
-                args.risk_policy,
-                analysis_id=analysis_id,
-            )
-            evaluation = store.latest_risk_evaluation()
-            if evaluation and evaluation["passed"] and not used_deferred_quote:
-                break
-            failure_fingerprint = _risk_failure_fingerprint(
-                proposal,
-                evaluation,
-                used_deferred_quote,
-            )
-            if failure_fingerprint == previous_failure_fingerprint:
-                repeated_failure_count += 1
-            else:
-                previous_failure_fingerprint = failure_fingerprint
-                repeated_failure_count = 1
-            if repeated_failure_count >= ANALYSIS_STALLED_RISK_ATTEMPTS:
-                risk_retry_stalled = True
-                break
-            if attempt == ANALYSIS_RISK_ATTEMPTS - 1:
-                if used_deferred_quote:
-                    raise OllamaApiError(
-                        "AI가 현재가 없는 후보를 반복해서 선택해 목표 수량을 "
-                        f"{ANALYSIS_RISK_ATTEMPTS}회 안에 확정하지 못했습니다."
-                    )
-                break
-            violations = evaluation.get("violations", []) if evaluation else []
-            store.update_operation(operation_id, "revising_analysis")
-            analysis_id, analysis = _save_analysis(
-                store,
-                snapshot,
-                args.env_file,
-                args.max_context_age_minutes,
-                args.risk_policy,
-                risk_feedback=_risk_retry_feedback(
-                    violations,
-                    risk_policy,
-                    attempt + 1,
-                    used_deferred_quote,
-                ),
-                user_request=user_request,
-                on_format_retry=record_format_retry,
-                on_transport_retry=record_transport_retry,
-                require_proposal=True,
-                quoted_candidates_only=used_deferred_quote,
-                cancel_event=cancel_event,
-            )
-        proposal = analysis["result"].get("proposal", {})
-        evaluation = store.latest_risk_evaluation()
-        if proposal.get("status") == "proposed" and (
-            not evaluation
-            or not evaluation["passed"]
-            or evaluation.get("plan", {}).get("analysis_id") != analysis_id
-        ):
-            raise OllamaApiError(
-                _risk_failure_message(
-                    evaluation,
-                    attempt_count=risk_attempt_count,
-                    stalled=risk_retry_stalled,
-                )
-            )
         store.complete_operation(
             operation_id, snapshot_id=snapshot["id"], analysis_id=analysis_id
         )
@@ -898,7 +866,7 @@ def _run_shadow_with_fresh_snapshot(
             cancel_event,
         )
         settings = KisSettings.from_env(args.env_file)
-        client = KisClient(settings)
+        client = KisClient(settings, cancel_event=cancel_event)
         store.update_operation(operation_id, "collecting_snapshot")
         balance = _run_cancellable(
             lambda: _collect_snapshot(client, settings.environment),
@@ -931,126 +899,23 @@ def _run_shadow_with_fresh_snapshot(
         snapshot_id = store.save_balance(balance, settings.environment)
         _raise_if_plan_canceled(cancel_event)
 
-        def record_format_retry(_attempt: int, _error: OllamaApiError) -> None:
-            store.update_operation(
-                operation_id, "revising_analysis", snapshot_id=snapshot_id
-            )
-
-        def record_transport_retry(
-            _attempt: int, _error: OllamaTransientError
-        ) -> None:
-            store.update_operation(
-                operation_id, "waiting_ai_retry", snapshot_id=snapshot_id
-            )
-
         store.update_operation(
             operation_id, "analyzing", snapshot_id=snapshot_id
         )
         snapshot = store.latest()
         if not snapshot or snapshot["id"] != snapshot_id:
             raise OllamaApiError("방금 저장한 계좌 스냅샷을 읽을 수 없습니다.")
-        analysis_id, analysis = _save_analysis(
+        analysis_id, analysis, snapshot = _resolve_risk_approved_analysis(
             store,
-            snapshot,
-            args.env_file,
-            args.max_context_age_minutes,
-            args.risk_policy,
+            args,
+            snapshot=snapshot,
+            operation_id=operation_id,
             user_request=user_request,
-            on_format_retry=record_format_retry,
-            on_transport_retry=record_transport_retry,
-            require_proposal=True,
+            get_client=_planning_client_factory(
+                client, args.env_file, cancel_event
+            ),
             cancel_event=cancel_event,
         )
-        risk_policy = RiskPolicy.from_toml(args.risk_policy)
-        previous_failure_fingerprint = None
-        repeated_failure_count = 0
-        risk_attempt_count = 0
-        risk_retry_stalled = False
-        for attempt in range(ANALYSIS_RISK_ATTEMPTS):
-            risk_attempt_count = attempt + 1
-            _raise_if_plan_canceled(cancel_event)
-            proposal = analysis["result"].get("proposal", {})
-            if proposal.get("status") != "proposed":
-                break
-            used_deferred_quote = _proposal_uses_deferred_quote(snapshot, proposal)
-            store.update_operation(
-                operation_id, "enriching_market_data", snapshot_id=snapshot_id
-            )
-            snapshot = _run_cancellable(
-                lambda: _refresh_proposal_market_context(
-                    store,
-                    client,
-                    snapshot,
-                    proposal,
-                ),
-                cancel_event,
-            )
-            store.update_operation(operation_id, "risk_checking")
-            _save_proposal_risk_evaluation(
-                store,
-                snapshot,
-                proposal,
-                args.risk_policy,
-                analysis_id=analysis_id,
-            )
-            evaluation = store.latest_risk_evaluation()
-            if evaluation and evaluation["passed"] and not used_deferred_quote:
-                break
-            failure_fingerprint = _risk_failure_fingerprint(
-                proposal,
-                evaluation,
-                used_deferred_quote,
-            )
-            if failure_fingerprint == previous_failure_fingerprint:
-                repeated_failure_count += 1
-            else:
-                previous_failure_fingerprint = failure_fingerprint
-                repeated_failure_count = 1
-            if repeated_failure_count >= ANALYSIS_STALLED_RISK_ATTEMPTS:
-                risk_retry_stalled = True
-                break
-            if attempt == ANALYSIS_RISK_ATTEMPTS - 1:
-                if used_deferred_quote:
-                    raise OllamaApiError(
-                        "AI가 현재가 없는 후보를 반복해서 선택해 목표 수량을 "
-                        f"{ANALYSIS_RISK_ATTEMPTS}회 안에 확정하지 못했습니다."
-                    )
-                break
-            violations = evaluation.get("violations", []) if evaluation else []
-            store.update_operation(operation_id, "revising_analysis")
-            analysis_id, analysis = _save_analysis(
-                store,
-                snapshot,
-                args.env_file,
-                args.max_context_age_minutes,
-                args.risk_policy,
-                risk_feedback=_risk_retry_feedback(
-                    violations,
-                    risk_policy,
-                    attempt + 1,
-                    used_deferred_quote,
-                ),
-                user_request=user_request,
-                on_format_retry=record_format_retry,
-                on_transport_retry=record_transport_retry,
-                require_proposal=True,
-                quoted_candidates_only=used_deferred_quote,
-                cancel_event=cancel_event,
-            )
-        proposal = analysis["result"].get("proposal", {})
-        evaluation = store.latest_risk_evaluation()
-        if proposal.get("status") == "proposed" and (
-            not evaluation
-            or not evaluation["passed"]
-            or evaluation.get("plan", {}).get("analysis_id") != analysis_id
-        ):
-            raise OllamaApiError(
-                _risk_failure_message(
-                    evaluation,
-                    attempt_count=risk_attempt_count,
-                    stalled=risk_retry_stalled,
-                )
-            )
         store.complete_operation(operation_id, analysis_id=analysis_id)
     except PlanGenerationCanceled:
         store.cancel_operation(operation_id)
@@ -1062,6 +927,186 @@ def _run_shadow_with_fresh_snapshot(
     print(f"스냅샷 저장 완료: #{snapshot_id}")
     print(f"섀도 분석 저장 완료: #{analysis_id}")
     print(analysis["result"]["summary"])
+
+
+def _planning_client_factory(
+    client: KisClient | None,
+    env_file: Path,
+    cancel_event: Event | None = None,
+) -> Callable[[], KisClient]:
+    """Reuse an already-built KIS client, or build one on first use."""
+    holder: dict[str, KisClient | None] = {"client": client}
+
+    def get_client() -> KisClient:
+        existing = holder["client"]
+        if existing is None:
+            existing = KisClient(
+                KisSettings.from_env(env_file), cancel_event=cancel_event
+            )
+            holder["client"] = existing
+        return existing
+
+    return get_client
+
+
+def _resolve_risk_approved_analysis(
+    store: SnapshotStore,
+    args: argparse.Namespace,
+    *,
+    snapshot: dict[str, Any],
+    operation_id: int,
+    user_request: str,
+    get_client: Callable[[], KisClient],
+    cancel_event: Event | None,
+) -> tuple[int, dict[str, Any], dict[str, Any]]:
+    """Produce an analysis whose proposal clears the risk engine.
+
+    Runs the first analysis, then re-checks and revises it up to
+    `ANALYSIS_RISK_ATTEMPTS` times, stopping early once the same failure repeats
+    `ANALYSIS_STALLED_RISK_ATTEMPTS` times. Returns
+    `(analysis_id, analysis, snapshot)` — the snapshot is returned because the
+    market-data refresh reloads it on every round. Raises `OllamaApiError` if no
+    proposal clears the risk engine.
+
+    Shared by the reused-snapshot and fresh-snapshot shadow runs so the retry
+    semantics that gate every proposal exist in exactly one place.
+    """
+
+    def record_format_retry(attempt: int, error: OllamaApiError) -> None:
+        store.update_operation(
+            operation_id, "revising_analysis", snapshot_id=snapshot["id"]
+        )
+        store.record_analysis_retry(operation_id, attempt, str(error), "format")
+
+    def record_transport_retry(
+        attempt: int, error: OllamaTransientError
+    ) -> None:
+        store.update_operation(
+            operation_id, "waiting_ai_retry", snapshot_id=snapshot["id"]
+        )
+        store.record_analysis_retry(operation_id, attempt, str(error), "transport")
+
+    analysis_id, analysis = _save_analysis(
+        store,
+        snapshot,
+        args.env_file,
+        args.max_context_age_minutes,
+        args.risk_policy,
+        user_request=user_request,
+        on_format_retry=record_format_retry,
+        on_transport_retry=record_transport_retry,
+        require_proposal=True,
+        cancel_event=cancel_event,
+    )
+    risk_policy = RiskPolicy.from_toml(args.risk_policy)
+    previous_failure_fingerprint = None
+    repeated_failure_count = 0
+    risk_attempt_count = 0
+    risk_retry_stalled = False
+    for attempt in range(ANALYSIS_RISK_ATTEMPTS):
+        risk_attempt_count = attempt + 1
+        _raise_if_plan_canceled(cancel_event)
+        proposal = analysis["result"].get("proposal", {})
+        if proposal.get("status") != "proposed":
+            break
+        used_deferred_quote = _proposal_uses_deferred_quote(snapshot, proposal)
+        store.update_operation(
+            operation_id, "enriching_market_data", snapshot_id=snapshot["id"]
+        )
+        snapshot = _run_cancellable(
+            lambda: _refresh_proposal_market_context(
+                store,
+                get_client(),
+                snapshot,
+                proposal,
+            ),
+            cancel_event,
+        )
+        # Quantities were sized against the quotes the model was shown. Those
+        # quotes have just been replaced for exactly the selected symbols, so a
+        # plan that fit the account a moment ago may no longer fit. Resize before
+        # the risk check, and store it, because the order draft is built from the
+        # stored analysis rather than from this object.
+        _recalculate_after_quote_refresh(
+            store, analysis_id, analysis, snapshot, risk_policy
+        )
+        proposal = analysis["result"].get("proposal", {})
+        store.update_operation(operation_id, "risk_checking")
+        _save_proposal_risk_evaluation(
+            store,
+            snapshot,
+            proposal,
+            args.risk_policy,
+            analysis_id=analysis_id,
+        )
+        evaluation = store.latest_risk_evaluation()
+        if evaluation and evaluation["passed"] and not used_deferred_quote:
+            break
+        failure_fingerprint = _risk_failure_fingerprint(
+            proposal,
+            evaluation,
+            used_deferred_quote,
+        )
+        if failure_fingerprint == previous_failure_fingerprint:
+            repeated_failure_count += 1
+        else:
+            previous_failure_fingerprint = failure_fingerprint
+            repeated_failure_count = 1
+        if repeated_failure_count >= ANALYSIS_STALLED_RISK_ATTEMPTS:
+            risk_retry_stalled = True
+            break
+        if attempt == ANALYSIS_RISK_ATTEMPTS - 1:
+            if used_deferred_quote:
+                raise OllamaApiError(
+                    "AI가 현재가 없는 후보를 반복해서 선택해 목표 수량을 "
+                    f"{ANALYSIS_RISK_ATTEMPTS}회 안에 확정하지 못했습니다."
+                )
+            break
+        violations = evaluation.get("violations", []) if evaluation else []
+        store.update_operation(operation_id, "revising_analysis")
+        store.record_analysis_retry(
+            operation_id,
+            attempt + 1,
+            " · ".join(
+                str(violation.get("message") or "") for violation in violations
+            )
+            or "리스크 검사 미통과",
+            "risk",
+        )
+        analysis_id, analysis = _save_analysis(
+            store,
+            snapshot,
+            args.env_file,
+            args.max_context_age_minutes,
+            args.risk_policy,
+            risk_feedback=_risk_retry_feedback(
+                violations,
+                risk_policy,
+                attempt + 1,
+                used_deferred_quote,
+            ),
+            user_request=user_request,
+            on_format_retry=record_format_retry,
+            on_transport_retry=record_transport_retry,
+            require_proposal=True,
+            quoted_candidates_only=used_deferred_quote,
+            cancel_event=cancel_event,
+        )
+    proposal = analysis["result"].get("proposal", {})
+    evaluation = store.latest_risk_evaluation()
+    if proposal.get("status") == "proposed" and (
+        not evaluation
+        or not evaluation["passed"]
+        or evaluation.get("plan", {}).get("analysis_id") != analysis_id
+    ):
+        raise OllamaApiError(
+            _risk_failure_message(
+                evaluation,
+                attempt_count=risk_attempt_count,
+                stalled=risk_retry_stalled,
+            )
+        )
+    return analysis_id, analysis, snapshot
 
 
 def _save_proposal_risk_evaluation(
@@ -1101,229 +1146,104 @@ def _save_proposal_risk_evaluation(
     return store.save_risk_evaluation(policy_hash, plan, serialized_violations)
 
 
-def _run_scheduler(args: argparse.Namespace) -> None:
-    settings = ScheduleSettings.from_toml(args.schedule_config)
-    scheduler = ShadowScheduler(settings)
-    store = SnapshotStore(args.db)
-    next_run = settings.next_run()
-    print(
-        f"섀도 스케줄러 시작: {settings.timezone_name} "
-        f"{', '.join(settings.times)} (다음 실행 {next_run.isoformat()})"
-    )
+# `webbrowser.open_new` asks for a window and every mainstream browser answers
+# with a tab in the window the user already has open, so the browser has to be
+# started directly with its own new-window flag. Chrome first: it is what the
+# flag was asked for.
+_NEW_WINDOW_BROWSERS = (
+    ("chrome.exe", "chrome", "google-chrome", "chromium", "chromium-browser"),
+    ("msedge.exe", "msedge", "microsoft-edge"),
+    ("brave.exe", "brave", "brave-browser"),
+)
+_FIREFOX = ("firefox.exe", "firefox")
 
-    def run_shadow() -> None:
+
+def _browser_executable(name: str) -> str | None:
+    found = shutil.which(name)
+    if found:
+        return found
+    if not sys.platform.startswith("win") or not name.endswith(".exe"):
+        return None
+    # Windows browsers are not on PATH; App Paths is where installers record
+    # them, and it covers per-user installs as well as Program Files.
+    import winreg
+
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
         try:
-            _run_shadow(args)
-        except (
-            ConfigError,
-            KisApiError,
-            OllamaApiError,
-            ResearchContextError,
-        ) as exc:
-            print(f"예약 실행 오류: {exc}", file=sys.stderr)
+            with winreg.OpenKey(
+                root, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{name}"
+            ) as key:
+                path = str(winreg.QueryValue(key, None)).strip('"')
+        except OSError:
+            continue
+        if path and Path(path).is_file():
+            return path
+    return None
 
+
+def _new_window_command(url: str) -> list[str] | None:
+    """The command that opens `url` in a new window, or None if no browser fits."""
+    for names in _NEW_WINDOW_BROWSERS:
+        for name in names:
+            executable = _browser_executable(name)
+            if executable:
+                return [executable, "--new-window", url]
+    for name in _FIREFOX:
+        executable = _browser_executable(name)
+        if executable:
+            # Firefox spells the same flag with one dash.
+            return [executable, "-new-window", url]
+    return None
+
+
+def open_dashboard_window(url: str) -> bool:
+    """Open the dashboard in its own browser window.
+
+    Returns False when no browser could be started, so the caller can leave the
+    printed link as the way in rather than pretending a window appeared.
+    """
+    command = _new_window_command(url)
+    if command is not None:
+        try:
+            subprocess.Popen(
+                command,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        except OSError:
+            pass
     try:
-        while True:
-            current_time = datetime.now(timezone.utc)
-            store.save_scheduler_status(
-                "running", settings.next_run(current_time).isoformat()
-            )
-            slot = settings.due_slot(current_time)
-            if slot:
-                callback = run_shadow if store.claim_schedule_slot(slot) else lambda: None
-                scheduler.run_pending(current_time, callback)
-            time.sleep(settings.poll_interval_seconds)
-    except KeyboardInterrupt:
-        print("섀도 스케줄러 종료")
-    finally:
-        store.save_scheduler_status("stopped", None)
+        # Nothing recognised on this machine; a tab in the default browser still
+        # beats making the user copy the link by hand.
+        return webbrowser.open_new(url)
+    except webbrowser.Error:
+        return False
 
 
-def _run_universe_check(args: argparse.Namespace) -> None:
-    settings = KisSettings.from_env(args.env_file)
-    client = KisClient(settings)
-    positions: list[dict[str, Any]] = []
-    add_universe_candidates(positions, load_universe(args.universe_config))
-    _add_market_context(client, positions)
-    stored_context = SnapshotStore(args.db).latest_research_context()
-    _add_fx_valuation(
-        positions,
-        stored_context["content"] if stored_context else None,
-    )
-    print(f"투자 후보군 확인 성공: {len(positions)}개")
-    for position in positions:
-        market_data = position["market_data"]
-        local_price = market_data.get("price") or "-"
-        base_price = market_data.get("base_price")
-        converted = f", 원화 환산 {base_price}원" if base_price else ""
-        print(
-            f"- {position['pdno']} {position['market']} "
-            f"{local_price} {position['currency']}{converted}"
-        )
+def _seed_risk_policy(path: Path) -> None:
+    """Give the user their own policy file, copied from the shipped defaults.
 
-
-def _run_paper_submit(args: argparse.Namespace) -> None:
-    settings = KisSettings.from_env(args.env_file)
-    if settings.environment != "paper":
-        raise KisApiError("paper 환경에서만 paper-submit을 실행할 수 있습니다.")
-    store = SnapshotStore(args.db)
-    if not store.order_submission_control()["orders_enabled"]:
-        raise KisApiError("신규 주문이 중지되어 paper-submit을 실행할 수 없습니다.")
-    if store.unresolved_order_count() > 0:
-        raise KisApiError("미확정 주문을 먼저 확인해야 paper-submit을 실행할 수 있습니다.")
-    client = KisClient(settings)
-    result = submit_ready_paper_orders(
-        store,
-        client,
-        settings.environment,
-        strict=True,
-    )
-    if (
-        not result["submitted_orders"]
-        and not result["waiting_orders"]
-        and not result["price_blocked_orders"]
-        and not result["funding_blocked_orders"]
-    ):
-        print("제출할 승인 주문이 없습니다.")
+    The dashboard writes every settings change straight to this path. Pointing
+    it at the tracked example made the user's own limits a repository change,
+    which any checkout would quietly overwrite.
+    """
+    if path.exists():
         return
-    for order in result["waiting_orders"]:
-        print(
-            "시장 시간이 아니어서 제출 대기: "
-            f"내부 #{order['id']} / {order['market']} {order['symbol']}"
-        )
-    for blocked in result["price_blocked_orders"]:
-        order = blocked["order"]
-        print(
-            "AI 허용 가격 범위를 벗어나 제출 대기: "
-            f"내부 #{order['id']} / {order['market']} {order['symbol']} · "
-            f"{blocked['reason']}"
-        )
-    for blocked in result["funding_blocked_orders"]:
-        order = blocked["order"]
-        print(
-            "KIS 주문가능금액 부족으로 제출 보류: "
-            f"내부 #{order['id']} / {order['market']} {order['symbol']} · "
-            f"{blocked['reason']}"
-        )
-    if not result["submitted_orders"]:
-        print("지금 제출 가능한 승인 주문이 없습니다.")
-        return
-    for submitted in result["submitted_orders"]:
-        order = submitted["order"]
-        print(f"모의주문 제출 완료: 내부 #{order['id']} / KIS #{submitted['broker_order_number']}")
-
-
-def _run_paper_reconcile(args: argparse.Namespace) -> None:
-    settings = KisSettings.from_env(args.env_file)
-    if settings.environment != "paper":
-        raise KisApiError("paper 환경에서만 paper-reconcile을 실행할 수 있습니다.")
-    store = SnapshotStore(args.db)
-    result = reconcile_paper_orders(store, KisClient(settings))
-    for order in result["quarantined_orders"]:
-        print(f"중단된 제출 주문 격리: 내부 #{order['id']} / UNKNOWN")
-    if result["active_order_count"] == 0:
-        print("대조할 제출 주문이 없습니다.")
-        return
-    for updated in result["updates"]:
-        print(
-            f"체결 대조 완료: 내부 #{updated['id']} / {updated['state']} / "
-            f"{updated['filled_quantity']}/{updated['quantity']}주"
-        )
-    print(
-        f"체결 대조 결과: {result['matched_order_count']}/"
-        f"{result['active_order_count']}건 일치"
-    )
-
-
-def _run_monitor(args: argparse.Namespace) -> None:
-    if args.monitor_interval_seconds < 30:
-        raise KisApiError("모니터 간격은 30초 이상이어야 합니다.")
-    settings = KisSettings.from_env(args.env_file)
-    store = SnapshotStore(args.db)
-    client = KisClient(settings)
-
-    def run_once() -> None:
-        result = run_monitor_cycle(store, client, settings.environment)
-        reconciliation = result["reconciliation"]
-        detail = ""
-        if reconciliation is not None:
-            detail = (
-                f", 체결 {reconciliation['matched_order_count']}/"
-                f"{reconciliation['active_order_count']}건 대조"
-            )
-        submission = result.get("submission")
-        if submission is not None:
-            detail += (
-                f", 제출 {len(submission['submitted_orders'])}건"
-                f", 대기 {len(submission['waiting_orders'])}건"
-            )
-            if submission.get("skipped_reason"):
-                detail += f", 제출 건너뜀({submission['skipped_reason']})"
-        snapshot_detail = (
-            f" · 계좌 스냅샷 #{result['snapshot_id']}"
-            if result["snapshot_id"] is not None
-            else ""
-        )
-        print(f"주문 감시 완료{snapshot_detail}{detail}")
-
-    if args.once:
-        run_once()
-        return
-    print(f"계좌·주문 모니터 시작: {args.monitor_interval_seconds}초 간격")
-    try:
-        while True:
-            try:
-                run_once()
-            except KisApiError as exc:
-                print(f"모니터 오류: {exc}", file=sys.stderr)
-            except Exception:
-                print(
-                    "\ubaa8\ub2c8\ud130 \uc791\uc5c5\uc774 \uc7a0\uc2dc \uc9c0\uc5f0\ub410\uc5b4\uc694. \ub2e4\uc74c \uc8fc\uae30\uc5d0 \uc790\ub3d9\uc73c\ub85c \ub2e4\uc2dc \uc2dc\ub3c4\ud569\ub2c8\ub2e4.",
-                    file=sys.stderr,
-                )
-            time.sleep(args.monitor_interval_seconds)
-    except KeyboardInterrupt:
-        print("계좌·주문 모니터 종료")
-
-
-def _run_automated_cycle(args: argparse.Namespace, server: Any) -> None:
-    store = server.store
-    operation_id = store.start_operation("automated-run")
-    try:
-        server.run_shadow_sync()
-        analysis = store.latest_analysis()
-        proposal = analysis.get("result", {}).get("proposal", {}) if analysis else {}
-        if proposal.get("status") != "proposed":
-            store.complete_operation(
-                operation_id,
-                analysis_id=analysis["id"] if analysis else None,
-            )
-            print("자동 운용 완료: 이번 주기에는 주문할 제안이 없습니다.")
-            return
-        store.update_operation(operation_id, "approving_orders")
-        approval = server.approve_latest_analysis()
-        store.update_operation(operation_id, "submitting_orders")
-        settings = KisSettings.from_env(args.env_file)
-        submission = submit_ready_orders(store, KisClient(settings), settings.environment)
-        analysis = store.latest_analysis()
-        store.complete_operation(
-            operation_id,
-            analysis_id=analysis["id"] if analysis else None,
-        )
-        print(
-            f"자동 운용 완료: 승인 #{approval['proposal_approval']['id']} · "
-            f"제출 {len(submission['submitted_orders'])}건"
-        )
-    except Exception as exc:
-        store.fail_operation(operation_id, str(exc))
-        raise
+    example = path.with_name(f"{path.stem}.example{path.suffix}")
+    if not example.exists():
+        raise RiskPolicyError(f"리스크 정책 기본값 파일이 없습니다: {example}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(example, path)
+    print(f"리스크 정책 파일을 만들었습니다: {path}")
 
 
 def _run_application(args: argparse.Namespace) -> None:
     if args.monitor_interval_seconds < 30:
         raise KisApiError("모니터 간격은 30초 이상이어야 합니다.")
+    _seed_risk_policy(args.risk_policy)
     startup_settings = KisSettings.from_env(args.env_file)
-    cleanup = cancel_orders_from_previous_run(
+    cleanup = reconcile_and_clear_in_flight_orders(
         SnapshotStore(args.db),
         KisClient(startup_settings),
         startup_settings.environment,
@@ -1343,7 +1263,6 @@ def _run_application(args: argparse.Namespace) -> None:
         args.db,
         args.host,
         args.port,
-        args.schedule_config,
         args.risk_policy,
         args.env_file,
         shadow_runner=lambda user_request, cancel_event: _run_shadow(
@@ -1351,44 +1270,22 @@ def _run_application(args: argparse.Namespace) -> None:
         ),
     )
     Thread(target=server.serve_forever, daemon=True).start()
-    print(f"관리 페이지와 백엔드 시작: http://{args.host}:{args.port}")
+    url = f"http://{args.host}:{args.port}"
+    print(f"관리 페이지와 백엔드 시작: {url}")
+    if not args.no_browser and not open_dashboard_window(url):
+        print("브라우저를 열지 못했습니다. 위 주소를 직접 열어 주세요.")
+    # Planning and approval are driven from the dashboard by the user. All this
+    # loop still owns is reconciling fills and sending orders whose market has
+    # opened since approval.
     next_monitor_at = datetime.now(timezone.utc)
-    schedule_error: str | None = None
     try:
         while True:
             now = datetime.now(timezone.utc)
-            try:
-                settings = AutomationSettings.from_toml(args.schedule_config)
-            except Exception as exc:
-                message = str(exc)
-                if message != schedule_error:
-                    print(f"Automatic scheduling is paused: {message}", file=sys.stderr)
-                schedule_error = message
-                settings = AutomationSettings()
-            else:
-                schedule_error = None
-            last_auto = server.store.latest_operation_for_command("automated-run")
-            last_auto_at = (
-                datetime.fromisoformat(str(last_auto["started_at"])) if last_auto else None
-            )
-            next_auto = settings.next_run_at(last_auto_at, now)
-            server.store.save_scheduler_status(
-                "running", next_auto.isoformat() if next_auto else None
-            )
-            if settings.is_due(last_auto_at, now) and not server.is_shadow_active():
-                try:
-                    _run_automated_cycle(args, server)
-                except Exception as exc:
-                    print(f"자동 운용 오류: {exc}", file=sys.stderr)
-                next_monitor_at = datetime.now(timezone.utc) + timedelta(
-                    seconds=args.monitor_interval_seconds
-                )
             if now >= next_monitor_at and not server.is_shadow_active():
                 try:
+                    settings = KisSettings.from_env(args.env_file)
                     result = run_monitor_cycle(
-                        server.store,
-                        KisClient(KisSettings.from_env(args.env_file)),
-                        KisSettings.from_env(args.env_file).environment,
+                        server.store, KisClient(settings), settings.environment
                     )
                     if result["snapshot_id"] is not None:
                         print(f"주문 체결 반영 · 계좌 스냅샷 #{result['snapshot_id']}")
@@ -1401,7 +1298,6 @@ def _run_application(args: argparse.Namespace) -> None:
     except KeyboardInterrupt:
         print("통합 프로그램 종료")
     finally:
-        server.store.save_scheduler_status("stopped", None)
         server.shutdown()
         server.server_close()
 
@@ -1415,38 +1311,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="AI가 검토할 투자 후보군 TOML 파일",
     )
     parser.add_argument(
+        # The dashboard drives every operation, so the CLI only has to start the
+        # application and verify credentials before the first run.
         "command",
-        choices=(
-            "token",
-            "balance",
-            "overseas-balance",
-            "snapshot",
-            "analyze",
-            "shadow-run",
-            "schedule",
-            "risk-check",
-            "context-import",
-            "official-collect",
-            "universe-check",
-            "paper-submit",
-            "paper-reconcile",
-            "monitor",
-            "serve",
-            "run",
-        ),
+        choices=("run", "token"),
         nargs="?",
-        default="balance",
+        default="run",
     )
     parser.add_argument("--env-file", type=Path, default=Path(".env"))
     parser.add_argument("--db", type=Path, default=Path("data/make-me-rich.db"))
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--exchange", default="NASD", help="KIS 해외거래소 코드")
-    parser.add_argument("--currency", default="USD", help="거래 통화 코드")
     parser.add_argument(
         "--max-snapshot-age-minutes",
         type=int,
-        default=30,
+        default=PLANNING_SNAPSHOT_MAX_AGE_MINUTES,
         help="AI 분석에 허용할 계좌 스냅샷 최대 나이(분)",
     )
     parser.add_argument(
@@ -1456,31 +1335,27 @@ def build_parser() -> argparse.ArgumentParser:
         help="AI 분석에 허용할 연구 컨텍스트 최대 나이(분)",
     )
     parser.add_argument("--force-refresh", action="store_true", help="캐시를 무시하고 토큰 재발급")
-    parser.add_argument("--once", action="store_true", help="모니터를 한 번만 실행")
+    parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="시작할 때 관리 페이지를 브라우저 창으로 열지 않음",
+    )
     parser.add_argument(
         "--monitor-interval-seconds",
         type=int,
         default=60,
         help="계좌·주문 모니터 반복 간격(최소 30초)",
     )
-    parser.add_argument("--plan", type=Path, help="검사할 리스크 계획 JSON 파일")
-    parser.add_argument("--context-file", type=Path, help="가져올 연구 컨텍스트 JSON 파일")
-    parser.add_argument(
-        "--schedule-config",
-        type=Path,
-        default=Path("config/schedule.toml"),
-        help="섀도 실행 스케줄 TOML 파일",
-    )
     parser.add_argument(
         "--official-research-config",
         type=Path,
         default=Path("config/official-research.toml"),
-        help="ECOS·OpenDART·SEC 공식 데이터 수집 TOML 파일",
+        help="ECOS 공식 데이터 수집 TOML 파일",
     )
     parser.add_argument(
         "--risk-policy",
         type=Path,
-        default=Path("config/risk-policy.example.toml"),
+        default=Path("config/risk-policy.toml"),
         help="리스크 정책 TOML 파일",
     )
     return parser
@@ -1489,141 +1364,13 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        if args.command == "serve":
-            serve_dashboard(
-                args.db,
-                args.host,
-                args.port,
-                args.schedule_config,
-                args.risk_policy,
-                args.env_file,
-                shadow_runner=lambda user_request, cancel_event: _run_shadow(
-                    args, user_request, cancel_event
-                ),
-            )
-            return 0
-
-        if args.command == "run":
-            _run_application(args)
-            return 0
-
-        if args.command == "schedule":
-            _run_scheduler(args)
-            return 0
-
-        if args.command == "risk-check":
-            if not args.plan:
-                raise RiskPolicyError("risk-check에는 --plan 파일이 필요합니다.")
-            try:
-                plan = json.loads(args.plan.read_text(encoding="utf-8"))
-            except (FileNotFoundError, json.JSONDecodeError) as exc:
-                raise RiskPolicyError(f"리스크 계획 파일을 읽을 수 없습니다: {args.plan}") from exc
-            policy = RiskPolicy.from_toml(args.risk_policy)
-            violations = RiskEngine(policy).evaluate(plan)
-            serialized_violations = [
-                {"code": violation.code, "message": violation.message}
-                for violation in violations
-            ]
-            policy_hash = hashlib.sha256(args.risk_policy.read_bytes()).hexdigest()
-            evaluation_id = SnapshotStore(args.db).save_risk_evaluation(
-                policy_hash, plan, serialized_violations
-            )
-            print(f"리스크 검사 저장 완료: #{evaluation_id}")
-            if violations:
-                for violation in violations:
-                    print(f"[{violation.code}] {violation.message}", file=sys.stderr)
-                return 2
-            print("리스크 검사 통과")
-            return 0
-
-        if args.command == "context-import":
-            if not args.context_file:
-                raise ResearchContextError("context-import에는 --context-file이 필요합니다.")
-            try:
-                context = json.loads(args.context_file.read_text(encoding="utf-8"))
-            except (FileNotFoundError, json.JSONDecodeError) as exc:
-                raise ResearchContextError(
-                    f"연구 컨텍스트 파일을 읽을 수 없습니다: {args.context_file}"
-                ) from exc
-            context_id = SnapshotStore(args.db).save_research_context(
-                validate_research_context(context)
-            )
-            print(f"연구 컨텍스트 저장 완료: #{context_id}")
-            return 0
-
-        if args.command == "official-collect":
-            context = collect_official_context(
-                args.official_research_config, args.env_file
-            )
-            context_id = SnapshotStore(args.db).save_research_context(context)
-            print(f"공식 연구 데이터 저장 완료: #{context_id} ({len(context['items'])}건)")
-            return 0
-
-        if args.command == "universe-check":
-            _run_universe_check(args)
-            return 0
-
-        if args.command == "paper-submit":
-            _run_paper_submit(args)
-            return 0
-
-        if args.command == "paper-reconcile":
-            _run_paper_reconcile(args)
-            return 0
-
-        if args.command == "monitor":
-            _run_monitor(args)
-            return 0
-
-        if args.command == "analyze":
-            store = SnapshotStore(args.db)
-            snapshot = store.latest()
-            if not snapshot:
-                raise OllamaApiError("분석할 계좌 스냅샷이 없습니다.")
-            if (
-                _needs_initial_portfolio_run(snapshot)
-                and args.universe_config.exists()
-            ):
-                _run_shadow(args)
-                return 0
-            _ensure_snapshot_fresh(snapshot, args.max_snapshot_age_minutes)
-            analysis_id, analysis = _save_analysis(
-                store,
-                snapshot,
-                args.env_file,
-                args.max_context_age_minutes,
-                args.risk_policy,
-            )
-            print(f"섀도 분석 저장 완료: #{analysis_id}")
-            print(analysis["result"]["summary"])
-            return 0
-
-        if args.command == "shadow-run":
-            _run_shadow(args)
-            return 0
-
-        settings = KisSettings.from_env(args.env_file)
-        client = KisClient(settings)
         if args.command == "token":
-            client.get_access_token(force_refresh=args.force_refresh)
+            settings = KisSettings.from_env(args.env_file)
+            KisClient(settings).get_access_token(force_refresh=args.force_refresh)
             print(f"KIS 토큰 확인 성공 ({settings.environment})")
             return 0
 
-        if args.command == "overseas-balance":
-            _print_overseas_balance(
-                client.get_overseas_balance(args.exchange, args.currency)
-            )
-            return 0
-
-        if args.command == "snapshot":
-            balance = _collect_snapshot(client, settings.environment)
-            store = SnapshotStore(args.db)
-            snapshot_id = store.save_balance(balance, settings.environment)
-            print(f"스냅샷 저장 완료: #{snapshot_id}")
-            return 0
-
-        balance = client.get_domestic_balance()
-        _print_balance(balance)
+        _run_application(args)
         return 0
     except (
         ConfigError,
@@ -1632,7 +1379,6 @@ def main(argv: list[str] | None = None) -> int:
         OfficialDataError,
         RiskPolicyError,
         ResearchContextError,
-        ScheduleError,
         UniverseError,
     ) as exc:
         print(f"오류: {exc}", file=sys.stderr)

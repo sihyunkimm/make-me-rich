@@ -2,12 +2,101 @@ import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 
 from make_me_rich.storage import SnapshotStore
 
 
+class PositionCostBasisTests(unittest.TestCase):
+    def test_uses_domestic_purchase_amount_and_converts_overseas(self):
+        positions = [
+            {
+                "scope": "domestic",
+                "hldg_qty": "1",
+                "pchs_amt": "285000",
+                "pchs_avg_pric": "285000",
+            },
+            {
+                "scope": "overseas",
+                "hldg_qty": "2",
+                "pchs_avg_pric": "300",
+                "market_data": {"fx_rate": "1400", "fx_quote_unit": 1},
+            },
+        ]
+
+        # 285,000 + (300 x 2 x 1400)
+        self.assertEqual(
+            Decimal("1125000"),
+            Decimal(SnapshotStore._position_cost_basis(positions)),
+        )
+
+    def test_ignores_positions_that_are_not_held(self):
+        positions = [
+            {"scope": "domestic", "hldg_qty": "0", "pchs_amt": "999999"},
+        ]
+
+        self.assertEqual("0", SnapshotStore._position_cost_basis(positions))
+
+    def test_returns_none_when_overseas_rate_is_missing(self):
+        # Showing a cost basis that silently omits a holding would be worse than
+        # showing nothing, so the whole figure is withheld.
+        positions = [
+            {"scope": "overseas", "hldg_qty": "1", "pchs_avg_pric": "300"},
+        ]
+
+        self.assertIsNone(SnapshotStore._position_cost_basis(positions))
+
+    def test_returns_none_when_purchase_price_is_unknown(self):
+        positions = [{"scope": "domestic", "hldg_qty": "1"}]
+
+        self.assertIsNone(SnapshotStore._position_cost_basis(positions))
+
+    def test_held_domestic_amount_excludes_overseas_and_empty_positions(self):
+        positions = [
+            {"scope": "domestic", "hldg_qty": "1", "evlu_amt": "255500"},
+            {"scope": "domestic", "hldg_qty": "0", "evlu_amt": "999999"},
+            {"scope": "overseas", "hldg_qty": "1", "evlu_amt": "301"},
+        ]
+
+        self.assertEqual("255500", SnapshotStore._held_domestic_amount(positions))
+
+
 class SnapshotStoreTests(unittest.TestCase):
+    def test_empty_positions_are_reported_as_full_cash_allocation(self):
+        self.store.save_balance(
+            {
+                "positions": [],
+                "summary": [{"tot_evlu_amt": "10000000"}],
+                "overseas_summary": [
+                    {"frcr_evlu_tota": "390764500", "tot_asst_amt": "390764500"}
+                ],
+                "overseas_cash": [
+                    {
+                        "currency": "USD",
+                        "amount": "0",
+                        "krw_amount": "0",
+                        "exchange_rate": "1500",
+                    }
+                ],
+            },
+            "paper",
+        )
+
+        snapshot = self.store.latest()
+
+        self.assertEqual(0, snapshot["position_count"])
+        self.assertEqual("10000000", snapshot["total_evaluation_amount"])
+        self.assertEqual("0", snapshot["overseas_evaluation_amount"])
+        self.assertEqual("390764500", snapshot["overseas_reported_total_amount"])
+        self.assertEqual(
+            "paper_virtual_buying_power_summary",
+            snapshot["overseas_data_status"],
+        )
+        self.assertFalse(snapshot["overseas_reported_total_included"])
+        self.assertEqual("10000000", snapshot["cash_evaluation_amount"])
+        self.assertEqual(1.0, snapshot["cash_weight"])
+
     def test_legacy_overseas_total_is_excluded_without_detailed_balance(self):
         database = Path(self.temporary_directory.name) / "legacy.db"
         connection = sqlite3.connect(database)
@@ -138,40 +227,6 @@ class SnapshotStoreTests(unittest.TestCase):
         latest_event = self.store.audit_history(1)[0]
         self.assertEqual("account_snapshot.positions_updated", latest_event["event_type"])
         self.assertEqual("proposal_market_data_refresh", latest_event["payload"]["reason"])
-
-    def test_empty_positions_are_reported_as_full_cash_allocation(self):
-        self.store.save_balance(
-            {
-                "positions": [],
-                "summary": [{"tot_evlu_amt": "10000000"}],
-                "overseas_summary": [
-                    {"frcr_evlu_tota": "390764500", "tot_asst_amt": "390764500"}
-                ],
-                "overseas_cash": [
-                    {
-                        "currency": "USD",
-                        "amount": "0",
-                        "krw_amount": "0",
-                        "exchange_rate": "1500",
-                    }
-                ],
-            },
-            "paper",
-        )
-
-        snapshot = self.store.latest()
-
-        self.assertEqual(0, snapshot["position_count"])
-        self.assertEqual("10000000", snapshot["total_evaluation_amount"])
-        self.assertEqual("0", snapshot["overseas_evaluation_amount"])
-        self.assertEqual("390764500", snapshot["overseas_reported_total_amount"])
-        self.assertEqual(
-            "paper_virtual_buying_power_summary",
-            snapshot["overseas_data_status"],
-        )
-        self.assertFalse(snapshot["overseas_reported_total_included"])
-        self.assertEqual("10000000", snapshot["cash_evaluation_amount"])
-        self.assertEqual(1.0, snapshot["cash_weight"])
 
     def test_cash_weight_uses_domestic_and_overseas_cash_with_positions(self):
         self.store.save_balance(
@@ -373,42 +428,87 @@ class SnapshotStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "이미 주문 계획"):
             self.store.save_order_plan(approval["id"], snapshot_id, plan)
 
-    def test_foreign_exchange_plan_can_be_refreshed_once(self):
-        first_snapshot_id = self.store.save_balance(
+    def test_a_run_keeps_why_each_attempt_was_sent_back(self):
+        """A live run spent all eight attempts and failed after 22 minutes, and
+        the reasons were gone: the retry callbacks took the error and dropped
+        it. Whether the model was stuck on one thing or working through
+        different ones was unanswerable afterwards."""
+        operation_id = self.store.start_operation("shadow-run")
+
+        self.store.record_analysis_retry(
+            operation_id, 1, "모든 목표 수량이 현재 보유 수량과 모두 같습니다.", "format"
+        )
+        self.store.record_analysis_retry(
+            operation_id, 2, "종목 비중 한도를 초과했습니다.", "risk"
+        )
+
+        retries = [
+            event
+            for event in self.store.audit_history()
+            if event["event_type"] == "analysis.retry"
+        ]
+        self.assertEqual([2, 1], [event["payload"]["attempt"] for event in retries])
+        self.assertEqual(["risk", "format"], [e["payload"]["kind"] for e in retries])
+        self.assertIn("보유 수량과 모두 같습니다", retries[1]["payload"]["reason"])
+
+    def test_a_retry_reason_is_stored_but_bounded(self):
+        operation_id = self.store.start_operation("shadow-run")
+
+        self.store.record_analysis_retry(operation_id, 1, "가" * 900, "format")
+
+        event = self.store.audit_history()[0]
+        self.assertEqual(500, len(event["payload"]["reason"]))
+
+    def test_an_order_carries_the_name_of_what_it_buys(self):
+        """The order row stores only the code, so the page could show only the
+        code - fine for a handful of American tickers, unreadable for 069500.
+        The plan the order came from knew the name all along."""
+        snapshot_id = self.store.save_balance(
             {"positions": [], "summary": []}, "paper"
         )
         analysis_id = self.store.save_analysis(
-            first_snapshot_id, "model", "response", {"decision": "review"}
+            snapshot_id, "model", "response", {"decision": "review"}
         )
         risk_id = self.store.save_risk_evaluation("hash", {}, [])
         approval = self.store.approve_proposal(
-            analysis_id, risk_id, first_snapshot_id, {"allocations": []}
+            analysis_id, risk_id, snapshot_id, {"allocations": []}
         )
-        waiting = self.store.save_order_plan(
+        order_plan = self.store.save_order_plan(
             approval["id"],
-            first_snapshot_id,
-            {"status": "AWAITING_FX", "orders": [], "blockers": []},
+            snapshot_id,
+            {
+                "status": "DRAFT",
+                "orders": [
+                    {
+                        "symbol": "069500",
+                        "name": "KODEX 200",
+                        "base_price": "108865",
+                        "quantity": 2,
+                    }
+                ],
+                "blockers": [],
+            },
         )
-        second_snapshot_id = self.store.save_balance(
-            {"positions": [], "summary": []}, "paper"
+        orders = order_plan["plan"]["orders"]
+        orders[0].update(
+            {
+                "idempotency_key": "b" * 64,
+                "market": "KRX",
+                "currency": "KRW",
+                "side": "BUY",
+                "limit_price": "108865",
+                "reference_price": "108865",
+                "minimum_price": "103000",
+                "maximum_price": "114000",
+                "max_price_deviation_rate": 0.05,
+            }
         )
+        self.store.approve_execution(order_plan["id"], risk_id, orders)
 
-        updated = self.store.update_order_plan(
-            waiting["id"],
-            second_snapshot_id,
-            {"status": "DRAFT", "orders": [], "blockers": []},
-        )
+        saved = self.store.order_history()[0]
 
-        self.assertEqual("DRAFT", updated["status"])
-        self.assertEqual(second_snapshot_id, updated["snapshot_id"])
-        self.assertEqual(
-            "order_plan.funding_refreshed",
-            self.store.audit_history()[0]["event_type"],
-        )
-        with self.assertRaisesRegex(ValueError, "환전 대기"):
-            self.store.update_order_plan(
-                waiting["id"], second_snapshot_id, updated["plan"]
-            )
+        self.assertEqual("069500", saved["symbol"])
+        self.assertEqual("KODEX 200", saved["name"])
 
     def test_execution_approval_is_immutable_and_audited(self):
         snapshot_id = self.store.save_balance({"positions": [], "summary": []}, "paper")
@@ -842,43 +942,11 @@ class SnapshotStoreTests(unittest.TestCase):
 
         self.store.cancel_operation(run_id)
 
-        run = self.store.latest_operation_for_command("shadow-run")
+        run = self.store.latest_operation()
         self.assertEqual("canceled", run["status"])
         self.assertEqual("canceled", run["stage"])
         self.assertIsNotNone(run["completed_at"])
         self.assertIsNone(run["error"])
-
-    def test_scheduler_heartbeat_reports_running_and_stopped(self):
-        now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
-        self.store.save_scheduler_status(
-            "running",
-            "2026-07-02T09:10:00+09:00",
-            updated_at=now,
-        )
-
-        running = self.store.scheduler_status(now=now + timedelta(seconds=30))
-        self.store.save_scheduler_status("stopped", None, updated_at=now)
-        stopped = self.store.scheduler_status(now=now + timedelta(seconds=30))
-
-        self.assertEqual("running", running["status"])
-        self.assertEqual("2026-07-02T09:10:00+09:00", running["next_run_at"])
-        self.assertEqual("stopped", stopped["status"])
-
-    def test_scheduler_heartbeat_reports_unresponsive(self):
-        now = datetime(2026, 7, 1, 3, 0, tzinfo=timezone.utc)
-        self.store.save_scheduler_status("running", None, updated_at=now)
-
-        status = self.store.scheduler_status(now=now + timedelta(seconds=121))
-
-        self.assertEqual("unresponsive", status["status"])
-
-    def test_schedule_slot_can_only_be_claimed_once(self):
-        first = self.store.claim_schedule_slot("2026-07-02@09:10")
-        second = self.store.claim_schedule_slot("2026-07-02@09:10")
-
-        self.assertTrue(first)
-        self.assertFalse(second)
-
 
 if __name__ == "__main__":
     unittest.main()

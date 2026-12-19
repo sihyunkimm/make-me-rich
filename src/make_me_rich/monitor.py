@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from make_me_rich.account_sync import collect_account_snapshot
+from make_me_rich.account_sync import (
+    collect_account_snapshot,
+    enrich_snapshot_valuation,
+)
 from make_me_rich.kis import KisClient
 from make_me_rich.order_submission import submit_ready_orders
 from make_me_rich.reconciliation import reconcile_paper_orders
@@ -15,6 +18,9 @@ MONITORED_ORDER_STATES = (
     "SUBMITTED",
     "PARTIALLY_FILLED",
     "CANCEL_REQUESTED",
+    # An order stuck in UNKNOWN blocks every later approval, so the loop has to
+    # keep trying to settle it against the broker.
+    "UNKNOWN",
 )
 
 
@@ -58,6 +64,14 @@ def run_monitor_cycle(
         ):
             store.update_operation(operation_id, "collecting_snapshot")
             balance = collect_account_snapshot(client, environment)
+            stored_context = store.latest_research_context()
+            enrich_snapshot_valuation(
+                client,
+                balance,
+                stored_context.get("content")
+                if isinstance(stored_context, dict)
+                else None,
+            )
             snapshot_id = store.save_balance(balance, environment)
         if snapshot_id is None:
             store.complete_operation(operation_id)

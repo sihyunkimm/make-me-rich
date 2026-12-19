@@ -16,8 +16,15 @@ const elements = {
   allocationLegend: document.querySelector("#allocation-legend"),
   assetTrendChart: document.querySelector("#asset-trend-chart"),
   trendSummary: document.querySelector("#trend-summary"),
+  returnChart: document.querySelector("#return-chart"),
+  returnSummary: document.querySelector("#return-summary"),
+  changeChart: document.querySelector("#change-chart"),
+  changeSummary: document.querySelector("#change-summary"),
+  chartTooltip: document.querySelector("#chart-tooltip"),
   profitLoss: document.querySelector("#profit-loss"),
   overseasProfitLoss: document.querySelector("#overseas-profit-loss"),
+  costBasisNote: document.querySelector("#cost-basis-note"),
+  allocationBasis: document.querySelector("#allocation-basis"),
   positions: document.querySelector("#positions"),
   emptyState: document.querySelector("#empty-state"),
   syncAccount: document.querySelector("#sync-account"),
@@ -35,7 +42,9 @@ const elements = {
   analysisRisks: document.querySelector("#analysis-risks"),
   analysisGaps: document.querySelector("#analysis-gaps"),
   proposalCash: document.querySelector("#proposal-cash"),
+  requestUnderstanding: document.querySelector("#request-understanding"),
   proposalAllocations: document.querySelector("#proposal-allocations"),
+  proposalTotal: document.querySelector("#proposal-total"),
   aiPlanRequest: document.querySelector("#ai-plan-request"),
   portfolioPlanSelect: document.querySelector("#portfolio-plan-select"),
   approvalStatus: document.querySelector("#approval-status"),
@@ -45,10 +54,12 @@ const elements = {
   orderPlanStatus: document.querySelector("#order-plan-status"),
   orderPlanBlockers: document.querySelector("#order-plan-blockers"),
   orderPlanOrders: document.querySelector("#order-plan-orders"),
+  orderPlanTotal: document.querySelector("#order-plan-total"),
   executionApprovalStatus: document.querySelector("#execution-approval-status"),
   orderHistory: document.querySelector("#order-history"),
   orderCount: document.querySelector("#order-count"),
   reconcileOrders: document.querySelector("#reconcile-orders"),
+  cancelOrders: document.querySelector("#cancel-orders"),
   orderSyncStatus: document.querySelector("#order-sync-status"),
   riskMeta: document.querySelector("#risk-meta"),
   riskStatus: document.querySelector("#risk-status"),
@@ -57,33 +68,36 @@ const elements = {
   researchItems: document.querySelector("#research-items"),
   operationStatus: document.querySelector("#operation-status"),
   operationSummary: document.querySelector("#operation-summary"),
-  scheduleSummary: document.querySelector("#schedule-summary"),
-  automationEnabled: document.querySelector("#automation-enabled"),
-  automationIntervalValue: document.querySelector("#automation-interval-value"),
-  automationIntervalUnit: document.querySelector("#automation-interval-unit"),
-  automationStatus: document.querySelector("#automation-status"),
   ordersEnabled: document.querySelector("#orders-enabled"),
   orderControlLabel: document.querySelector("#order-control-label"),
 };
 
 const number = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 2 });
+// The won has no subunit in practice, and FX-derived amounts carry decimals that
+// only make the figure longer and harder to read.
+const wonFormat = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 0 });
 const money = (value, currency = "KRW") => {
-  const amount = number.format(Number(value || 0));
-  return currency === "KRW" ? `${amount}원` : `${currency} ${amount}`;
+  const amount = Number(value || 0);
+  return currency === "KRW"
+    ? `${wonFormat.format(amount)}원`
+    : `${currency} ${number.format(amount)}`;
 };
-function foreignExchangeRequirement(plan) {
-  const requirements = (plan?.foreign_funding || [])
-    .filter((item) => Number(item.shortfall_amount || 0) > 0)
-    .map((item) => {
-      const currency = item.currency || "외화";
-      const shortfall = number.format(Number(item.shortfall_amount || 0));
-      const required = number.format(Number(item.required_amount || 0));
-      const available = number.format(Number(item.available_amount || 0));
-      return `${currency} ${shortfall} 추가 필요 (주문 필요 ${currency} ${required} · 현재 보유 ${currency} ${available})`;
-    });
-  return requirements.join(" · ") || "필요 외화 금액 확인 필요";
-}
 const quantity = (value) => `${number.format(Number(value || 0))}주`;
+// What the order costs or returns, in won. `base_price` is the KRW price
+// per share; `limit_price` is the same number for a KRX order.
+const orderAmount = (order) =>
+  Number(order?.base_price || order?.limit_price || 0)
+  * Number(order?.quantity || 0);
+function tradeTotals(buy, sell) {
+  const parts = [];
+  if (buy) parts.push(`총 매수 ${money(buy)}`);
+  if (sell) parts.push(`총 매도 ${money(sell)}`);
+  if (buy && sell) {
+    const net = buy - sell;
+    parts.push(`${net >= 0 ? "순매수" : "순매도"} ${money(Math.abs(net))}`);
+  }
+  return parts.join(" · ");
+}
 const actionTime = () => new Date().toLocaleTimeString("ko-KR", {
   hour: "2-digit",
   minute: "2-digit",
@@ -122,41 +136,178 @@ const showSyncFeedback = (message, state = "") => {
   elements.syncFeedback.textContent = message;
   elements.syncFeedback.dataset.state = state;
 };
+// Backend failures are worded for whoever has to fix them: they carry retry
+// instructions aimed at the model, library text in English, and — when the risk
+// engine gives up — every violation of the last attempt concatenated. Each entry
+// below matches one of those and says what happened and what to do instead.
+// Order matters: the first match wins, so narrower patterns come first.
+const OPERATION_ERROR_RULES = [
+  // 외부 서비스 연결
+  [
+    ["초당 거래건수", "KIS 요청이 몰려"],
+    "KIS 조회 지연. 잠시 뒤 재시도.",
+  ],
+  [
+    ["KIS API HTTP 5", "Gateway"],
+    "KIS 서버 혼잡. 재시도 후에도 실패.",
+  ],
+  [
+    ["KIS API에 연결할 수 없습니다"],
+    "KIS 연결 실패. 인터넷 확인 후 재시도.",
+  ],
+  [
+    ["Ollama API에 연결할 수 없습니다"],
+    "AI 서버 연결 실패. Ollama 실행 확인 필요.",
+  ],
+  [
+    ["Ollama 응답이 제한 시간", "AI 응답이 제한 시간"],
+    "AI 응답 시간 초과. 재시도 후에도 응답 없음.",
+  ],
+  [
+    ["공식 데이터 API"],
+    "환율·금리 자료 수신 실패. 인터넷·방화벽 확인 필요.",
+  ],
+  // KIS가 예상과 다른 모양의 응답을 준 경우. 사용자가 고칠 수 있는 건 재시도뿐이다.
+  [
+    [
+      "access_token이 없습니다",
+      "output 객체가 없습니다",
+      "주문번호가 없습니다",
+      "KIS API가 유효한 JSON",
+      "연속조회가 10회를 초과",
+      "KIS API 요청을 완료하지 못했습니다",
+    ],
+    "KIS 응답 처리 실패. 잠시 뒤 재시도.",
+  ],
+  [
+    ["허용되지 않는 주문 상태 전이", "허용되지 않는 체결 대조 상태 전이", "주문 상태가 예상과 달라"],
+    "주문 상태 변경됨. 주문 탭에서 확인 후 재시도.",
+  ],
+  // AI 응답 형식
+  [
+    ["유효한 분석 JSON", "Ollama 분석"],
+    "AI 응답 형식 오류 반복. 계획 중단.",
+  ],
+  // AI 제안 내용
+  [
+    ["허용된 투자 후보가 아닌 제안"],
+    "AI가 후보 목록 밖 종목 제안 반복. 계획 중단.",
+  ],
+  [
+    ["목표 포트폴리오가 비어 있습니다", "새 주문 계획에 사용할 목표 포트폴리오가 없습니다"],
+    "실행 가능한 포트폴리오 생성 실패. 계획 중단.",
+  ],
+  [
+    ["현재 보유 수량과 모두 같습니다"],
+    "보유 수량과 동일한 계획 반복. 계획 중단.",
+  ],
+  [
+    ["종목이 중복됐습니다"],
+    "종목 중복 계획 반복. 계획 중단.",
+  ],
+  [
+    ["합이 100%가 아닙니다"],
+    "비중 합 불일치 반복. 계획 중단.",
+  ],
+  [
+    ["시장 또는 통화가 계좌 정보와 다릅니다"],
+    "계좌와 다른 시장·통화 정보. 계획 중단.",
+  ],
+  [
+    ["원화 환산 주당 가격이 없습니다", "원화 환산 주당 가격이 없는"],
+    "원화 환산 가격 없는 종목 있음. 계획 중단.",
+  ],
+  [
+    ["위반 여부는 애플리케이션이 계산합니다"],
+    "AI가 정책 준수를 단정하는 응답 반복. 계획 중단.",
+  ],
+  // 리스크 검사. 원문은 마지막 시도의 위반을 전부 이어 붙여 화면을 채운다.
+  [
+    ["리스크 검사를 통과하지 못해"],
+    "안전 조건 미통과. 계획 중단. 설정에서 조건 확인.",
+  ],
+  // AI 서버 자체의 문제. 원문은 HTTP 코드나 스트리밍 형식 이야기를 한다.
+  [
+    [
+      "Ollama API HTTP",
+      "Ollama 서버가 일시적으로",
+      "Ollama 연결이 응답 도중",
+      "Ollama API가 유효한 JSON",
+      "Ollama 스트리밍",
+      "Ollama 응답에 분석 텍스트가 없습니다",
+    ],
+    "AI 서버 응답 오류. Ollama 상태 확인 필요.",
+  ],
+  [["Ollama 요청이 취소되었습니다"], "계획 생성 취소됨."],
+  // 남은 AI 제안 검증 메시지. 원문은 모델에게 고치라고 쓴 지시문이다.
+  [
+    [
+      "목표 포트폴리오 제안이 비어 있습니다",
+      "목표 포트폴리오 제안은 review",
+      "제안 없음 proposal",
+      "목표 수량이 0 이상의 정수가 아닙니다",
+      "허용 가격 변동률이 0과 1 사이가 아닙니다",
+      "시장 또는 통화가 올바르지 않습니다",
+      "제안 근거가 올바르지 않습니다",
+      "확인되지 않은 출처가 있습니다",
+    ],
+    "AI 제안에 잘못된 값 있음. 계획 중단.",
+  ],
+  // 계좌 스냅샷
+  [
+    ["계좌 스냅샷을 읽을 수 없습니다", "스냅샷 수집 시각이 올바르지 않습니다"],
+    "계좌 정보 읽기 실패. 계좌 동기화 필요.",
+  ],
+  [
+    ["오래되었습니다. snapshot을 다시 실행하세요"],
+    "계좌 정보 오래됨. 계좌 동기화 후 재시도.",
+  ],
+  // 화면이 서버에 잘못된 요청을 보냈을 때만 나온다. 사용자가 할 일은 하나뿐이다.
+  [
+    [
+      "analysis_id가 필요합니다",
+      "orders_enabled",
+      "order_ids는",
+      "application/json 요청만",
+      "요청 본문 크기가",
+    ],
+    "요청 처리 실패. 새로고침 후 재시도.",
+  ],
+  // 정리 작업과 일반 연결 문제
+  [
+    ["Recovered stale planning operation"],
+    "중단된 이전 계획 정리 완료.",
+  ],
+  [
+    ["Remote end closed connection"],
+    "연결 끊김. 잠시 뒤 재시도.",
+  ],
+  [
+    ["WinError", "Failed to fetch"],
+    "서비스 연결 지연. 자동 재확인 중.",
+  ],
+  [
+    ["TimeoutError", "timed out", "제한시간"],
+    "응답 시간 초과. 작업 종료됨.",
+  ],
+];
+
 const friendlyOperationError = (error) => {
   const message = String(error || "");
-  if (message.includes("초당 거래건수") || message.includes("KIS 요청이 몰려")) {
-    return "KIS 조회가 지연됐어요. 잠시 뒤 다시 시도해 주세요.";
+  for (const [patterns, friendly] of OPERATION_ERROR_RULES) {
+    if (patterns.some((pattern) => message.includes(pattern))) return friendly;
   }
-  if (message.includes("WinError") || message.includes("Failed to fetch")) {
-    return "서비스 연결이 잠시 지연됐어요. 자동으로 다시 확인하고 있습니다.";
-  }
-  if (message.includes("Ollama") && (message.includes("제한 시간") || message.includes("timed out"))) {
-    return "AI 응답이 제한 시간을 넘겼어요. 자동 재시도를 모두 마쳤지만 응답이 없어 종료했습니다.";
-  }
-  if (message.includes("TimeoutError") || message.includes("timed out")) {
-    return "응답이 제한 시간을 넘겨 작업을 종료했어요. 다시 실행해 주세요.";
-  }
-  if (message.includes("KIS API HTTP 5") || message.includes("Gateway")) {
-    return "KIS 서버가 잠시 혼잡해 여러 번 재시도했지만 완료하지 못했어요.";
-  }
-  if (message.includes("허용된 투자 후보가 아닌 제안")) {
-    return "AI가 후보 목록 밖의 종목을 계속 제안해 이번 계획을 멈췄어요. 다시 누르면 계좌 정보는 그대로 두고 AI만 다시 요청합니다.";
-  }
-  if (
-    message.includes("목표 포트폴리오가 비어 있습니다")
-    || message.includes("새 주문 계획에 사용할 목표 포트폴리오가 없습니다")
-  ) {
-    return "AI가 기본 설정으로도 실행 가능한 포트폴리오를 만들지 못했어요. 계좌 정보는 유지되며 다시 실행하면 AI 분석부터 재시도합니다.";
-  }
-  return message || "작업을 완료하지 못했어요. 잠시 뒤 다시 시도해 주세요.";
+  return message || "작업 실패. 잠시 뒤 재시도.";
 };
 let chartSnapshot = null;
 let chartHistory = [];
 let operationPollTimer = null;
+let orderPollTimer = null;
 let planWorkflowRequested = false;
 let planWorkflowRetryCount = 0;
 let riskPolicyValues = {};
 let riskPolicyAppetite = "default";
+let planSnapshot = null;
 let riskPolicySaveTimer = null;
 let selectedPortfolioAnalysisId = null;
 let newestPortfolioAnalysisId = null;
@@ -186,46 +337,56 @@ function prepareCanvas(canvas) {
   return { context, width: bounds.width, height: bounds.height };
 }
 
-function allocationItems(snapshot) {
-  if (!snapshot) return [];
-  const reportedTotal = Number(snapshot.total_evaluation_amount || 0);
+function isOverseasPosition(position) {
+  return position.scope === "overseas"
+    || Boolean(position.market && position.market !== "KRX" && position.currency !== "KRW");
+}
+
+function positionLabel(position) {
+  const name = position.prdt_name || position.pdno || "보유 종목";
+  const code = position.pdno && position.prdt_name && position.pdno !== position.prdt_name
+    ? ` (${position.pdno})`
+    : "";
+  return `${name}${code}`;
+}
+
+/**
+ * Break the account into slices, all in KRW so domestic and overseas compare.
+ *
+ * A held position is never dropped. If it cannot be valued — an overseas
+ * holding with no quote or no FX rate — it is reported in `unvalued` instead of
+ * vanishing, because a chart that quietly omits a holding is worse than one
+ * that admits what it does not know. The denominator is the sum of the slices
+ * actually drawn, so the wedges always add up to what is shown.
+ */
+function allocationBreakdown(snapshot) {
+  const empty = { items: [], unvalued: [], total: 0 };
+  if (!snapshot) return empty;
   const items = [];
-  let positionTotal = 0;
-  let hasUnpricedPosition = false;
+  const unvalued = [];
   for (const position of snapshot.positions || []) {
-    if (Number(position.hldg_qty || 0) === 0) continue;
-    const overseas = position.scope === "overseas"
-      || (position.market && position.market !== "KRX" && position.currency !== "KRW");
+    const quantity = Number(position.hldg_qty || 0);
+    if (!Number.isFinite(quantity) || quantity === 0) continue;
+    const overseas = isOverseasPosition(position);
     const value = Number(
       overseas ? position.krw_evaluation_amount : position.evlu_amt
     );
     if (!Number.isFinite(value) || value <= 0) {
-      hasUnpricedPosition = true;
+      unvalued.push({ label: positionLabel(position), overseas });
       continue;
     }
-    const name = position.prdt_name || position.pdno || "보유 종목";
-    const code = position.pdno && position.prdt_name && position.pdno !== position.prdt_name
-      ? ` (${position.pdno})`
-      : "";
-    items.push({ label: `${name}${code}`, value });
-    positionTotal += value;
+    items.push({ label: positionLabel(position), value, overseas });
   }
-  const storedCash = Number(snapshot.cash_evaluation_amount || 0);
-  const calculatedCash = reportedTotal - positionTotal;
-  const cash = !hasUnpricedPosition && Number.isFinite(calculatedCash) && calculatedCash >= 0
-    ? calculatedCash
-    : Math.min(Math.max(0, storedCash), Math.max(0, calculatedCash));
+  items.sort((left, right) => right.value - left.value);
+  const cash = Number(snapshot.cash_evaluation_amount);
   if (Number.isFinite(cash) && cash > 0) {
-    items.unshift({ label: "현금·예수금", value: cash });
+    items.unshift({ label: "현금·예수금", value: cash, cash: true });
   }
-  const knownTotal = items.reduce((sum, item) => sum + item.value, 0);
-  if (Number.isFinite(reportedTotal) && reportedTotal > knownTotal + 1) {
-    items.push({
-      label: hasUnpricedPosition ? "평가 미확인 자산" : "기타 자산",
-      value: reportedTotal - knownTotal,
-    });
-  }
-  return items;
+  return {
+    items,
+    unvalued,
+    total: items.reduce((sum, item) => sum + item.value, 0),
+  };
 }
 
 function renderAllocationChart(snapshot) {
@@ -234,12 +395,14 @@ function renderAllocationChart(snapshot) {
   if (!prepared || !snapshot) return;
   const { context, width, height } = prepared;
   const palette = ["#176b45", "#d4a63d", "#267e95", "#8b5a2b", "#6d5a9b", "#bf5a64", "#557d42", "#697785"];
-  const values = allocationItems(snapshot).map((item, index) => ({
+  const breakdown = allocationBreakdown(snapshot);
+  const values = breakdown.items.map((item, index) => ({
     ...item,
     color: palette[index % palette.length],
   }));
-  const itemTotal = values.reduce((sum, item) => sum + item.value, 0);
-  const total = Number(snapshot.total_evaluation_amount || 0) || itemTotal;
+  // Denominator is what is actually drawn, so the wedges cannot silently fail
+  // to fill the ring when a holding could not be valued.
+  const total = breakdown.total;
   const centerX = width / 2;
   const centerY = height / 2;
   const radius = Math.min(width, height) * 0.34;
@@ -266,6 +429,23 @@ function renderAllocationChart(snapshot) {
     legend.append(swatch, label, value);
     elements.allocationLegend.append(legend);
   }
+  for (const missing of breakdown.unvalued) {
+    const legend = document.createElement("li");
+    legend.className = "chart-legend-missing";
+    const swatch = document.createElement("span");
+    swatch.className = "chart-swatch chart-swatch-missing";
+    const label = document.createElement("span");
+    label.textContent = `${missing.label} 평가 확인 중`;
+    const value = document.createElement("strong");
+    value.textContent = missing.overseas ? "시세·환율 대기" : "시세 대기";
+    legend.append(swatch, label, value);
+    elements.allocationLegend.append(legend);
+  }
+  if (elements.allocationBasis) {
+    elements.allocationBasis.textContent = breakdown.unvalued.length
+      ? `국내·해외 원화 환산 · ${breakdown.unvalued.length}종목 평가 대기`
+      : "국내·해외 원화 환산";
+  }
   if (total <= 0) {
     context.beginPath();
     context.arc(centerX, centerY, radius, 0, Math.PI * 2);
@@ -275,52 +455,248 @@ function renderAllocationChart(snapshot) {
   }
   context.textAlign = "center";
   context.fillStyle = "#66726a";
-  context.font = '12px Inter, "Segoe UI", sans-serif';
-  context.fillText("총 자산", centerX, centerY - 5);
+  context.font = '13px Inter, "Segoe UI", sans-serif';
+  context.fillText("총 자산", centerX, centerY - 8);
   context.fillStyle = "#17211b";
-  context.font = `700 ${width < 300 ? 14 : 17}px Inter, "Segoe UI", sans-serif`;
-  context.fillText(money(total), centerX, centerY + 18);
+  // The hole is what the label has to fit inside; a long amount at a fixed size
+  // spilled over the ring, so shrink until it fits rather than clipping it.
+  const holeWidth = (radius - lineWidth / 2) * 1.7;
+  const amount = money(total);
+  let fontSize = width < 300 ? 16 : 21;
+  do {
+    context.font = `700 ${fontSize}px Inter, "Segoe UI", sans-serif`;
+    if (context.measureText(amount).width <= holeWidth) break;
+    fontSize -= 1;
+  } while (fontSize > 9);
+  context.fillText(amount, centerX, centerY + 17);
+  const spoken = [
+    ...values.map((item) => `${item.label} ${money(item.value)}`),
+    ...breakdown.unvalued.map((item) => `${item.label} 평가 확인 중`),
+  ];
   elements.allocationChart.setAttribute(
     "aria-label",
-    values.length
-      ? values.map((item) => `${item.label} ${money(item.value)}`).join(", ")
-      : "자산 구성 데이터가 없습니다.",
+    spoken.length ? spoken.join(", ") : "자산 구성 데이터 없음.",
   );
+}
+
+/** Short KRW for axis ticks — "1,250만" reads where "12,500,000원" does not fit. */
+function compactWon(value) {
+  const amount = Math.round(Number(value) || 0);
+  const sign = amount < 0 ? "-" : "";
+  const size = Math.abs(amount);
+  const scaled = (divisor, unit) => {
+    const scale = size / divisor;
+    const text = scale >= 100 ? scale.toFixed(0) : scale.toFixed(1).replace(/\.0$/, "");
+    return `${sign}${text}${unit}`;
+  };
+  if (size >= 100000000) return scaled(100000000, "억");
+  if (size >= 10000) return scaled(10000, "만");
+  return `${sign}${wonFormat.format(size)}`;
+}
+
+/**
+ * Round axis bounds outward to a readable step.
+ *
+ * Drawing straight from min to max makes every series look identically dramatic
+ * and gives ticks nobody can read, so the axis snaps to 1/2/2.5/5 x 10^n and the
+ * line sits inside bounds the labels actually state.
+ */
+function niceAxis(minimum, maximum) {
+  if (!(maximum > minimum)) {
+    const step = Math.abs(maximum) > 0 ? Math.abs(maximum) * 0.05 : 1;
+    return { lower: maximum - step, upper: maximum + step, ticks: [maximum - step, maximum, maximum + step] };
+  }
+  const rawStep = (maximum - minimum) / 2;
+  const magnitude = 10 ** Math.floor(Math.log10(rawStep));
+  const step = [1, 2, 2.5, 5, 10]
+    .map((multiple) => multiple * magnitude)
+    .find((candidate) => candidate >= rawStep) || magnitude * 10;
+  const lower = Math.floor(minimum / step) * step;
+  const upper = Math.ceil(maximum / step) * step;
+  const ticks = [];
+  for (let index = 0; lower + step * index <= upper + step / 2; index += 1) {
+    ticks.push(lower + step * index);
+  }
+  return { lower, upper, ticks };
+}
+
+/** A percentage, signed, at the precision the number actually carries. */
+function percent(value, digits = 2) {
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return "-";
+  return `${amount >= 0 ? "+" : ""}${amount.toFixed(digits)}%`;
+}
+
+function percentPoint(value, digits = 2) {
+  const amount = Number(value);
+  if (!Number.isFinite(amount)) return "-";
+  return `${amount >= 0 ? "+" : ""}${amount.toFixed(digits)}%p`;
+}
+
+function shortDate(time) {
+  return `${time.getMonth() + 1}/${time.getDate()}`;
+}
+
+/**
+ * Name the sample being compared against.
+ *
+ * Two snapshots can land on the same local day, and "8/21 대비" on a point also
+ * dated 8/21 reads as comparing something to itself, so fall back to the clock.
+ */
+function comparisonLabel(time, previous) {
+  if (time.toDateString() !== previous.toDateString()) return shortDate(previous);
+  return previous.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
+}
+
+/**
+ * Draw the horizontal grid and its left-hand tick labels.
+ *
+ * Both charts need the same axis furniture but label it differently — won for
+ * balances, percent for returns — so the formatter is the only difference.
+ */
+function drawAxis(context, { axis, y, left, right, format }) {
+  context.textAlign = "right";
+  context.textBaseline = "middle";
+  for (const tick of axis.ticks) {
+    const gridY = y(tick);
+    const zero = Math.abs(tick) < 1e-9;
+    context.beginPath();
+    context.moveTo(left, gridY);
+    context.lineTo(right, gridY);
+    context.strokeStyle = zero ? "#b9c2bb" : "#e4e9e5";
+    context.lineWidth = 1;
+    context.stroke();
+    context.fillStyle = "#66726a";
+    context.fillText(format(tick), left - 8, gridY);
+  }
+  context.textBaseline = "alphabetic";
+}
+
+/**
+ * Hover readouts for both charts.
+ *
+ * The charts are canvases, so there is nothing to hover; each render records
+ * where it put its samples and the pointer handler looks the nearest one up.
+ */
+const chartHovers = new Map();
+
+function hideChartTooltip() {
+  if (elements.chartTooltip) elements.chartTooltip.hidden = true;
+}
+
+function showChartTooltip(canvas, sample) {
+  const tooltip = elements.chartTooltip;
+  if (!tooltip) return;
+  tooltip.replaceChildren();
+  for (const [index, line] of sample.lines.entries()) {
+    const row = document.createElement("span");
+    if (index === 0) row.className = "chart-tooltip-title";
+    if (line.tone) row.classList.add(line.tone);
+    row.textContent = line.text;
+    tooltip.append(row);
+  }
+  tooltip.hidden = false;
+  const bounds = canvas.getBoundingClientRect();
+  const box = tooltip.getBoundingClientRect();
+  const left = Math.min(
+    Math.max(8, bounds.left + sample.x - box.width / 2),
+    window.innerWidth - box.width - 8,
+  );
+  const above = bounds.top + sample.y - box.height - 12;
+  tooltip.style.left = `${left}px`;
+  tooltip.style.top = `${above < 8 ? bounds.top + sample.y + 16 : above}px`;
+}
+
+function registerChartHover(canvas, samples) {
+  if (!canvas) return;
+  chartHovers.set(canvas, samples);
+  if (canvas.dataset.hoverBound) return;
+  canvas.dataset.hoverBound = "true";
+  const locate = (event) => {
+    const known = chartHovers.get(canvas) || [];
+    if (!known.length) return null;
+    const offsetX = event.clientX - canvas.getBoundingClientRect().left;
+    return known.reduce((best, sample) => {
+      const distance = Math.abs(sample.x - offsetX);
+      return !best || distance < best.distance ? { sample, distance } : best;
+    }, null);
+  };
+  const clearHighlight = () => {
+    hideChartTooltip();
+    if (!canvas.dataset.highlight) return;
+    delete canvas.dataset.highlight;
+    renderCharts(chartSnapshot, chartHistory);
+  };
+  canvas.addEventListener("pointermove", (event) => {
+    const nearest = locate(event);
+    // Beyond half a slot the pointer is closer to nothing than to this sample.
+    if (!nearest || nearest.distance > nearest.sample.reach) {
+      clearHighlight();
+      return;
+    }
+    const index = String(nearest.sample.index);
+    if (canvas.dataset.highlight !== index) {
+      canvas.dataset.highlight = index;
+      renderCharts(chartSnapshot, chartHistory);
+    }
+    const current = chartHovers.get(canvas)[nearest.sample.index];
+    if (current) showChartTooltip(canvas, current);
+  });
+  canvas.addEventListener("pointerleave", clearHighlight);
+}
+
+function highlightIndex(canvas) {
+  const raw = canvas?.dataset.highlight;
+  return raw === undefined ? null : Number(raw);
+}
+
+/** Oldest-first samples, with each point's change against the one before it. */
+function trendSeries(history) {
+  const points = [...history].reverse().map((item) => ({
+    time: new Date(item.captured_at),
+    value: Number(item.total_evaluation_amount || 0),
+  }));
+  for (const [index, point] of points.entries()) {
+    const previous = index > 0 ? points[index - 1] : null;
+    point.previous = previous;
+    point.change = previous ? point.value - previous.value : null;
+    point.changeRate = previous && previous.value > 0
+      ? (point.value - previous.value) / previous.value * 100
+      : null;
+  }
+  return points;
 }
 
 function renderTrendChart(history) {
   const prepared = prepareCanvas(elements.assetTrendChart);
   if (!prepared) return;
   const { context, width, height } = prepared;
-  const points = [...history].reverse().map((item) => ({
-    time: new Date(item.captured_at),
-    value: Number(item.total_evaluation_amount || 0),
-  }));
+  const points = trendSeries(history);
   if (points.length === 0) {
     elements.trendSummary.textContent = "수집 이력 없음";
+    registerChartHover(elements.assetTrendChart, []);
     return;
   }
   const values = points.map((item) => item.value);
-  const minimum = Math.min(...values);
-  const maximum = Math.max(...values);
-  const isFlat = maximum === minimum;
-  const range = maximum - minimum || Math.max(maximum * 0.01, 1);
-  const padding = { top: 20, right: 12, bottom: 28, left: 12 };
+  const axis = niceAxis(Math.min(...values), Math.max(...values));
+  const span = axis.upper - axis.lower || 1;
+  context.font = '12px Inter, "Segoe UI", sans-serif';
+  const labelWidth = Math.max(
+    ...axis.ticks.map((tick) => context.measureText(compactWon(tick)).width),
+  );
+  const padding = { top: 16, right: 14, bottom: 26, left: Math.ceil(labelWidth) + 14 };
   const plotWidth = width - padding.left - padding.right;
   const plotHeight = height - padding.top - padding.bottom;
-  const x = (index) => padding.left + (points.length === 1 ? plotWidth / 2 : plotWidth * index / (points.length - 1));
-  const y = (value) => isFlat
-    ? padding.top + plotHeight / 2
-    : padding.top + plotHeight - ((value - minimum) / range) * plotHeight;
-  context.strokeStyle = "#e4e9e5";
-  context.lineWidth = 1;
-  for (let index = 0; index < 3; index += 1) {
-    const gridY = padding.top + plotHeight * index / 2;
-    context.beginPath();
-    context.moveTo(padding.left, gridY);
-    context.lineTo(width - padding.right, gridY);
-    context.stroke();
-  }
+  const x = (index) => padding.left
+    + (points.length === 1 ? plotWidth / 2 : plotWidth * index / (points.length - 1));
+  const y = (value) => padding.top + plotHeight - ((value - axis.lower) / span) * plotHeight;
+  drawAxis(context, {
+    axis,
+    y,
+    left: padding.left,
+    right: width - padding.right,
+    format: compactWon,
+  });
   context.beginPath();
   points.forEach((point, index) => {
     if (index === 0) context.moveTo(x(index), y(point.value));
@@ -329,26 +705,269 @@ function renderTrendChart(history) {
   context.strokeStyle = "#176b45";
   context.lineWidth = 2.5;
   context.stroke();
+  const active = highlightIndex(elements.assetTrendChart);
+  // Dots per sample turn into a solid smear once the history is long, but the
+  // hovered one is always worth marking.
   for (const [index, point] of points.entries()) {
+    const focused = index === active;
+    if (points.length > 40 && !focused) continue;
     context.beginPath();
-    context.arc(x(index), y(point.value), 3, 0, Math.PI * 2);
-    context.fillStyle = "#ffffff";
+    context.arc(x(index), y(point.value), focused ? 5 : 3, 0, Math.PI * 2);
+    context.fillStyle = focused ? "#176b45" : "#ffffff";
     context.fill();
     context.strokeStyle = "#176b45";
     context.lineWidth = 2;
     context.stroke();
   }
   context.fillStyle = "#66726a";
-  context.font = '11px Inter, "Segoe UI", sans-serif';
+  context.font = '12px Inter, "Segoe UI", sans-serif';
   context.textAlign = "left";
   context.fillText(points[0].time.toLocaleDateString("ko-KR"), padding.left, height - 7);
-  context.textAlign = "right";
-  context.fillText(points.at(-1).time.toLocaleDateString("ko-KR"), width - padding.right, height - 7);
-  const change = points.at(-1).value - points[0].value;
-  elements.trendSummary.textContent = `${points.length}회 · ${change >= 0 ? "+" : ""}${money(change)}`;
+  if (points.length > 1) {
+    context.textAlign = "right";
+    context.fillText(
+      points.at(-1).time.toLocaleDateString("ko-KR"),
+      width - padding.right,
+      height - 7,
+    );
+  }
+  registerChartHover(
+    elements.assetTrendChart,
+    points.map((point, index) => ({
+      index,
+      x: x(index),
+      y: y(point.value),
+      reach: points.length > 1 ? plotWidth / (points.length - 1) : plotWidth,
+      lines: [
+        { text: `${point.time.toLocaleDateString("ko-KR")} ${money(point.value)}` },
+        point.changeRate === null
+          ? { text: "비교할 이전 수집 없음" }
+          : {
+            text: `${comparisonLabel(point.time, point.previous.time)} 대비 ${percent(point.changeRate)}`
+              + ` (${point.change >= 0 ? "+" : ""}${money(point.change)})`,
+            tone: point.changeRate >= 0 ? "positive" : "negative",
+          },
+      ],
+    })),
+  );
+  const latest = points.at(-1);
+  const change = latest.value - points[0].value;
+  elements.trendSummary.textContent = latest.changeRate === null
+    ? `${points.length}회 · ${change >= 0 ? "+" : ""}${money(change)}`
+    : `${points.length}회 · 직전 대비 ${percent(latest.changeRate)}`;
   elements.assetTrendChart.setAttribute(
     "aria-label",
-    `${points[0].time.toLocaleDateString("ko-KR")}부터 ${points.at(-1).time.toLocaleDateString("ko-KR")}까지 총자산 변화 ${money(change)}`,
+    `${points[0].time.toLocaleDateString("ko-KR")}부터 ${latest.time.toLocaleDateString("ko-KR")}까지`
+      + ` 총자산 변화 ${money(change)}, 세로축 ${compactWon(axis.lower)}에서 ${compactWon(axis.upper)}`,
+  );
+}
+
+/**
+ * Return on what was actually paid, as bars.
+ *
+ * Total assets is the wrong yardstick on a KIS paper account: overseas orders
+ * draw on a separate virtual pool, so simply buying a foreign stock raises the
+ * reported total without any gain. Cost basis cannot be inflated that way, so
+ * this is the chart that answers "am I up or down". Snapshots whose cost basis
+ * could not be established get no bar rather than a zero.
+ */
+/**
+ * Oldest-first return readings, each carrying its move against the one before.
+ *
+ * The comparison skips over readings whose cost basis could not be established:
+ * a gap of unknowns must not swallow the change across it.
+ */
+function returnSeries(history) {
+  const samples = [...history].reverse().map((item) => {
+    const rate = item.position_return_rate;
+    return {
+      time: new Date(item.captured_at),
+      rate: rate === null || rate === undefined ? null : Number(rate) * 100,
+      cost: item.position_cost_amount,
+      previous: null,
+      delta: null,
+    };
+  });
+  let earlier = null;
+  for (const sample of samples) {
+    if (!Number.isFinite(sample.rate)) continue;
+    sample.previous = earlier;
+    sample.delta = earlier ? sample.rate - earlier.rate : null;
+    earlier = sample;
+  }
+  return samples;
+}
+
+/**
+ * Bars on a zero baseline, one slot per sample.
+ *
+ * Samples with no value keep their slot but get no bar, so the time axis stays
+ * honest and a missing reading never reads as a flat zero. Returns null when
+ * there is nothing to draw, leaving the summary to the caller.
+ */
+function renderBarChart(canvas, { samples, value, format, lines, emptyLabel }) {
+  const prepared = prepareCanvas(canvas);
+  if (!prepared) return null;
+  const { context, width, height } = prepared;
+  const measured = samples.filter((sample) => Number.isFinite(value(sample)));
+  if (measured.length === 0) {
+    registerChartHover(canvas, []);
+    canvas.setAttribute("aria-label", emptyLabel);
+    return null;
+  }
+  const values = measured.map(value);
+  // Zero must be on the axis or bars either side of it cannot be compared.
+  const axis = niceAxis(Math.min(0, ...values), Math.max(0, ...values));
+  const span = axis.upper - axis.lower || 1;
+  context.font = '12px Inter, "Segoe UI", sans-serif';
+  const labelWidth = Math.max(
+    ...axis.ticks.map((tick) => context.measureText(format(tick)).width),
+  );
+  const padding = { top: 16, right: 14, bottom: 26, left: Math.ceil(labelWidth) + 14 };
+  const plotWidth = width - padding.left - padding.right;
+  const plotHeight = height - padding.top - padding.bottom;
+  const y = (amount) => padding.top + plotHeight - ((amount - axis.lower) / span) * plotHeight;
+  const slot = plotWidth / samples.length;
+  const barWidth = Math.max(3, Math.min(26, slot * 0.62));
+  const centre = (index) => padding.left + slot * (index + 0.5);
+  drawAxis(context, { axis, y, left: padding.left, right: width - padding.right, format });
+  const baseline = y(0);
+  const active = highlightIndex(canvas);
+  for (const [index, sample] of samples.entries()) {
+    const amount = value(sample);
+    if (!Number.isFinite(amount)) continue;
+    const gain = amount >= 0;
+    // No movement is neither a gain nor a loss. Painting it green made a run of
+    // unchanged readings read as a wall of rises.
+    context.fillStyle = amount === 0 ? "#b9c2bb" : gain ? "#176b45" : "#b13a31";
+    context.globalAlpha = active === null || active === index ? 1 : 0.45;
+    // A flat 0.00 would otherwise draw nothing at all.
+    const barHeight = Math.max(2, Math.abs(y(amount) - baseline));
+    context.fillRect(
+      centre(index) - barWidth / 2,
+      gain ? baseline - barHeight : baseline,
+      barWidth,
+      barHeight,
+    );
+    context.globalAlpha = 1;
+  }
+  context.fillStyle = "#66726a";
+  context.font = '12px Inter, "Segoe UI", sans-serif';
+  context.textAlign = "left";
+  context.fillText(samples[0].time.toLocaleDateString("ko-KR"), padding.left, height - 7);
+  if (samples.length > 1) {
+    context.textAlign = "right";
+    context.fillText(
+      samples.at(-1).time.toLocaleDateString("ko-KR"),
+      width - padding.right,
+      height - 7,
+    );
+  }
+  registerChartHover(
+    canvas,
+    samples.map((sample, index) => ({
+      index,
+      x: centre(index),
+      y: Number.isFinite(value(sample)) ? Math.min(y(value(sample)), baseline) : baseline,
+      reach: slot / 2,
+      lines: lines(sample),
+    })),
+  );
+  return { axis, measured };
+}
+
+/**
+ * Return on what was actually paid.
+ *
+ * Total assets is the wrong yardstick on a KIS paper account: overseas orders
+ * draw on a separate virtual pool, so simply buying a foreign stock raises the
+ * reported total without any gain. Cost basis cannot be inflated that way, so
+ * this is the chart that answers "am I up or down".
+ */
+function renderReturnChart(samples) {
+  const drawn = renderBarChart(elements.returnChart, {
+    samples,
+    value: (sample) => sample.rate,
+    format: (tick) => percent(tick, 1),
+    emptyLabel: "표시할 손익률이 없습니다.",
+    lines: (sample) => [
+      { text: sample.time.toLocaleDateString("ko-KR") },
+      Number.isFinite(sample.rate)
+        ? {
+          text: `손익률 ${percent(sample.rate)}`,
+          tone: sample.rate > 0 ? "positive" : sample.rate < 0 ? "negative" : "",
+        }
+        : { text: "투자원금 확인 불가" },
+      ...(Number.isFinite(sample.rate) && sample.cost
+        ? [{ text: `투자원금 ${money(sample.cost)}` }]
+        : []),
+    ],
+  });
+  if (!drawn) {
+    elements.returnSummary.textContent = samples.length
+      ? "투자원금을 확인할 수 없어 손익률을 낼 수 없습니다."
+      : "수집 이력 없음";
+    return;
+  }
+  const latest = drawn.measured.at(-1);
+  const missing = samples.length - drawn.measured.length;
+  elements.returnSummary.textContent = missing
+    ? `최근 ${percent(latest.rate)} · ${missing}회 산출 불가`
+    : `최근 ${percent(latest.rate)}`;
+  elements.returnChart.setAttribute(
+    "aria-label",
+    `투자원금 대비 보유 손익률 ${drawn.measured.length}회, 최근 ${percent(latest.rate)},`
+      + ` 세로축 ${percent(drawn.axis.lower, 1)}에서 ${percent(drawn.axis.upper, 1)}`,
+  );
+}
+
+/**
+ * How far the return moved since the reading before.
+ *
+ * Separate from the level chart because the two answer different questions: a
+ * steady -10% and a -10% that just fell five points look identical there.
+ */
+function renderReturnChangeChart(samples) {
+  const drawn = renderBarChart(elements.changeChart, {
+    samples,
+    value: (sample) => sample.delta,
+    format: (tick) => percentPoint(tick, 1),
+    emptyLabel: "표시할 손익률 증감이 없습니다.",
+    lines: (sample) => [
+      { text: sample.time.toLocaleDateString("ko-KR") },
+      Number.isFinite(sample.delta)
+        ? {
+          text: `${comparisonLabel(sample.time, sample.previous.time)} 대비`
+            + ` ${percentPoint(sample.delta)}`,
+          tone: sample.delta > 0 ? "positive" : sample.delta < 0 ? "negative" : "",
+        }
+        // A missing bar has two different causes and they are not interchangeable.
+        : !Number.isFinite(sample.rate)
+          ? { text: "투자원금 확인 불가" }
+          : { text: "비교할 이전 손익률 없음" },
+      ...(Number.isFinite(sample.rate)
+        ? [{ text: `손익률 ${percent(sample.rate)}` }]
+        : []),
+    ],
+  });
+  if (!drawn) {
+    elements.changeSummary.textContent = samples.length
+      ? "비교할 손익률 2회 이상 필요."
+      : "수집 이력 없음";
+    return;
+  }
+  const latest = drawn.measured.at(-1);
+  const rises = drawn.measured.filter((sample) => sample.delta > 0).length;
+  const falls = drawn.measured.filter((sample) => sample.delta < 0).length;
+  // Same-day repeat collections move nothing; without this the counts look
+  // like they lost samples.
+  const flat = drawn.measured.length - rises - falls;
+  elements.changeSummary.textContent = `최근 ${percentPoint(latest.delta)} · 상승 ${rises}`
+    + ` · 하락 ${falls}${flat ? ` · 보합 ${flat}` : ""}`;
+  elements.changeChart.setAttribute(
+    "aria-label",
+    `직전 수집 대비 손익률 증감 ${drawn.measured.length}회, 최근 ${percentPoint(latest.delta)},`
+      + ` 세로축 ${percentPoint(drawn.axis.lower, 1)}에서 ${percentPoint(drawn.axis.upper, 1)}`,
   );
 }
 
@@ -357,6 +976,30 @@ function renderCharts(snapshot, history) {
   chartHistory = history;
   renderAllocationChart(snapshot);
   renderTrendChart(history);
+  const returns = returnSeries(history);
+  renderReturnChart(returns);
+  renderReturnChangeChart(returns);
+}
+
+// A low per-symbol cap is also a floor on how many holdings a plan needs: at
+// 10% of the account, spending 5,800,000 takes five of them. The app says so
+// once a request has already failed, which is late - the number follows from
+// the cap and the deposit alone, so it belongs beside the setting.
+function positionCapNote(capRatio) {
+  const total = Number(planSnapshot?.total_evaluation_amount || 0);
+  const cash = Number(planSnapshot?.cash_evaluation_amount || 0);
+  const cap = Number(capRatio || 0);
+  if (!(total > 0) || !(cap > 0) || cap >= 1) return "";
+  const perSymbol = total * cap;
+  if (!(cash > 0)) return `한 종목에 최대 ${money(perSymbol)}`;
+  const needed = Math.ceil(cash / perSymbol - 1e-9);
+  return `한 종목에 최대 ${money(perSymbol)} · 예수금 ${money(cash)}을 다 쓰려면`
+    + ` 최소 ${needed}종목이 필요합니다`;
+}
+
+function refreshPositionCapNote() {
+  const note = document.querySelector("#risk-policy-position-note");
+  if (note) note.textContent = positionCapNote(riskPolicyValues.max_position_weight);
 }
 
 function setRiskPolicyStatus(message, state = "") {
@@ -390,7 +1033,7 @@ async function saveRiskPolicy(values = riskPolicyValues) {
       }),
     });
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "계획 변수를 저장하지 못했습니다.");
+    if (!response.ok) throw new Error(result.error || "계획 변수 저장 실패.");
     riskPolicyValues = result.values || {};
     renderRiskPolicy(result);
     setRiskPolicyStatus(`저장됨 · ${actionTime()}`, "saved");
@@ -450,6 +1093,14 @@ function renderRiskPolicy(policy) {
     suffix.textContent = field.unit;
     numberWrap.append(input, suffix);
 
+    let note = null;
+    if (field.key === "max_position_weight") {
+      note = document.createElement("p");
+      note.className = "risk-policy-note";
+      note.id = "risk-policy-position-note";
+      note.textContent = positionCapNote(riskPolicyValues[field.key]);
+    }
+
     const update = (rawValue) => {
       const minimum = Math.max(field.min, Number(rawValue || 0));
       const numeric = field.max === undefined ? minimum : Math.min(field.max, minimum);
@@ -458,6 +1109,7 @@ function renderRiskPolicy(policy) {
       riskPolicyValues[field.key] = field.type === "ratio"
         ? ratioFromPercent(numeric)
         : Math.round(numeric);
+      if (note) note.textContent = positionCapNote(riskPolicyValues[field.key]);
       scheduleRiskPolicySave();
     };
     if (range) range.addEventListener("input", () => update(range.value));
@@ -469,6 +1121,7 @@ function renderRiskPolicy(policy) {
     row.append(label);
     if (range) row.append(range);
     row.append(numberWrap);
+    if (note) row.append(note);
     elements.riskPolicyControls.append(row);
   }
   for (const field of riskPolicyToggles) {
@@ -563,7 +1216,7 @@ function renderSnapshot(snapshot) {
   if (!snapshot) {
     elements.environment.textContent = "NO DATA";
     elements.statusLabel.textContent = "스냅샷 없음";
-    elements.capturedAt.textContent = "KIS 잔고를 한 번 저장하면 여기에 표시됩니다.";
+    elements.capturedAt.textContent = "KIS 잔고 저장 후 표시됨.";
     elements.totalValue.textContent = "-";
     elements.totalProfitLoss.textContent = "-";
     elements.profitRate.textContent = "-";
@@ -575,6 +1228,7 @@ function renderSnapshot(snapshot) {
     elements.cashPositionNote.textContent = "";
     elements.profitLoss.textContent = "-";
     elements.overseasProfitLoss.textContent = "-";
+    elements.costBasisNote.textContent = "";
     renderPositions(null);
     return;
   }
@@ -584,6 +1238,8 @@ function renderSnapshot(snapshot) {
   elements.statusLabel.textContent = "정상";
   elements.capturedAt.textContent = `최근 수집 ${new Date(snapshot.captured_at).toLocaleString("ko-KR")}`;
   elements.totalValue.textContent = money(snapshot.total_evaluation_amount);
+  planSnapshot = snapshot;
+  refreshPositionCapNote();
   const totalValue = Number(snapshot.total_evaluation_amount || 0);
   const totalProfit = Number(snapshot.evaluation_profit_loss || 0);
   const estimatedPrincipal = totalValue - totalProfit;
@@ -592,6 +1248,22 @@ function renderSnapshot(snapshot) {
   elements.profitRate.textContent = `${number.format(profitRate)}%`;
   setProfitStyle(elements.totalProfitLoss, totalProfit);
   setProfitStyle(elements.profitRate, profitRate);
+  // Cost basis is the only honest yardstick here: a paper account funds
+  // overseas orders from a separate virtual pool, so the account seed cannot be
+  // used to judge whether holdings are up or down.
+  if (snapshot.position_cost_amount === null || snapshot.position_cost_amount === undefined) {
+    elements.costBasisNote.textContent = snapshot.position_count > 0
+      ? "투자원금 산출 대기 · 환율 확인 중"
+      : "";
+  } else {
+    const holdingReturn = snapshot.position_return_rate === null
+      || snapshot.position_return_rate === undefined
+      ? null
+      : Number(snapshot.position_return_rate) * 100;
+    elements.costBasisNote.textContent = holdingReturn === null
+      ? `투자원금 ${money(snapshot.position_cost_amount)}`
+      : `투자원금 ${money(snapshot.position_cost_amount)} · 보유 수익률 ${number.format(holdingReturn)}%`;
+  }
   elements.cashWeight.textContent = snapshot.cash_weight === null
     ? "산출 대기"
     : `${number.format(Number(snapshot.cash_weight) * 100)}%`;
@@ -612,38 +1284,12 @@ function renderSnapshot(snapshot) {
     item.append(label, value);
     elements.overseasCurrencyDetails.append(item);
   }
-  for (const position of snapshot.positions.filter((item) => (
-    item.scope === "overseas" && Number(item.hldg_qty || 0) !== 0
-  ))) {
-    const item = document.createElement("li");
-    const label = document.createElement("span");
-    label.textContent = position.prdt_name || position.pdno || "해외 종목";
-    const value = document.createElement("strong");
-    const krwValue = position.krw_evaluation_amount
-      ? ` · ${money(position.krw_evaluation_amount)}`
-      : "";
-    value.textContent = `${quantity(position.hldg_qty)} · ${money(position.evlu_amt, position.currency)}${krwValue}`;
-    item.append(label, value);
-    elements.overseasCurrencyDetails.append(item);
-  }
   const overseasPositionCount = snapshot.positions.filter((item) => (
     item.scope === "overseas" && Number(item.hldg_qty || 0) !== 0
   )).length;
-  if (snapshot.overseas_data_status === "paper_virtual_buying_power_summary") {
-    elements.overseasValueNote.textContent = `KIS 모의 해외 주문한도 합계 ${money(snapshot.overseas_reported_total_amount)} · 실제 잔고와 총자산에서는 제외`;
-  } else if (snapshot.overseas_data_status !== "legacy_unverified"
-    && overseasPositionCount === 0
-    && Number(snapshot.overseas_evaluation_amount || 0) !== 0) {
-    elements.overseasValueNote.textContent = "보유종목 0 · 외화 현금 원화 환산 포함";
-  } else {
-    elements.overseasValueNote.textContent = "";
-  }
-  if (!elements.overseasCurrencyDetails.children.length) {
-    const empty = document.createElement("li");
-    empty.className = "asset-empty";
-    empty.textContent = "보유 해외자산 없음";
-    elements.overseasCurrencyDetails.append(empty);
-  }
+  elements.overseasValueNote.textContent = overseasPositionCount > 0
+    ? `${overseasPositionCount}종목`
+    : "";
   elements.profitLoss.textContent = money(snapshot.domestic_profit_loss);
   setProfitStyle(elements.profitLoss, snapshot.domestic_profit_loss);
   const overseasProfit = new Map();
@@ -684,7 +1330,7 @@ function renderHealth(health) {
   elements.statusLabel.textContent = label;
 }
 
-function renderOperations(latest, risk, analysis) {
+function renderOperations(latest, risk, analysis, planOptions = []) {
   const statusLabels = {
     running: "진행 중",
     completed: "완료",
@@ -698,9 +1344,8 @@ function renderOperations(latest, risk, analysis) {
     canceled: "review",
   };
   const completionLabels = {
-    monitor: "주문 상태 확인을 마쳤어요.",
-    "shadow-run": "AI 분석과 주문 계획 준비를 마쳤어요.",
-    "automated-run": "자동 운용 주기를 마쳤어요.",
+    monitor: "주문 상태 확인 완료.",
+    "shadow-run": "AI 분석·주문 계획 준비 완료.",
   };
   const stageLabels = {
     starting: "시작 준비",
@@ -713,7 +1358,6 @@ function renderOperations(latest, risk, analysis) {
     revising_analysis: "AI 제안 수정",
     waiting_ai_retry: "AI 응답 다시 요청 중",
     risk_checking: "제안 리스크 검사",
-    approving_orders: "자동 승인",
     submitting_orders: "승인 주문 제출",
     completed: "완료",
     canceled: "취소됨",
@@ -722,7 +1366,7 @@ function renderOperations(latest, risk, analysis) {
   if (!latest) {
     elements.operationStatus.textContent = "실행 없음";
     elements.operationStatus.className = "decision";
-    elements.operationSummary.textContent = "저장된 자동 운용 실행이 없습니다.";
+    elements.operationSummary.textContent = "실행 기록 없음.";
     elements.syncAccount.disabled = false;
     return;
   }
@@ -742,7 +1386,7 @@ function renderOperations(latest, risk, analysis) {
   elements.operationStatus.textContent = statusLabels[latest.status] || latest.status.toUpperCase();
   elements.operationStatus.className = `decision ${statusClasses[latest.status] || ""}`;
   if (latest.status === "canceled") {
-    elements.operationSummary.textContent = "사용자가 계획 생성을 취소했습니다. 유효한 계좌와 자료는 다음 생성 때 재사용합니다.";
+    elements.operationSummary.textContent = "계획 생성 취소됨. 계좌와 자료는 다음 생성에 재사용.";
     if (latest.command === "shadow-run") {
       showAccountAction(
         "계획 생성 취소됨 · 다음 생성 때 유효한 계좌와 자료를 재사용해요",
@@ -753,7 +1397,7 @@ function renderOperations(latest, risk, analysis) {
   } else if (latest.status === "failed") {
     const friendlyError = friendlyOperationError(latest.error);
     elements.operationSummary.textContent = `${stageLabels[latest.stage] || latest.stage} 중단 · ${friendlyError}`;
-    if (["shadow-run", "automated-run"].includes(latest.command)) {
+    if (latest.command === "shadow-run") {
       showAccountAction(
         `${stageLabels[latest.stage] || latest.stage} 중단 · ${friendlyError}`,
         "error",
@@ -762,7 +1406,7 @@ function renderOperations(latest, risk, analysis) {
     }
   } else if (latest.status === "running") {
     elements.operationSummary.textContent = `${stageLabels[latest.stage] || latest.stage} 단계가 진행 중입니다.`;
-    if (["shadow-run", "automated-run"].includes(latest.command)) {
+    if (latest.command === "shadow-run") {
       showAccountAction(
         `새 주문 계획 · ${stageLabels[latest.stage] || latest.stage} 중`,
         "working",
@@ -776,7 +1420,7 @@ function renderOperations(latest, risk, analysis) {
     const proposalReady = matchingAnalysis?.result?.proposal?.status === "proposed";
     if (planCommand && !proposalReady) {
       const reason = matchingAnalysis?.result?.summary
-        || "AI 분석은 끝났지만 실행 가능한 목표 포트폴리오를 만들지 못했어요.";
+        || "AI 분석 완료. 실행 가능한 포트폴리오 없음.";
       elements.operationStatus.textContent = "검토 필요";
       elements.operationStatus.className = "decision review";
       elements.operationSummary.textContent = `주문 계획 미생성 · ${reason}`;
@@ -798,36 +1442,38 @@ function renderOperations(latest, risk, analysis) {
           .filter(Boolean)
           .join(" · ");
         showAccountAction(
-          `주문 계획 중단 · ${reason || "리스크 기준을 통과하지 못했어요."}`,
+          `주문 계획 중단 · ${reason || "리스크 기준 미통과."}`,
           "error",
           "plan",
         );
       } else {
-        showAccountAction(
-          `새 주문 계획 준비 완료 · ${new Date(latest.completed_at).toLocaleTimeString("ko-KR")}`,
-          "success",
-          "plan",
+        // A finished run is not the same as an approvable plan: the account
+        // snapshot under it can age out while the run is still working, which
+        // left this announcing a plan the approval panel had already dropped.
+        const planOption = planOptions.find(
+          (option) => option.analysis?.id === latest.analysis_id
         );
+        if (planOption && planOption.approvable === false) {
+          elements.operationStatus.textContent = "검토 필요";
+          elements.operationStatus.className = "decision review";
+          elements.operationSummary.textContent =
+            `주문 계획 승인 불가 · ${planOption.unapprovable_reason}`;
+          showAccountAction(
+            `주문 계획 승인 불가 · ${planOption.unapprovable_reason}`,
+            "error",
+            "plan",
+          );
+        } else {
+          showAccountAction(
+            `새 주문 계획 준비 완료 · ${new Date(latest.completed_at).toLocaleTimeString("ko-KR")}`,
+            "success",
+            "plan",
+          );
+        }
       }
     }
   }
 
-}
-
-function renderSchedule(schedule) {
-  const settings = schedule || {};
-  const policy = settings.provider_policy || {};
-  elements.automationEnabled.checked = Boolean(settings.enabled);
-  elements.automationEnabled.disabled = policy.automatic_orders_allowed === false;
-  elements.automationIntervalValue.value = settings.interval_value || "";
-  elements.automationIntervalUnit.value = settings.interval_unit || "hours";
-  const next = settings.next_run_at
-    ? `다음 ${new Date(settings.next_run_at).toLocaleString("ko-KR")}`
-    : "자동 운용 꺼짐";
-  elements.scheduleSummary.textContent = next;
-  elements.automationStatus.textContent = policy.automatic_orders_allowed === false
-    ? policy.message || "자동 주문을 사용할 수 없습니다."
-    : "";
 }
 
 function renderList(container, items, mapItem = (item) => item) {
@@ -839,7 +1485,7 @@ function renderList(container, items, mapItem = (item) => item) {
   }
 }
 
-function renderAnalysis(analysis) {
+function renderAnalysis(analysis, planPositions) {
   if (!analysis) return;
   const result = analysis.result;
   elements.analysisMeta.textContent = new Date(analysis.created_at).toLocaleString("ko-KR");
@@ -849,32 +1495,172 @@ function renderAnalysis(analysis) {
   renderList(elements.analysisObservations, result.observations, (item) => `${item.title}: ${item.detail}`);
   renderList(elements.analysisRisks, result.risks);
   renderList(elements.analysisGaps, result.data_gaps);
-  renderProposal(result.proposal, result.decision);
+  renderRequestUnderstanding(result.request_understanding);
+  renderProposal(result.proposal, result.decision, planPositions);
 }
 
-function renderProposal(proposal, decision) {
+// The application enforces exactly what the AI read out of the request, so the
+// reader has to be able to see that reading and catch it when it is wrong.
+const REQUEST_CONSTRAINT_LABELS = {
+  cash_weight: "현금 비중",
+  min_cash_weight: "현금 비중 하한",
+  max_cash_weight: "현금 비중 상한",
+  max_per_stock_weight: "개별주 종목당 상한",
+  bucket_weight: "자산군 비중",
+  country_stock_weight: "국가별 개별주 비중",
+  symbol_weight: "종목 비중",
+  max_symbol_weight: "종목 상한",
+  symbol_quantity: "목표 수량",
+  fill_remainder_with_cash: "나머지는 현금",
+  only_requested_positions: "요청한 종목만 보유",
+};
+
+const REQUEST_TARGET_LABELS = {
+  s_and_p_500: "S&P 500",
+  short_term_bond_etf: "단기채 ETF",
+  individual_stocks: "개별주",
+  KR: "한국",
+  US: "미국",
+};
+
+// Kinds that apply to the whole account rather than to one named thing. The
+// model fills `target` on these anyway — it was seen copying the value into it,
+// which rendered as "현금 비중 · 0.3 30%" — so the label decides, not the model.
+const UNTARGETED_REQUEST_KINDS = new Set([
+  "max_per_stock_weight",
+  "fill_remainder_with_cash",
+]);
+
+// A cash constraint may name the currency it applies to, but the model was seen
+// copying the value into that field instead ("target": "0.3"), so only a real
+// currency code is shown.
+const CURRENCY_CODE = /^[A-Za-z]{3}$/;
+
+function requestConstraintText(item) {
+  const label = REQUEST_CONSTRAINT_LABELS[item?.kind] || item?.kind || "";
+  const cashKind = String(item?.kind || "").endsWith("cash_weight");
+  const usable =
+    item?.target
+    && !UNTARGETED_REQUEST_KINDS.has(item?.kind)
+    && (!cashKind || CURRENCY_CODE.test(item.target));
+  const target = usable
+    ? REQUEST_TARGET_LABELS[item.target] || String(item.target).toUpperCase()
+    : "";
+  const name = target ? `${label} · ${target}` : label;
+  if (item?.kind === "fill_remainder_with_cash" || item?.kind === "only_requested_positions") {
+    return name;
+  }
+  if (item?.kind === "symbol_quantity") return `${name} ${number.format(Number(item.value || 0))}주`;
+  return `${name} ${percentFromRatio(item?.value)}%`;
+}
+
+function renderRequestUnderstanding(understanding) {
+  const summary = String(understanding?.summary || "").trim();
+  const constraints = Array.isArray(understanding?.constraints)
+    ? understanding.constraints
+    : [];
+  if (!summary && !constraints.length) {
+    elements.requestUnderstanding.hidden = true;
+    elements.requestUnderstanding.textContent = "";
+    return;
+  }
+  const parts = constraints.map(requestConstraintText).filter(Boolean);
+  elements.requestUnderstanding.hidden = false;
+  elements.requestUnderstanding.textContent = parts.length
+    ? `AI가 이해한 요청 · ${summary} (적용: ${parts.join(", ")})`
+    : `AI가 이해한 요청 · ${summary}`;
+}
+
+/**
+ * What the proposal moves for one symbol, in won.
+ *
+ * The target is a holding, not an order, so the money involved is the gap
+ * against what the account holds now - which is exactly the delta the order
+ * draft turns into a BUY or a SELL. `base_price` is the KRW price per share
+ * and equals `price` for a KRX symbol.
+ */
+function allocationTrade(targetQuantity, position) {
+  if (!Number.isInteger(targetQuantity) || !position) return null;
+  const marketData = position.market_data || {};
+  const price = Number(marketData.base_price || marketData.price || 0);
+  if (!(price > 0)) return null;
+  const delta = targetQuantity - Number(position.hldg_qty || 0);
+  return { delta, amount: Math.abs(delta) * price };
+}
+
+/**
+ * The rows the target portfolio is made of, holdings it drops included.
+ *
+ * A holding the proposal does not name is sold off entirely, so leaving those
+ * out would show a sell total that misses the largest sales on the page.
+ */
+function proposalRows(allocations, positions) {
+  const named = new Set(allocations.map((allocation) => allocation.symbol));
+  const dropped = [...positions.values()]
+    .filter((position) => Number(position.hldg_qty || 0) > 0)
+    .filter((position) => !named.has(position.pdno))
+    .map((position) => ({
+      symbol: position.pdno,
+      market: position.market,
+      currency: position.currency,
+      target_quantity: 0,
+      rationale: "목표 포트폴리오에 없어 전량 매도합니다.",
+      source_urls: [],
+    }));
+  return [...allocations, ...dropped];
+}
+
+function renderProposal(proposal, decision, planPositions) {
   elements.proposalAllocations.replaceChildren();
+  elements.proposalTotal.textContent = "";
   if (!proposal || proposal.status !== "proposed") {
     elements.proposalCash.textContent = "현재 배분 유지";
     const empty = document.createElement("li");
     empty.className = "proposal-empty";
     empty.textContent = decision === "hold"
       ? "현재 배분을 유지하며 실행할 주문은 없습니다."
-      : "변경 검토 결정이 기록됐지만 실행할 목표 수량 제안은 없습니다.";
+      : "검토 결정 기록됨. 실행할 목표 수량 없음.";
     elements.proposalAllocations.append(empty);
     return;
   }
   elements.proposalCash.textContent = "정수 수량 기준 포트폴리오";
-  for (const allocation of proposal.allocations) {
+  // An amount is the distance from a specific account, so these are the
+  // holdings this plan was built against - sent with the plan rather than read
+  // off the newest snapshot, whose holdings may already have moved on.
+  const positions = new Map(
+    (planPositions || []).map((position) => [position.pdno, position])
+  );
+  let buy = 0;
+  let sell = 0;
+  for (const allocation of proposalRows(proposal.allocations, positions)) {
     const item = document.createElement("li");
     const instrument = document.createElement("strong");
-    instrument.textContent = allocation.symbol;
+    // Same reason the order rows carry one: a code is not a product, and the
+    // plan's own snapshot is the only place the name lives.
+    const named = positions.get(allocation.symbol);
+    instrument.textContent = named?.prdt_name
+      ? `${named.prdt_name} (${allocation.symbol})`
+      : allocation.symbol;
     const market = document.createElement("span");
     market.textContent = `${allocation.market} · ${allocation.currency}`;
     const target = document.createElement("strong");
     target.textContent = Number.isInteger(allocation.target_quantity)
       ? `${quantity(allocation.target_quantity)} 목표`
       : `${number.format(Number(allocation.target_weight) * 100)}% · 이전 형식`;
+    const trade = allocationTrade(
+      allocation.target_quantity,
+      positions.get(allocation.symbol)
+    );
+    if (trade) {
+      const move = document.createElement("span");
+      move.className = trade.delta ? "proposal-move" : "proposal-move is-flat";
+      move.textContent = trade.delta
+        ? `${trade.delta > 0 ? "매수" : "매도"} ${money(trade.amount)}`
+        : "변동 없음";
+      target.append(document.createElement("br"), move);
+      if (trade.delta > 0) buy += trade.amount;
+      else sell += trade.amount;
+    }
     const priceTolerance = document.createElement("span");
     priceTolerance.textContent = Number.isFinite(Number(allocation.max_price_deviation_rate))
       ? `주당 가격 변동 허용 ±${number.format(Number(allocation.max_price_deviation_rate) * 100)}%`
@@ -894,12 +1680,7 @@ function renderProposal(proposal, decision) {
     item.append(instrument, market, target, priceTolerance, rationale, sources);
     elements.proposalAllocations.append(item);
   }
-}
-
-function isPlanContextStale(analysis, snapshot) {
-  if (!analysis || !snapshot || analysis.snapshot_id !== snapshot.id) return true;
-  const capturedAt = Date.parse(snapshot.captured_at);
-  return !Number.isFinite(capturedAt) || Date.now() - capturedAt > 30 * 60 * 1000;
+  elements.proposalTotal.textContent = tradeTotals(buy, sell);
 }
 
 function portfolioPlanLabel(option, orders, latestAnalysisId) {
@@ -909,21 +1690,14 @@ function portfolioPlanLabel(option, orders, latestAnalysisId) {
   const planOrders = orderPlan
     ? orders.filter((order) => order.order_plan_id === orderPlan.id)
     : [];
-  const waiting = planOrders.filter((order) => order.state === "RISK_APPROVED").length;
-  const active = planOrders.filter((order) =>
-    ["SUBMITTING", "SUBMITTED", "PARTIALLY_FILLED", "CANCEL_REQUESTED", "UNKNOWN"].includes(order.state)
-  ).length;
-  const filled = planOrders.filter((order) => order.state === "FILLED").length;
-  const canceled = planOrders.filter((order) =>
-    ["CANCELED", "EXPIRED"].includes(order.state)
-  ).length;
   let status = "분석 결과";
-  if (executionApproval && waiting) status = `승인됨 · 정규장 대기 ${waiting}건`;
-  else if (executionApproval && active) status = `승인됨 · 진행 중 ${active}건`;
-  else if (executionApproval && filled) status = `승인됨 · 체결 ${filled}건`;
-  else if (executionApproval && canceled) status = `이전 승인 · 취소 ${canceled}건`;
-  else if (executionApproval) status = "이전 승인 계획";
+  // One state used to win and the rest went unmentioned, so a plan where three
+  // orders were canceled and two filled was labelled "체결 2건".
+  if (executionApproval) status = `승인됨 · ${orderOutcomeLabel(planOrders)}`;
   else if (option?.proposal_approval) status = "승인 저장됨";
+  else if (option?.approvable === false) {
+    status = orderPlan?.status === "BLOCKED" ? "차단된 계획" : "만료된 계획";
+  }
   else if (analysis?.id === latestAnalysisId) status = "새 계획 · 미승인";
   else status = "이전 미승인 계획";
   const createdAt = analysis?.created_at
@@ -932,9 +1706,37 @@ function portfolioPlanLabel(option, orders, latestAnalysisId) {
   return `${status}${createdAt ? ` · ${createdAt}` : ""}`;
 }
 
+function orderOutcomeLabel(planOrders) {
+  const counts = new Map();
+  for (const order of planOrders) {
+    const label = {
+      RISK_APPROVED: "정규장 대기",
+      SUBMITTING: "제출 중",
+      SUBMITTED: "접수",
+      PARTIALLY_FILLED: "부분 체결",
+      CANCEL_REQUESTED: "취소 확인 중",
+      FILLED: "체결",
+      CANCELED: "취소",
+      EXPIRED: "만료",
+      REJECTED: "거부",
+      UNKNOWN: "확인 필요",
+    }[order.state] || order.state;
+    counts.set(label, (counts.get(label) || 0) + 1);
+  }
+  if (!counts.size) return "KIS 주문 미전송";
+  return [...counts].map(([label, count]) => `${label} ${count}건`).join(" · ");
+}
+
 function selectPortfolioPlan(options, latestAnalysis, orders) {
   const latestId = Number(latestAnalysis?.id || 0) || null;
-  if (latestId && latestId !== newestPortfolioAnalysisId) {
+  const latestIsSelectable = options.some(
+    (option) => option.analysis?.id === latestId
+  );
+  // Only treat the newest plan as handled once it can actually be selected. A
+  // finished plan becomes the latest analysis a poll or two before it becomes an
+  // approvable option, and claiming it early left the selector pinned to the
+  // previous plan for good.
+  if (latestId && latestIsSelectable && latestId !== newestPortfolioAnalysisId) {
     selectedPortfolioAnalysisId = latestId;
     newestPortfolioAnalysisId = latestId;
   }
@@ -960,7 +1762,12 @@ function selectPortfolioPlan(options, latestAnalysis, orders) {
   ) || null;
 }
 
-function renderApproval(analysis, risk, approval, orderPlan, executionApproval, snapshot, operation, orders = []) {
+// `unapprovableReason` is the server's own answer, not a second guess at it.
+// This used to require the plan's snapshot to still be the newest one, and so
+// refused every plan the moment a 계좌 동기화 landed - while the approval it was
+// guarding would have rebuilt the draft against that newer snapshot and gone
+// through.
+function renderApproval(analysis, risk, approval, orderPlan, executionApproval, unapprovableReason, operation, orders = []) {
   const workflowRunning = ["shadow-run", "automated-run"].includes(operation?.command)
     && operation.status === "running";
   const cancellable = operation?.command === "shadow-run" && operation.status === "running";
@@ -970,6 +1777,9 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
   elements.approvePortfolioChange.disabled = true;
   elements.approvePortfolioChange.dataset.analysisId = "";
   elements.approvePortfolioChange.textContent = "승인";
+  // Every branch below writes the status text; clear the tone so a previous
+  // render's colour cannot stick to an unrelated message.
+  elements.approvalStatus.dataset.state = "";
   const proposal = analysis?.result?.proposal;
   const currentApproval = approval?.analysis_id === analysis?.id ? approval : null;
   const currentOrderPlan = currentApproval && orderPlan?.approval_id === currentApproval.id
@@ -978,7 +1788,7 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
   elements.buildOrderPlan.textContent = cancellable ? "생성 취소" : "계획 생성";
   if (!analysis || proposal?.status !== "proposed") {
     elements.approvalStatus.textContent = !analysis
-      ? "승인할 목표 포트폴리오 제안이 없습니다."
+      ? "승인할 포트폴리오 제안 없음."
       : analysis.result.decision === "hold"
         ? "유지 결정 · 실행할 주문 없음"
         : "변경 검토 완료 · 실행할 목표 수량 제안 없음";
@@ -1005,7 +1815,12 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
     const filledOrders = planOrders.filter((order) => order.state === "FILLED");
     elements.approvePortfolioChange.textContent = "승인 완료";
     if (failedOrders.length) {
-      elements.approvalStatus.textContent = `주문 확인 필요 ${failedOrders.length}건 · 주문 상태에서 원인을 확인해 주세요.`;
+      const names = failedOrders
+        .map((order) => `${order.symbol} ${order.side === "BUY" ? "매수" : "매도"}`)
+        .join(", ");
+      elements.approvalStatus.textContent =
+        `주문 확인 필요 ${failedOrders.length}건 (${names}) · 주문 탭에서 확인해 주세요.`;
+      elements.approvalStatus.dataset.state = "warning";
     } else if (priceWaitingOrders.length) {
       elements.approvalStatus.textContent = `승인 완료 · ${priceWaitingOrders.length}건이 AI 허용 가격 범위 안으로 돌아오기를 기다리고 있습니다.`;
     } else if (waitingOrders.length) {
@@ -1016,29 +1831,25 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
       elements.approvalStatus.textContent = `승인된 내부 주문 ${canceledOrders.length}건은 KIS 전송 전 취소됐습니다.`;
     } else if (filledOrders.length) {
       elements.approvalStatus.textContent = `승인한 주문 ${filledOrders.length}건이 모두 체결됐습니다.`;
+      elements.approvalStatus.dataset.state = "success";
     } else {
-      elements.approvalStatus.textContent = "승인한 주문 처리가 완료됐습니다.";
+      elements.approvalStatus.textContent = "승인 처리 완료.";
+      elements.approvalStatus.dataset.state = "success";
     }
     return;
   }
-  if (currentOrderPlan?.status === "AWAITING_FX") {
-    const funding = foreignExchangeRequirement(currentOrderPlan.plan);
-    elements.approvalStatus.textContent = `환전 대기 계획이 보관되어 있습니다. ${funding}. KIS 환전과 계좌 동기화 후 같은 계획을 다시 승인할 수 있습니다.`;
-    elements.approvePortfolioChange.textContent = "환전 후 승인";
-    elements.approvePortfolioChange.dataset.analysisId = String(analysis.id);
-    elements.approvePortfolioChange.disabled = false;
-    return;
-  }
-  if (isPlanContextStale(analysis, snapshot)) {
-    elements.approvalStatus.textContent = "이 계획의 계좌 기준 시간이 만료되어 다시 승인할 수 없습니다. 새 계획을 생성해 주세요.";
+  if (unapprovableReason) {
+    elements.approvalStatus.textContent = unapprovableReason;
+    elements.approvalStatus.dataset.state = "error";
     return;
   }
   if (currentOrderPlan?.status === "BLOCKED") {
-    elements.approvalStatus.textContent = "주문 계획이 리스크 검사에서 차단되어 실행 승인되지 않았습니다.";
+    elements.approvalStatus.textContent = "리스크 검사에서 차단됨. 승인되지 않음.";
+    elements.approvalStatus.dataset.state = "error";
     return;
   }
   if (currentOrderPlan) {
-    elements.approvalStatus.textContent = "이전 통합 승인이 중간 단계에서 멈췄습니다. 안전 검사를 다시 확인하고 완료할 수 있습니다.";
+    elements.approvalStatus.textContent = "이전 승인이 중간에 멈춤. 안전 검사 확인 후 완료 가능.";
     elements.approvePortfolioChange.textContent = "승인";
     elements.approvePortfolioChange.dataset.analysisId = String(analysis.id);
     elements.approvePortfolioChange.disabled = false;
@@ -1051,10 +1862,10 @@ function renderApproval(analysis, risk, approval, orderPlan, executionApproval, 
     && plan?.analysis_id === analysis.id
     && plan?.snapshot_id === analysis.snapshot_id;
   if (!matches) {
-    elements.approvalStatus.textContent = "이 제안과 일치하는 리스크 검사 통과가 필요합니다.";
+    elements.approvalStatus.textContent = "이 제안에 대한 리스크 검사 통과 필요.";
     return;
   }
-  elements.approvalStatus.textContent = "한 번의 승인으로 제안을 고정하고 리스크 검사 후 내부 주문을 생성합니다. KIS에는 전송하지 않습니다.";
+  elements.approvalStatus.textContent = "계획 생성 완료. 승인 시 기존 계획의 미전송 대기 주문 취소 및 계획 교체.";
   elements.approvePortfolioChange.dataset.analysisId = String(analysis.id);
   elements.approvePortfolioChange.disabled = false;
 }
@@ -1072,44 +1883,48 @@ function submissionSessionLabel(order) {
   return `${market || "시장"} 정규장 확인 후 제출`;
 }
 
-function renderOrderPlan(orderPlan, executionApproval, snapshot, orders = []) {
+function orderPlanTotals(orders) {
+  let buy = 0;
+  let sell = 0;
+  for (const order of orders) {
+    if (order.side === "BUY") buy += orderAmount(order);
+    else sell += orderAmount(order);
+  }
+  return tradeTotals(buy, sell);
+}
+
+function renderOrderPlan(orderPlan, executionApproval, unapprovableReason, orders = []) {
   elements.orderPlanBlockers.replaceChildren();
   elements.orderPlanOrders.replaceChildren();
+  elements.orderPlanTotal.textContent = "";
   const planOrders = orderPlan
     ? orders.filter((order) => order.order_plan_id === orderPlan.id)
     : [];
-  const needsAttention = planOrders.some((order) =>
-    ["RISK_APPROVED", "SUBMITTING", "UNKNOWN", "REJECTED"].includes(order.state)
-  );
-  if (orderPlan && executionApproval?.order_plan_id === orderPlan.id && !needsAttention) {
-    orderPlan = null;
-  }
   if (!orderPlan) {
     elements.orderPlanMeta.textContent = "";
     elements.orderPlanStatus.textContent = "초안 없음";
     elements.orderPlanStatus.className = "decision";
-    elements.executionApprovalStatus.textContent = "실행 승인할 주문 초안이 없습니다.";
+    elements.executionApprovalStatus.textContent = "승인할 주문 초안 없음.";
     return;
   }
 
   const plan = orderPlan.plan || {};
   const blocked = orderPlan.status === "BLOCKED";
-  const awaitingFx = orderPlan.status === "AWAITING_FX";
   const quantityPlanBlocked = (plan.blockers || []).some((message) =>
     String(message).includes("이전 비중 형식")
       || String(message).includes("목표 수량을 명시")
   );
-  const snapshotCapturedAt = Date.parse(snapshot?.captured_at);
-  const stale = !executionApproval
-    && (!snapshot
-      || orderPlan.snapshot_id !== snapshot.id
-      || !Number.isFinite(snapshotCapturedAt)
-      || Date.now() - snapshotCapturedAt > 30 * 60 * 1000);
+  const stale = !executionApproval && Boolean(unapprovableReason);
   elements.orderPlanMeta.textContent = orderPlan.preview
     ? "승인 전 미리보기 · 저장되지 않음"
     : new Date(orderPlan.created_at).toLocaleString("ko-KR");
-  elements.orderPlanStatus.textContent = quantityPlanBlocked ? "새 수량 계획 필요" : awaitingFx ? "환전 대기" : stale ? "갱신 필요" : blocked ? "주문 보류" : "주문 준비안";
-  elements.orderPlanStatus.className = `decision ${blocked || stale || awaitingFx ? "blocked" : "review"}`;
+  const approved = executionApproval?.order_plan_id === orderPlan.id;
+  elements.orderPlanStatus.textContent = approved ? "승인 완료"
+    : quantityPlanBlocked ? "새 수량 계획 필요"
+    : stale ? "갱신 필요"
+    : blocked ? "주문 보류"
+    : "주문 준비안";
+  elements.orderPlanStatus.className = `decision ${approved ? "hold" : blocked || stale ? "blocked" : "review"}`;
 
   for (const message of plan.blockers || []) {
     const item = document.createElement("li");
@@ -1124,7 +1939,7 @@ function renderOrderPlan(orderPlan, executionApproval, snapshot, orders = []) {
     const name = document.createElement("strong");
     name.textContent = `${order.name} (${order.symbol})`;
     const quantityValue = document.createElement("span");
-    quantityValue.textContent = quantity(order.quantity);
+    quantityValue.textContent = `${quantity(order.quantity)} · ${money(orderAmount(order))}`;
     const price = document.createElement("span");
     const basePrice = order.currency === order.base_currency
       ? ""
@@ -1142,47 +1957,98 @@ function renderOrderPlan(orderPlan, executionApproval, snapshot, orders = []) {
     item.append(side, name, quantityValue, price, priceRange, transition, session);
     elements.orderPlanOrders.append(item);
   }
+  elements.orderPlanTotal.textContent = orderPlanTotals(plan.orders || []);
 
   if (executionApproval?.order_plan_id === orderPlan.id) {
-    elements.executionApprovalStatus.textContent = `실행 승인 완료 · ${new Date(executionApproval.approved_at).toLocaleString("ko-KR")} · KIS 주문 미전송`;
-    return;
-  }
-  if (awaitingFx) {
-    const funding = foreignExchangeRequirement(plan);
-    elements.executionApprovalStatus.textContent = `이 계획은 보관됩니다. ${funding}. KIS에서 환전 후 계좌 동기화하고 같은 계획을 승인해 주세요.`;
+    // Saying "KIS 주문 미전송" outright was true only while the orders were
+    // still waiting. This card is now the record of a past approval too, so it
+    // has to report where those orders actually ended up.
+    elements.executionApprovalStatus.textContent = [
+      `실행 승인 완료 · ${new Date(executionApproval.approved_at).toLocaleString("ko-KR")}`,
+      orderOutcomeLabel(planOrders),
+    ].filter(Boolean).join(" · ");
     return;
   }
   if (stale) {
-    elements.executionApprovalStatus.textContent = "이 계획은 이전 계좌 정보를 기준으로 만들어졌어요. 새 주문 계획을 준비해 주세요.";
+    elements.executionApprovalStatus.textContent = unapprovableReason;
     return;
   }
   if (blocked) {
     elements.executionApprovalStatus.textContent = quantityPlanBlocked
-      ? "이전 비중 제안 또는 목표 수량이 빠진 제안은 주문으로 만들지 않습니다. 새 계획을 생성해 주세요."
+      ? "목표 수량이 빠진 제안은 주문으로 만들지 않음. 새 계획 생성 필요."
       : orderPlan.preview
-      ? "미리보기에서 차단 사유가 확인됐습니다. 승인되지 않았습니다."
+      ? "미리보기에서 차단 사유 확인됨. 미승인."
       : "통합 승인 중 주문 계획이 차단됐습니다.";
     return;
   }
   if (orderPlan.preview) {
-    elements.executionApprovalStatus.textContent = "미리보기 완료 · 아직 승인되거나 저장되지 않았습니다.";
+    elements.executionApprovalStatus.textContent = "미리보기 완료 · 미승인 · 미저장.";
     return;
   }
-  elements.executionApprovalStatus.textContent = "통합 승인을 완료하면 내부 주문이 생성됩니다. KIS 주문은 별도 제출입니다.";
+  elements.executionApprovalStatus.textContent = "승인 시 내부 주문 생성. KIS 전송은 별도 단계.";
+}
+
+// Orders in these states are still moving, so the page must keep refreshing
+// and offer a way out until they reach a terminal state.
+const LIVE_ORDER_STATES = new Set([
+  "RISK_APPROVED",
+  "SUBMITTING",
+  "SUBMITTED",
+  "PARTIALLY_FILLED",
+  "CANCEL_REQUESTED",
+]);
+// Neither in flight nor finished: the app could not establish what the broker
+// did with these, so they need a person to look.
+const ATTENTION_ORDER_STATES = new Set(["UNKNOWN", "REJECTED"]);
+// The user can only pull these back; SUBMITTING is mid-flight at the broker.
+const CANCELLABLE_ORDER_STATES = new Set([
+  "RISK_APPROVED",
+  "SUBMITTED",
+  "PARTIALLY_FILLED",
+]);
+
+function liveOrders(orders) {
+  return (orders || []).filter((order) => LIVE_ORDER_STATES.has(order.state));
+}
+
+/**
+ * Say what actually happened to an order the app could not resolve.
+ *
+ * "확인 필요" on its own sends the user looking for a problem with nothing to
+ * find. An `UNKNOWN` order stopped mid-submission; whether the broker ever saw
+ * it is the whole question, and a missing order number is the strongest signal
+ * available that it did not.
+ */
+function attentionNote(order) {
+  if (order.state === "REJECTED") {
+    return "KIS가 주문 거부. 계좌 상태·주문 조건 확인 필요.";
+  }
+  if (order.state !== "UNKNOWN") return "";
+  return "KIS 전송 중 응답 끊김. 접수 여부 미확인."
+    + " 「체결 동기화」를 누르면 KIS 주문내역을 조회해,"
+    + " 접수됐으면 실제 상태로 바꾸고 접수되지 않았으면 종료 처리합니다.";
 }
 
 function renderOrderHistory(orders) {
   elements.orderHistory.replaceChildren();
-  elements.orderCount.textContent = `${orders.length}건`;
+  const live = liveOrders(orders);
+  const attention = (orders || []).filter((order) => ATTENTION_ORDER_STATES.has(order.state));
+  // "확인 필요" is what the approval panel tells the user to come here for, so
+  // the count has to be visible before they scroll a hundred rows.
+  elements.orderCount.textContent = [
+    `${orders.length}건`,
+    live.length > 0 ? `진행 중 ${live.length}건` : "",
+    attention.length > 0 ? `확인 필요 ${attention.length}건` : "",
+  ].filter(Boolean).join(" · ");
   if (orders.length === 0) {
     const empty = document.createElement("li");
     empty.className = "order-empty";
-    empty.textContent = "생성된 내부 주문 레코드가 없습니다.";
+    empty.textContent = "내부 주문 레코드 없음.";
     elements.orderHistory.append(empty);
     return;
   }
   const stateLabels = {
-    RISK_APPROVED: "실행 승인",
+    RISK_APPROVED: "제출 대기",
     SUBMITTING: "제출 중",
     SUBMITTED: "접수",
     PARTIALLY_FILLED: "부분 체결",
@@ -1194,6 +2060,12 @@ function renderOrderHistory(orders) {
   };
   for (const order of orders) {
     const item = document.createElement("li");
+    if (LIVE_ORDER_STATES.has(order.state)) {
+      item.classList.add("order-live");
+    }
+    if (ATTENTION_ORDER_STATES.has(order.state)) {
+      item.classList.add("order-attention");
+    }
     const fill = Number(order.filled_quantity || 0);
     const fillPrice = fill > 0 && order.average_fill_price
       ? ` · 평균 ${money(order.average_fill_price, order.currency)}`
@@ -1208,9 +2080,9 @@ function renderOrderHistory(orders) {
     const values = [
       new Date(order.created_at).toLocaleString("ko-KR"),
       stateLabels[order.state] || order.state,
-      order.symbol,
+      order.name ? `${order.name} (${order.symbol})` : order.symbol,
       order.side === "BUY" ? "매수" : "매도",
-      `${quantity(fill)} / ${quantity(order.quantity)}주`,
+      `${number.format(fill)} / ${number.format(Number(order.quantity || 0))}`,
       `${money(order.limit_price, order.currency)} 지정가${fillPrice}`,
       priceCheck,
       submissionSessionLabel(order),
@@ -1220,7 +2092,108 @@ function renderOrderHistory(orders) {
       span.textContent = value;
       item.append(span);
     }
+    const note = attentionNote(order);
+    if (note) {
+      const explanation = document.createElement("span");
+      explanation.className = "order-note";
+      explanation.textContent = note;
+      item.append(explanation);
+    }
+    if (CANCELLABLE_ORDER_STATES.has(order.state)) {
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.className = "order-cancel";
+      cancel.textContent = "취소";
+      cancel.addEventListener("click", () => cancelOrders([order.id], cancel));
+      item.append(cancel);
+    }
     elements.orderHistory.append(item);
+  }
+}
+
+async function cancelOrders(orderIds, trigger) {
+  const many = !orderIds;
+  const question = many
+    ? "진행 중인 주문을 모두 취소할까요?"
+    : "이 주문을 취소할까요?";
+  if (!window.confirm(question)) return;
+  if (trigger) trigger.disabled = true;
+  elements.orderSyncStatus.textContent = "취소 요청 중";
+  try {
+    const response = await fetch("/api/orders/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(many ? {} : { order_ids: orderIds }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "주문 취소 실패.");
+    const discarded = Number(result.discarded_order_count || 0);
+    const requested = Number(result.cancel_requested_order_count || 0);
+    const failed = (result.failed_orders || []).length;
+    const parts = [];
+    if (discarded) parts.push(`미전송 ${discarded}건 폐기`);
+    if (requested) parts.push(`전송분 ${requested}건 취소 요청`);
+    if (failed) parts.push(`실패 ${failed}건`);
+    elements.orderSyncStatus.textContent = parts.length
+      ? parts.join(" · ")
+      : "취소할 주문이 없습니다";
+  } catch (error) {
+    elements.orderSyncStatus.textContent = friendlyOperationError(error.message);
+  } finally {
+    if (trigger) trigger.disabled = false;
+    await loadDashboard();
+  }
+}
+
+async function submitApprovedOrders() {
+  elements.orderSyncStatus.textContent = "주문 전송 중";
+  try {
+    const response = await fetch("/api/orders/submit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "주문 전송 실패.");
+    const submitted = (result.submitted_orders || []).length;
+    if (submitted > 0) {
+      elements.orderSyncStatus.textContent = `${submitted}건 전송 완료`;
+    } else if (result.skipped_reason) {
+      elements.orderSyncStatus.textContent = result.skipped_reason;
+    } else {
+      elements.orderSyncStatus.textContent = "전송 가능한 주문이 없습니다";
+    }
+  } catch (error) {
+    // The monitor still retries on its own schedule, so this is not fatal.
+    elements.orderSyncStatus.textContent = friendlyOperationError(error.message);
+  }
+}
+
+function scheduleOrderPoll(orders) {
+  // Submission happens in the background worker, so without this the page sits
+  // silent while orders are actually being sent to the broker.
+  const live = liveOrders(orders);
+  elements.cancelOrders.hidden = live.length === 0;
+  if (live.length === 0) {
+    if (orderPollTimer) {
+      window.clearTimeout(orderPollTimer);
+      orderPollTimer = null;
+    }
+    return;
+  }
+  const waiting = live.filter((order) => order.state === "RISK_APPROVED").length;
+  if (waiting > 0 && !elements.orderSyncStatus.textContent.includes("취소")) {
+    // A waiting order is only sent while its exchange is open, and the app has
+    // to be running at that moment. Saying "곧 전송" would be a promise the app
+    // cannot keep for a market that opens after the user closes it.
+    elements.orderSyncStatus.textContent =
+      `${waiting}건 제출 대기 · 해당 시장 정규장에 앱이 켜져 있어야 전송됩니다`;
+  }
+  if (!orderPollTimer) {
+    orderPollTimer = window.setTimeout(() => {
+      orderPollTimer = null;
+      loadDashboard();
+    }, 3000);
   }
 }
 
@@ -1268,7 +2241,7 @@ function renderRiskEvaluation(evaluation) {
   const violations = evaluation.violations || [];
   if (violations.length === 0) {
     const item = document.createElement("li");
-    item.textContent = "모든 리스크 규칙을 통과했습니다.";
+    item.textContent = "모든 리스크 규칙 통과.";
     elements.riskViolations.append(item);
     return;
   }
@@ -1284,7 +2257,7 @@ function renderResearchContext(storedContext) {
   if (!storedContext) {
     const empty = document.createElement("li");
     empty.className = "research-empty";
-    empty.textContent = "저장된 연구 컨텍스트가 없습니다.";
+    empty.textContent = "연구 컨텍스트 없음.";
     elements.researchItems.append(empty);
     return;
   }
@@ -1321,7 +2294,6 @@ async function loadDashboard() {
       riskResponse,
       researchResponse,
       latestOperationResponse,
-      scheduleResponse,
       ordersResponse,
       orderControlResponse,
       riskPolicyResponse,
@@ -1334,7 +2306,6 @@ async function loadDashboard() {
       fetch("/api/risk/latest", { cache: "no-store" }),
       fetch("/api/research/latest", { cache: "no-store" }),
       fetch("/api/operations/latest", { cache: "no-store" }),
-      fetch("/api/schedule", { cache: "no-store" }),
       fetch("/api/orders?limit=50", { cache: "no-store" }),
       fetch("/api/order-control", { cache: "no-store" }),
       fetch("/api/risk-policy", { cache: "no-store" }),
@@ -1348,7 +2319,6 @@ async function loadDashboard() {
       || !riskResponse.ok
       || !researchResponse.ok
       || !latestOperationResponse.ok
-      || !scheduleResponse.ok
       || !ordersResponse.ok
       || !orderControlResponse.ok
       || !riskPolicyResponse.ok
@@ -1377,7 +2347,7 @@ async function loadDashboard() {
     const selectedApproval = selectedPlan?.proposal_approval || null;
     const selectedOrderPlan = selectedPlan?.order_plan || null;
     const selectedExecutionApproval = selectedPlan?.execution_approval || null;
-    renderAnalysis(selectedAnalysis);
+    renderAnalysis(selectedAnalysis, selectedPlan?.positions);
     renderHealth(await healthResponse.json());
     renderRiskEvaluation(selectedRisk);
     renderResearchContext(await researchResponse.json());
@@ -1385,27 +2355,33 @@ async function loadDashboard() {
       latestOperation,
       risk,
       analysis,
+      portfolioPlans,
     );
-    renderSchedule(await scheduleResponse.json());
     renderApproval(
       selectedAnalysis,
       selectedRisk,
       selectedApproval,
       selectedOrderPlan,
       selectedExecutionApproval,
-      latest,
+      selectedPlan?.unapprovable_reason || "",
       latestOperation,
       orders,
     );
     if (!selectedPlan && analysis) {
       elements.analysisDecision.textContent = "새 계획 필요";
       elements.analysisDecision.className = "decision review";
-      elements.analysisSummary.textContent = "기존 계획은 계좌 기준 시간이 만료됐거나 이미 종료되어 승인할 수 없습니다. 새 계획을 생성해 주세요.";
-      elements.approvalStatus.textContent = "승인 가능한 계획이 없습니다. 새 계획을 생성해 주세요.";
+      elements.analysisSummary.textContent = "기존 계획 만료 또는 종료됨. 새 계획 생성 필요.";
+      elements.approvalStatus.textContent = "승인 가능한 계획 없음. 새 계획 생성 필요.";
     }
-    renderOrderPlan(selectedOrderPlan, selectedExecutionApproval, latest, orders);
+    renderOrderPlan(
+      selectedOrderPlan,
+      selectedExecutionApproval,
+      selectedPlan?.unapprovable_reason || "",
+      orders,
+    );
     renderOrderHistory(orders);
     renderOrderControl(orderControl, selectedPlan, orders);
+    scheduleOrderPoll(orders);
     if (planWorkflowRequested && ["failed", "canceled"].includes(latestOperation?.status)) {
       planWorkflowRequested = false;
       planWorkflowRetryCount = 0;
@@ -1422,11 +2398,11 @@ async function loadDashboard() {
           .filter(Boolean)
           .join(" · ");
         showAccountAction(
-          `주문 계획 중단 · ${reason || "리스크 기준을 통과하지 못했어요."}`,
+          `주문 계획 중단 · ${reason || "리스크 기준 미통과."}`,
           "error",
           "plan",
         );
-        elements.approvalStatus.textContent = "리스크 검사에서 주문 계획이 중단됐습니다. 위 진행 상태에서 사유를 확인해 주세요.";
+        elements.approvalStatus.textContent = "리스크 검사에서 중단됨. 위 진행 상태에서 사유 확인.";
       } else if (analysis.result?.proposal?.status === "proposed") {
         const response = await fetch("/api/order-plans/preview", {
           method: "POST",
@@ -1434,8 +2410,8 @@ async function loadDashboard() {
           body: JSON.stringify({ analysis_id: analysis.id }),
         });
         const result = await response.json();
-        if (!response.ok) throw new Error(result.error || "주문 계획을 계산하지 못했어요.");
-        renderOrderPlan(result, null, latest);
+        if (!response.ok) throw new Error(result.error || "주문 계획 계산 실패.");
+        renderOrderPlan(result, null, "");
         const previewBlockers = result.plan?.blockers || [];
         if (result.status === "BLOCKED") {
           elements.approvePortfolioChange.disabled = true;
@@ -1445,25 +2421,21 @@ async function loadDashboard() {
             "plan",
           );
           elements.approvalStatus.textContent = `승인 전 해결이 필요합니다. ${previewBlockers.join(" · ")}`;
-        } else if (result.status === "AWAITING_FX") {
-          const funding = foreignExchangeRequirement(result.plan);
-          showAccountAction("계획 생성 완료 · 환전 필요", "success", "plan");
-          elements.approvalStatus.textContent = `${funding}. 해당 외화를 환전하고 계좌 동기화한 뒤, 이 목표 수량 계획을 그대로 승인할 수 있습니다.`;
         } else {
           showAccountAction(
             `계획 생성 완료 · ${actionTime()}`,
             "success",
             "plan",
           );
-          elements.approvalStatus.textContent = "계획 미리보기가 준비됐습니다. 내용을 확인한 뒤 승인할 수 있습니다.";
+          elements.approvalStatus.textContent = "계획 미리보기 준비됨. 확인 후 승인 가능.";
         }
       } else {
         showAccountAction(
-          "분석 완료 · 지금은 필요한 주문이 없어요",
+          "분석 완료 · 필요한 주문 없음",
           "success",
           "plan",
         );
-        elements.approvalStatus.textContent = "분석 결과 지금은 필요한 주문이 없습니다.";
+        elements.approvalStatus.textContent = "필요한 주문 없음.";
       }
       planWorkflowRequested = false;
       planWorkflowRetryCount = 0;
@@ -1477,7 +2449,7 @@ async function loadDashboard() {
       if (planWorkflowRetryCount < 5) {
         planWorkflowRetryCount += 1;
         showAccountAction(
-          "진행 상태 연결이 잠시 끊겼어요. 다시 확인하고 있어요.",
+          "진행 상태 연결 끊김. 재확인 중.",
           "working",
           "plan",
         );
@@ -1497,10 +2469,97 @@ async function loadDashboard() {
     return false;
   }
 }
+// Tabs are a horizontally snapping track, so a swipe and a tab press are the
+// same gesture to the browser: both just scroll the track. That keeps the
+// touch behavior native instead of reimplementing drag handling.
+const tabTrack = document.querySelector("#tab-track");
+const tabButtons = [...document.querySelectorAll(".tab-button")];
+
+/**
+ * Size the track to the panels on screen.
+ *
+ * Flex items all inherit the tallest sibling's height, so without this the
+ * short tabs inherit the long order history's scroll length and the user
+ * scrolls through hundreds of blank pixels on every other tab. The taller of
+ * the two panels straddling a swipe wins, so nothing is ever clipped mid-drag.
+ */
+function syncTrackHeight() {
+  // Without ResizeObserver the height would go stale as data loads and clip the
+  // panel, so leave the track at its natural height instead.
+  if (!tabTrack || !window.ResizeObserver) return;
+  const left = tabTrack.scrollLeft;
+  const right = left + tabTrack.clientWidth;
+  let tallest = 0;
+  for (const panel of tabTrack.querySelectorAll(".tab-panel")) {
+    if (panel.offsetLeft + panel.offsetWidth <= left + 1) continue;
+    if (panel.offsetLeft >= right - 1) continue;
+    tallest = Math.max(tallest, panel.offsetHeight);
+  }
+  if (tallest > 0) tabTrack.style.height = `${tallest}px`;
+  // Focusing something inside a clipped off-screen panel can still scroll the
+  // track vertically; snap it back so the visible panel never drifts.
+  tabTrack.scrollTop = 0;
+}
+
+function activateTab(panel, { scroll = true } = {}) {
+  for (const button of tabButtons) {
+    const active = button.dataset.panel === panel;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-selected", String(active));
+  }
+  if (!scroll) return;
+  const target = tabTrack?.querySelector(`.tab-panel[data-panel="${panel}"]`);
+  // Jump rather than animate: mandatory scroll snapping silently cancels a
+  // programmatic smooth scroll, which left tab presses doing nothing at all.
+  if (target) tabTrack.scrollLeft = target.offsetLeft;
+  syncTrackHeight();
+}
+
+for (const button of tabButtons) {
+  button.addEventListener("click", () => activateTab(button.dataset.panel));
+}
+
+if (tabTrack) {
+  let tabScrollFrame = null;
+  tabTrack.addEventListener("scroll", () => {
+    if (tabScrollFrame) window.cancelAnimationFrame(tabScrollFrame);
+    tabScrollFrame = window.requestAnimationFrame(() => {
+      tabScrollFrame = null;
+      hideChartTooltip();
+      const panels = [...tabTrack.querySelectorAll(".tab-panel")];
+      const nearest = panels.reduce((best, panel) => {
+        const distance = Math.abs(panel.offsetLeft - tabTrack.scrollLeft);
+        return !best || distance < best.distance ? { panel, distance } : best;
+      }, null);
+      syncTrackHeight();
+      if (nearest) {
+        activateTab(nearest.panel.dataset.panel, { scroll: false });
+        // The charts live in a panel that may have been zero-width while
+        // hidden, so they need a redraw once it is actually on screen.
+        renderCharts(chartSnapshot, chartHistory);
+      }
+    });
+  }, { passive: true });
+  // Panels grow as data arrives, so the height cannot be measured just once.
+  if (window.ResizeObserver) {
+    const observer = new ResizeObserver(syncTrackHeight);
+    for (const panel of tabTrack.querySelectorAll(".tab-panel")) observer.observe(panel);
+  }
+  syncTrackHeight();
+}
+
+// The tooltip is positioned against the canvas's viewport box, so any scroll
+// leaves it pointing at nothing.
+window.addEventListener("scroll", hideChartTooltip, { passive: true });
+
 let resizeFrame = null;
 window.addEventListener("resize", () => {
   if (resizeFrame) window.cancelAnimationFrame(resizeFrame);
-  resizeFrame = window.requestAnimationFrame(() => renderCharts(chartSnapshot, chartHistory));
+  resizeFrame = window.requestAnimationFrame(() => {
+    hideChartTooltip();
+    renderCharts(chartSnapshot, chartHistory);
+    syncTrackHeight();
+  });
 });
 elements.syncAccount.addEventListener("click", async () => {
   elements.syncAccount.disabled = true;
@@ -1509,7 +2568,7 @@ elements.syncAccount.addEventListener("click", async () => {
   showSyncFeedback("동기화 중", "working");
   elements.statusDot.className = "status-dot warning";
   elements.statusLabel.textContent = "KIS 계좌 동기화 중";
-  elements.capturedAt.textContent = "국내·해외 잔고를 읽고 있습니다.";
+  elements.capturedAt.textContent = "국내·해외 잔고 조회 중.";
   try {
     const response = await fetch("/api/account/sync", {
       method: "POST",
@@ -1517,13 +2576,13 @@ elements.syncAccount.addEventListener("click", async () => {
       body: "{}",
     });
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "계좌 동기화에 실패했습니다.");
-    if (!await loadDashboard()) throw new Error("동기화한 계좌 정보를 화면에 표시하지 못했습니다.");
+    if (!response.ok) throw new Error(result.error || "계좌 동기화 실패.");
+    if (!await loadDashboard()) throw new Error("동기화한 계좌 정보 표시 실패.");
     showSyncFeedback(`완료 · ${actionTime()}`, "success");
   } catch (error) {
     elements.statusDot.className = "status-dot error";
     elements.statusLabel.textContent = "동기화 지연";
-    elements.capturedAt.textContent = "마지막으로 확인된 계좌 정보를 표시하고 있습니다.";
+    elements.capturedAt.textContent = "마지막 확인 계좌 정보 표시 중.";
     showSyncFeedback("잠시 후 다시 시도", "error");
   } finally {
     elements.syncAccount.disabled = false;
@@ -1531,6 +2590,36 @@ elements.syncAccount.addEventListener("click", async () => {
     elements.syncAccount.removeAttribute("aria-busy");
   }
 });
+elements.cancelOrders.addEventListener("click", () => {
+  cancelOrders(null, elements.cancelOrders);
+});
+
+/**
+ * Say what the sync actually concluded.
+ *
+ * Settling one interrupted submission used to report "0/1건 대조", because an
+ * UNKNOWN order counts as active but never counts as matched. That reads as a
+ * failure at the exact moment the thing the user was stuck on got resolved.
+ */
+function reconcileSummary(result) {
+  const settled = Number(result.settled_unknown_count || 0);
+  const parts = [];
+  if (Number(result.closed_unknown_count) > 0) {
+    parts.push(`확인 필요 ${result.closed_unknown_count}건 · KIS 미접수 확인, 종료`);
+  }
+  if (Number(result.adopted_unknown_count) > 0) {
+    parts.push(`확인 필요 ${result.adopted_unknown_count}건 · KIS 접수 확인`);
+  }
+  const compared = Math.max(0, Number(result.active_order_count || 0) - settled);
+  if (compared > 0) {
+    parts.push(`${result.matched_order_count}/${compared}건 대조`);
+  }
+  if (Number(result.expired_order_count) > 0) {
+    parts.push(`만료 ${result.expired_order_count}건`);
+  }
+  return parts.length ? parts.join(" · ") : "대조할 주문 없음";
+}
+
 elements.reconcileOrders.addEventListener("click", async () => {
   elements.reconcileOrders.disabled = true;
   elements.orderSyncStatus.textContent = "KIS 확인 중";
@@ -1543,9 +2632,7 @@ elements.reconcileOrders.addEventListener("click", async () => {
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "체결 동기화에 실패했습니다.");
     await loadDashboard();
-    elements.orderSyncStatus.textContent = result.active_order_count > 0
-      ? `${result.matched_order_count}/${result.active_order_count}건 대조`
-      : "대조할 주문 없음";
+    elements.orderSyncStatus.textContent = reconcileSummary(result);
   } catch (error) {
     elements.orderSyncStatus.textContent = friendlyOperationError(error.message);
   } finally {
@@ -1560,7 +2647,7 @@ elements.ordersEnabled.addEventListener("change", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ orders_enabled: elements.ordersEnabled.checked }),
     });
-    if (!response.ok) throw new Error("주문 제어 상태 변경에 실패했습니다.");
+    if (!response.ok) throw new Error("주문 제어 상태 변경 실패.");
     await loadDashboard();
   } catch {
     elements.ordersEnabled.checked = !elements.ordersEnabled.checked;
@@ -1568,31 +2655,6 @@ elements.ordersEnabled.addEventListener("change", async () => {
     elements.ordersEnabled.disabled = false;
   }
 });
-async function saveAutomationSchedule() {
-  const rawValue = elements.automationIntervalValue.value.trim();
-  const intervalValue = rawValue ? Number(rawValue) : null;
-  elements.automationStatus.textContent = "저장 중";
-  try {
-    const response = await fetch("/api/schedule", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        enabled: elements.automationEnabled.checked,
-        interval_value: intervalValue,
-        interval_unit: elements.automationIntervalUnit.value,
-      }),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "자동 운용 설정을 저장하지 못했습니다.");
-    renderSchedule(result);
-  } catch (error) {
-    elements.automationStatus.textContent = friendlyOperationError(error.message);
-    await loadDashboard();
-  }
-}
-elements.automationEnabled.addEventListener("change", saveAutomationSchedule);
-elements.automationIntervalValue.addEventListener("change", saveAutomationSchedule);
-elements.automationIntervalUnit.addEventListener("change", saveAutomationSchedule);
 elements.riskAppetite.addEventListener("change", async () => {
   riskPolicyAppetite = elements.riskAppetite.value;
   window.clearTimeout(riskPolicySaveTimer);
@@ -1609,8 +2671,8 @@ async function cancelPlanGeneration() {
       body: JSON.stringify({}),
     });
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "계획 생성을 취소하지 못했어요.");
-    elements.approvalStatus.textContent = "진행 중인 AI 결과를 폐기하고 작업을 정리하고 있어요.";
+    if (!response.ok) throw new Error(result.error || "계획 생성 취소 실패.");
+    elements.approvalStatus.textContent = "진행 중인 AI 결과 폐기 중.";
     window.setTimeout(loadDashboard, 200);
   } catch (error) {
     showAccountAction(friendlyOperationError(error.message), "error", "analysis");
@@ -1631,7 +2693,7 @@ elements.buildOrderPlan.addEventListener("click", async () => {
   try {
     window.clearTimeout(riskPolicySaveTimer);
     const policySaved = await saveRiskPolicy(riskPolicyValues);
-    if (!policySaved) throw new Error("계획 변수를 저장하지 못했습니다.");
+    if (!policySaved) throw new Error("계획 변수 저장 실패.");
     showAccountAction("계획 생성 · Ollama 확인 중", "working", "ollama");
     const response = await fetch("/api/operations/shadow-run", {
       method: "POST",
@@ -1639,13 +2701,13 @@ elements.buildOrderPlan.addEventListener("click", async () => {
       body: JSON.stringify({ user_request: elements.aiPlanRequest.value.trim() }),
     });
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "계획 생성을 시작하지 못했어요.");
+    if (!response.ok) throw new Error(result.error || "계획 생성 시작 실패.");
     planWorkflowRequested = true;
     planWorkflowRetryCount = 0;
     elements.buildOrderPlan.disabled = false;
     elements.buildOrderPlan.dataset.action = "cancel";
     elements.buildOrderPlan.textContent = "생성 취소";
-    elements.approvalStatus.textContent = "Ollama와 최신 계좌를 확인해 계획을 생성하고 있어요.";
+    elements.approvalStatus.textContent = "계좌 확인 후 계획 생성 중.";
     window.setTimeout(loadDashboard, 300);
   } catch (error) {
     const message = friendlyOperationError(error.message);
@@ -1661,13 +2723,13 @@ elements.buildOrderPlan.addEventListener("click", async () => {
 elements.approvePortfolioChange.addEventListener("click", async () => {
   const analysisId = Number(elements.approvePortfolioChange.dataset.analysisId);
   if (!analysisId) {
-    elements.approvalStatus.textContent = "승인할 최신 계획 정보를 다시 확인하고 있습니다.";
+    elements.approvalStatus.textContent = "최신 계획 정보 확인 중.";
     await loadDashboard();
     return;
   }
   elements.approvePortfolioChange.disabled = true;
   elements.approvePortfolioChange.textContent = "승인 중";
-  elements.approvalStatus.textContent = "포트폴리오 변경과 내부 주문 실행 승인을 저장하고 있습니다.";
+  elements.approvalStatus.textContent = "승인 저장 중.";
   try {
     const response = await fetch("/api/portfolio-changes/approve", {
       method: "POST",
@@ -1679,16 +2741,18 @@ elements.approvePortfolioChange.addEventListener("click", async () => {
       throw new Error(result.error || "승인에 실패했습니다.");
     }
     const orderCount = result.order_plan?.plan?.orders?.length || 0;
-    const awaitingFx = result.order_plan?.status === "AWAITING_FX";
-    const funding = foreignExchangeRequirement(result.order_plan?.plan);
-    const message = awaitingFx
-      ? `계획 보관 완료 · ${funding}. 환전하고 계좌 동기화한 뒤 같은 계획을 다시 승인해 주세요.`
-      : orderCount
+    const message = orderCount
       ? `${Number(result.superseded_order_count || 0) > 0 ? `기존 미전송 주문 ${result.superseded_order_count}건 취소 · ` : ""}승인 완료 · 내부 주문 ${orderCount}건 생성 · 시장별 정규장 전송 대기`
       : "승인 완료 · 실행할 주문 없음";
     elements.approvePortfolioChange.textContent = "승인 완료";
     elements.approvalStatus.textContent = message;
     showAccountAction(message, "success", "plan");
+    if (orderCount) {
+      // Without this the background worker would sit on the approved orders for
+      // up to a poll interval, leaving the screen silent while nothing visible
+      // happens. Every submission guard still runs server-side.
+      await submitApprovedOrders();
+    }
     await loadDashboard();
   } catch (error) {
     elements.approvalStatus.textContent = friendlyOperationError(error.message);

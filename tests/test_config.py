@@ -35,7 +35,7 @@ class OllamaSettingsTests(unittest.TestCase):
 
         self.assertEqual("http://127.0.0.1:11434", settings.base_url)
         self.assertEqual("qwen3:8b", settings.model)
-        self.assertEqual(180, settings.timeout_seconds)
+        self.assertEqual(300, settings.timeout_seconds)
         self.assertEqual(16384, settings.context_length)
         self.assertEqual(4096, settings.output_tokens)
 

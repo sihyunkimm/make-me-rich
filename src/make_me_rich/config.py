@@ -87,7 +87,11 @@ class KisSettings:
 class OllamaSettings:
     base_url: str = "http://127.0.0.1:11434"
     model: str = "qwen3:8b"
-    timeout_seconds: int = 180
+    #: A qwen3:8b analysis of this account measured 123-129 seconds with the
+    #: model already resident. At 180 the margin was thin enough that one slow
+    #: run timed out, and a timeout costs two attempts before it gives up —
+    #: more waiting than simply allowing the slow run to finish.
+    timeout_seconds: int = 300
     context_length: int = 16384
     output_tokens: int = 4096
 
@@ -100,7 +104,7 @@ class OllamaSettings:
                     "OLLAMA_BASE_URL", "http://127.0.0.1:11434"
                 ).strip().rstrip("/"),
                 model=os.getenv("OLLAMA_MODEL", "qwen3:8b").strip(),
-                timeout_seconds=int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "180")),
+                timeout_seconds=int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "300")),
                 context_length=int(os.getenv("OLLAMA_CONTEXT_LENGTH", "16384")),
                 output_tokens=int(os.getenv("OLLAMA_OUTPUT_TOKENS", "4096")),
             )

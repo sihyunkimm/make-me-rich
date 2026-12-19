@@ -278,5 +278,120 @@ class ReconciliationTests(unittest.TestCase):
         )
 
 
+    def _unknown_store(self, history=()):
+        """A store holding one interrupted submission and nothing else open."""
+        store = Mock()
+        store.quarantine_stale_submitting_orders.return_value = []
+        store.orders_in_states.return_value = [
+            {
+                "id": 38,
+                "state": "UNKNOWN",
+                "submitted_at": None,
+                "submission_started_at": "2026-08-20T15:43:48+00:00",
+                "broker_order_number": None,
+                "symbol": "GOOGL",
+                "market": "NASD",
+                "quantity": 1,
+            }
+        ]
+        store.order_history.return_value = list(history)
+        store.reconcile_order.side_effect = lambda order_id, before, after, **kw: {
+            "id": order_id, "state": after, **kw
+        }
+        return store
+
+    def test_interrupted_submission_the_broker_never_saw_is_closed(self):
+        # Nothing to reconcile against means the order never landed, which is
+        # what unblocks the next approval.
+        store = self._unknown_store()
+        client = Mock()
+        client.get_order_history.return_value = []
+
+        result = reconcile_paper_orders(
+            store, client, now=datetime(2026, 8, 21, 2, 0, tzinfo=timezone.utc)
+        )
+
+        self.assertEqual(1, result["settled_unknown_count"])
+        # The caller has to be able to tell "never landed" from "was live".
+        self.assertEqual(1, result["closed_unknown_count"])
+        self.assertEqual(0, result["adopted_unknown_count"])
+        store.reconcile_order.assert_called_once_with(
+            38, "UNKNOWN", "CANCELED", filled_quantity=0, average_fill_price=None
+        )
+
+    def test_interrupted_submission_that_did_land_is_adopted_not_dropped(self):
+        # The dangerous outcome is calling a live order dead, so an execution
+        # the app cannot already account for has to win.
+        store = self._unknown_store()
+        client = Mock()
+        client.get_order_history.return_value = [
+            {
+                "broker_order_number": "77",
+                "symbol": "GOOGL",
+                "ordered_quantity": 1,
+                "filled_quantity": 1,
+                "average_fill_price": "339.05",
+                "canceled": False,
+                "rejected": False,
+            }
+        ]
+
+        result = reconcile_paper_orders(
+            store, client, now=datetime(2026, 8, 21, 2, 0, tzinfo=timezone.utc)
+        )
+
+        self.assertEqual(1, result["settled_unknown_count"])
+        self.assertEqual(0, result["closed_unknown_count"])
+        self.assertEqual(1, result["adopted_unknown_count"])
+        store.reconcile_order.assert_called_once_with(
+            38,
+            "UNKNOWN",
+            "FILLED",
+            filled_quantity=1,
+            average_fill_price="339.05",
+            broker_order_number="77",
+        )
+
+    def test_another_orders_execution_is_not_mistaken_for_the_missing_one(self):
+        # Same symbol and size, but this fill already belongs to a known order.
+        store = self._unknown_store(
+            history=[{"id": 30, "broker_order_number": "0077"}]
+        )
+        client = Mock()
+        client.get_order_history.return_value = [
+            {
+                "broker_order_number": "77",
+                "symbol": "GOOGL",
+                "ordered_quantity": 1,
+                "filled_quantity": 1,
+                "average_fill_price": "339.05",
+                "canceled": False,
+                "rejected": False,
+            }
+        ]
+
+        reconcile_paper_orders(
+            store, client, now=datetime(2026, 8, 21, 2, 0, tzinfo=timezone.utc)
+        )
+
+        store.reconcile_order.assert_called_once_with(
+            38, "UNKNOWN", "CANCELED", filled_quantity=0, average_fill_price=None
+        )
+
+    def test_a_just_interrupted_submission_is_left_to_settle(self):
+        # The broker's own history takes a moment to appear; an empty result
+        # seconds after the failure proves nothing.
+        store = self._unknown_store()
+        client = Mock()
+        client.get_order_history.return_value = []
+
+        result = reconcile_paper_orders(
+            store, client, now=datetime(2026, 8, 20, 15, 45, tzinfo=timezone.utc)
+        )
+
+        self.assertEqual(0, result["settled_unknown_count"])
+        store.reconcile_order.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

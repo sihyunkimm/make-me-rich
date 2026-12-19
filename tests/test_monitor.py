@@ -85,6 +85,60 @@ class MonitorTests(unittest.TestCase):
         store.save_balance.assert_called_once_with(balance, "paper")
         store.complete_operation.assert_called_once_with(4, snapshot_id=8)
 
+    def test_the_snapshot_it_saves_values_overseas_holdings(self):
+        """A monitor snapshot used to store overseas holdings worth nothing.
+
+        The planning flow and the account sync both price and convert a balance
+        before saving it; the monitor did neither, so its snapshots reported the
+        account 23% smaller and every weight the planner reads moved with it.
+        """
+        store = Mock()
+        store.orders_in_states.return_value = [{"state": "SUBMITTED"}]
+        store.start_operation.return_value = 4
+        store.save_balance.return_value = 8
+        store.latest_research_context.return_value = {"content": {"items": []}}
+        positions = [
+            {"pdno": "AAPL", "scope": "overseas", "currency": "USD", "hldg_qty": "2"}
+        ]
+        balance = {
+            "positions": positions,
+            "summary": [],
+            "overseas_summary": [],
+            "overseas_exchange_rates": [{"currency": "USD", "exchange_rate": "1400"}],
+        }
+        with (
+            patch(
+                "make_me_rich.monitor.collect_account_snapshot", return_value=balance
+            ),
+            patch(
+                "make_me_rich.monitor.reconcile_paper_orders",
+                return_value={
+                    "active_order_count": 1,
+                    "matched_order_count": 1,
+                    "updates": [{"state": "FILLED"}],
+                },
+            ),
+            patch(
+                "make_me_rich.monitor.submit_ready_orders",
+                return_value={
+                    "submitted_orders": [],
+                    "waiting_orders": [],
+                    "skipped_reason": None,
+                },
+            ),
+            patch(
+                "make_me_rich.account_sync.add_market_context",
+                side_effect=lambda _client, rows: [
+                    row.update({"market_data": {"price": "100"}}) for row in rows
+                ],
+            ),
+        ):
+            run_monitor_cycle(store, client_mock := Mock(), "paper")
+
+        self.assertEqual("280000", positions[0]["krw_evaluation_amount"])
+        store.save_balance.assert_called_once_with(balance, "paper")
+        self.assertIsNotNone(client_mock)
+
     def test_live_cycle_skips_all_paper_order_work(self):
         store = Mock()
         store.orders_in_states.return_value = [{"state": "RISK_APPROVED"}]

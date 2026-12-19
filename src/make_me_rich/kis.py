@@ -4,8 +4,9 @@ import json
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from http.client import HTTPException
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
@@ -18,8 +19,39 @@ class KisApiError(RuntimeError):
     pass
 
 
+class KisRequestCanceled(RuntimeError):
+    """The run this client belongs to was canceled between requests.
+
+    Deliberately not a `KisApiError`: the planning code treats those as "this
+    one symbol is unavailable, carry on with the rest", which is the opposite
+    of what a canceled run wants.
+    """
+
+
+#: Every candidate is a KRX instrument and the planner is handed nothing
+#: else, so no overseas order can be built. The request bodies and TR ids
+#: that used to send one are gone rather than guarded: a path that cannot be
+#: reached is a path that goes wrong unnoticed, and this one had carried the
+#: live 미국 매도 TR id in its 모의투자 table for as long as it existed. Git
+#: history holds it if overseas trading is ever supported again.
+_OVERSEAS_ORDERS_REMOVED = (
+    "이 애플리케이션은 KRX 주문만 제출합니다. 해외 주문은 지원하지 않습니다."
+)
+
+
 _SHARED_RATE_LOCK = Lock()
 _SHARED_NEXT_REQUEST_AT = {"paper": 0.0, "live": 0.0}
+
+#: Daily bars are settled history. The only row that can still move is the
+#: newest one, and the trend built from them replaces that row with the live
+#: quote anyway, so a symbol's history is worth one request per day however
+#: many plans get built. The cache is module level because every plan run
+#: constructs its own client, and it is dropped whole when the date rolls. The
+#: broker's own name for the symbol rides along because it arrives in the same
+#: response, and a cache hit must not be the reason a plan loses it.
+_DAILY_CLOSES_LOCK = Lock()
+_DAILY_CLOSES: dict[tuple[str, str, int], tuple[str, list[str]]] = {}
+_DAILY_CLOSES_DATE: date | None = None
 
 
 @dataclass(frozen=True)
@@ -36,11 +68,13 @@ class KisClient:
         *,
         monotonic: Any = time.monotonic,
         sleep: Any = time.sleep,
+        cancel_event: Event | None = None,
     ) -> None:
         self.settings = settings
         self.cache_dir = cache_dir
         self._monotonic = monotonic
         self._sleep = sleep
+        self._cancel_event = cancel_event
         self._minimum_request_interval = 1.25 if settings.environment == "paper" else 0.12
         self._next_request_at = 0.0
         self._use_shared_rate_limit = monotonic is time.monotonic and sleep is time.sleep
@@ -227,20 +261,22 @@ class KisClient:
         self._ensure_success(response.body)
         return self._require_output_object(response.body)
 
+    #: KIS uses a shorter exchange code for quote lookups than for balances.
+    QUOTE_EXCHANGE_CODES = {
+        "NASD": "NAS",
+        "NYSE": "NYS",
+        "AMEX": "AMS",
+        "SEHK": "HKS",
+        "SHAA": "SHS",
+        "SZAA": "SZS",
+        "TKSE": "TSE",
+        "HASE": "HSX",
+        "VNSE": "HNX",
+    }
+
     def get_overseas_quote(self, exchange: str, symbol: str) -> dict[str, Any]:
-        quote_exchange_codes = {
-            "NASD": "NAS",
-            "NYSE": "NYS",
-            "AMEX": "AMS",
-            "SEHK": "HKS",
-            "SHAA": "SHS",
-            "SZAA": "SZS",
-            "TKSE": "TSE",
-            "HASE": "HSX",
-            "VNSE": "HNX",
-        }
         try:
-            quote_exchange = quote_exchange_codes[exchange.upper()]
+            quote_exchange = self.QUOTE_EXCHANGE_CODES[exchange.upper()]
         except KeyError as exc:
             raise KisApiError(f"현재가 조회를 지원하지 않는 해외 거래소입니다: {exchange}") from exc
 
@@ -260,37 +296,131 @@ class KisClient:
         self._ensure_success(response.body)
         return self._require_output_object(response.body)
 
-    def get_overseas_buying_power(
-        self,
-        exchange: str,
-        symbol: str,
-        price: str,
-    ) -> dict[str, Any]:
+    #: Daily-close field names KIS uses, domestic and overseas respectively.
+    DAILY_CLOSE_KEYS = ("stck_clpr", "clos", "ovrs_nmix_prpr", "last")
+
+    @classmethod
+    def _daily_closes(cls, rows: object) -> list[str]:
+        """Pull the close price out of a daily-chart response, newest first.
+
+        KIS names this field differently per endpoint, and an unknown shape must
+        not break planning, so anything unrecognized yields an empty history.
+        """
+        if not isinstance(rows, list):
+            return []
+        closes = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            for key in cls.DAILY_CLOSE_KEYS:
+                value = row.get(key)
+                if value not in (None, ""):
+                    closes.append(str(value))
+                    break
+        return closes
+
+    def get_domestic_daily_chart(
+        self, symbol: str, days: int = 30
+    ) -> tuple[str, list[str]]:
+        """The broker's name for a KRX symbol, and its recent daily closes.
+
+        The name is what makes a mistyped code visible before it is approved,
+        and unlike the quote endpoint - which returns no product name at all in
+        the paper environment - this one carries it in both. It costs nothing
+        extra: planning already makes this request for every quoted symbol.
+        """
+        end = date.today()
+        cached = self._cached_daily_closes(symbol, days, end)
+        if cached is not None:
+            return cached
         token = self.get_access_token()
+        start = end - timedelta(days=max(days, 1) * 2)
         response = self._request_json(
             "GET",
-            "/uapi/overseas-stock/v1/trading/inquire-psamount",
+            "/uapi/domestic-stock/v1/quotations/inquire-daily-itemchartprice",
             headers={
                 "authorization": f"Bearer {token}",
                 "appkey": self.settings.app_key,
                 "appsecret": self.settings.app_secret,
-                "tr_id": (
-                    "VTTS3007R"
-                    if self.settings.environment == "paper"
-                    else "TTTS3007R"
-                ),
+                "tr_id": "FHKST03010100",
                 "custtype": "P",
             },
             query={
-                "CANO": self.settings.account_number,
-                "ACNT_PRDT_CD": self.settings.account_product_code,
-                "OVRS_EXCG_CD": exchange.upper(),
-                "OVRS_ORD_UNPR": str(price),
-                "ITEM_CD": symbol.upper(),
+                "FID_COND_MRKT_DIV_CODE": "J",
+                "FID_INPUT_ISCD": symbol,
+                "FID_INPUT_DATE_1": start.strftime("%Y%m%d"),
+                "FID_INPUT_DATE_2": end.strftime("%Y%m%d"),
+                "FID_PERIOD_DIV_CODE": "D",
+                "FID_ORG_ADJ_PRC": "0",
             },
         )
         self._ensure_success(response.body)
-        return self._require_output_object(response.body)
+        closes = self._daily_closes(response.body.get("output2"))[:days]
+        summary = response.body.get("output1")
+        name = str(
+            (summary.get("hts_kor_isnm") if isinstance(summary, dict) else "")
+            or ""
+        ).strip()
+        self._store_daily_closes(symbol, days, end, name, closes)
+        return name, closes
+
+    def _cached_daily_closes(
+        self, symbol: str, days: int, today: date
+    ) -> tuple[str, list[str]] | None:
+        global _DAILY_CLOSES_DATE
+        with _DAILY_CLOSES_LOCK:
+            if _DAILY_CLOSES_DATE != today:
+                _DAILY_CLOSES.clear()
+                _DAILY_CLOSES_DATE = today
+            return _DAILY_CLOSES.get((self.settings.environment, symbol, days))
+
+    def _store_daily_closes(
+        self,
+        symbol: str,
+        days: int,
+        today: date,
+        name: str,
+        closes: list[str],
+    ) -> None:
+        with _DAILY_CLOSES_LOCK:
+            if _DAILY_CLOSES_DATE == today:
+                _DAILY_CLOSES[(self.settings.environment, symbol, days)] = (
+                    name,
+                    closes,
+                )
+
+    def get_overseas_daily_closes(
+        self, exchange: str, symbol: str, days: int = 30
+    ) -> list[str]:
+        """Recent daily closes for an overseas symbol, newest first."""
+        try:
+            quote_exchange = self.QUOTE_EXCHANGE_CODES[exchange.upper()]
+        except KeyError as exc:
+            raise KisApiError(
+                f"일별 시세를 지원하지 않는 해외 거래소입니다: {exchange}"
+            ) from exc
+        token = self.get_access_token()
+        response = self._request_json(
+            "GET",
+            "/uapi/overseas-price/v1/quotations/dailyprice",
+            headers={
+                "authorization": f"Bearer {token}",
+                "appkey": self.settings.app_key,
+                "appsecret": self.settings.app_secret,
+                "tr_id": "HHDFS76240000",
+                "custtype": "P",
+            },
+            query={
+                "AUTH": "",
+                "EXCD": quote_exchange,
+                "SYMB": symbol,
+                "GUBN": "0",
+                "BYMD": "",
+                "MODP": "1",
+            },
+        )
+        self._ensure_success(response.body)
+        return self._daily_closes(response.body.get("output2"))[:days]
 
     def submit_paper_order(self, order: dict[str, Any]) -> dict[str, Any]:
         if self.settings.environment != "paper":
@@ -321,21 +451,7 @@ class KisClient:
                 "CNDT_PRIC": "",
             }
         else:
-            headers["tr_id"] = self._paper_overseas_order_tr_id(market, side)
-            path = "/uapi/overseas-stock/v1/trading/order"
-            body = {
-                "CANO": self.settings.account_number,
-                "ACNT_PRDT_CD": self.settings.account_product_code,
-                "OVRS_EXCG_CD": market,
-                "PDNO": str(order["symbol"]),
-                "ORD_QTY": str(order["quantity"]),
-                "OVRS_ORD_UNPR": str(order["limit_price"]),
-                "CTAC_TLNO": "",
-                "MGCO_APTM_ODNO": "",
-                "SLL_TYPE": "00" if side == "SELL" else "",
-                "ORD_SVR_DVSN_CD": "0",
-                "ORD_DVSN": "00",
-            }
+            raise KisApiError(_OVERSEAS_ORDERS_REMOVED)
         response = self._request_json("POST", path, headers=headers, body=body)
         self._ensure_success(response.body)
         output = self._require_output_object(response.body)
@@ -374,20 +490,7 @@ class KisClient:
                 "ORD_UNPR": str(order["limit_price"]),
             }
         else:
-            headers["tr_id"] = self._paper_overseas_order_tr_id(
-                market, side
-            ).replace("V", "T", 1)
-            path = "/uapi/overseas-stock/v1/trading/order"
-            body = {
-                "CANO": self.settings.account_number,
-                "ACNT_PRDT_CD": self.settings.account_product_code,
-                "OVRS_EXCG_CD": market,
-                "PDNO": str(order["symbol"]),
-                "ORD_QTY": str(order["quantity"]),
-                "OVRS_ORD_UNPR": str(order["limit_price"]),
-                "ORD_SVR_DVSN_CD": "0",
-                "ORD_DVSN": "00",
-            }
+            raise KisApiError(_OVERSEAS_ORDERS_REMOVED)
         response = self._request_json("POST", path, headers=headers, body=body)
         self._ensure_success(response.body)
         output = self._require_output_object(response.body)
@@ -441,22 +544,7 @@ class KisClient:
                 "EXCG_ID_DVSN_CD": "KRX",
             }
         else:
-            headers["tr_id"] = (
-                "VTTT1004U" if self.settings.environment == "paper" else "TTTT1004U"
-            )
-            path = "/uapi/overseas-stock/v1/trading/order-rvsecncl"
-            body = {
-                "CANO": self.settings.account_number,
-                "ACNT_PRDT_CD": self.settings.account_product_code,
-                "OVRS_EXCG_CD": market,
-                "PDNO": str(order.get("symbol") or ""),
-                "ORGN_ODNO": order_number,
-                "RVSE_CNCL_DVSN_CD": "02",
-                "ORD_QTY": str(remaining_quantity),
-                "OVRS_ORD_UNPR": "0",
-                "MGCO_APTM_ODNO": "",
-                "ORD_SVR_DVSN_CD": "0",
-            }
+            raise KisApiError(_OVERSEAS_ORDERS_REMOVED)
         response = self._request_json("POST", path, headers=headers, body=body)
         self._ensure_success(response.body)
         output = self._require_output_object(response.body)
@@ -464,16 +552,6 @@ class KisClient:
             "broker_order_number": str(output.get("ODNO") or order_number),
             "order_time": str(output.get("ORD_TMD") or ""),
         }
-
-    def get_paper_order_history(
-        self,
-        market: str,
-        start_date: date,
-        end_date: date,
-    ) -> list[dict[str, Any]]:
-        if self.settings.environment != "paper":
-            raise KisApiError("paper 환경에서만 모의주문 체결내역을 조회할 수 있습니다.")
-        return self.get_order_history(market, start_date, end_date)
 
     def get_order_history(
         self,
@@ -624,23 +702,6 @@ class KisClient:
             "rejected": bool(row.get("rjct_rson")) or "거부" in status,
         }
 
-    @staticmethod
-    def _paper_overseas_order_tr_id(market: str, side: str) -> str:
-        buy = {
-            "NASD": "VTTT1002U", "NYSE": "VTTT1002U", "AMEX": "VTTT1002U",
-            "SEHK": "VTTS1002U", "SHAA": "VTTS0202U", "SZAA": "VTTS0305U",
-            "TKSE": "VTTS0308U", "HASE": "VTTS0311U", "VNSE": "VTTS0311U",
-        }
-        sell = {
-            "NASD": "VTTT1006U", "NYSE": "VTTT1006U", "AMEX": "VTTT1006U",
-            "SEHK": "VTTS1001U", "SHAA": "VTTS1005U", "SZAA": "VTTS0304U",
-            "TKSE": "VTTS0307U", "HASE": "VTTS0310U", "VNSE": "VTTS0310U",
-        }
-        try:
-            return (buy if side == "BUY" else sell)[market]
-        except KeyError as exc:
-            raise KisApiError(f"모의주문을 지원하지 않는 해외 시장입니다: {market}") from exc
-
     def _read_cached_token(self) -> str | None:
         try:
             cached = json.loads(self.token_cache_path.read_text(encoding="utf-8"))
@@ -702,6 +763,14 @@ class KisClient:
         request = Request(url, data=data, headers=request_headers, method=method)
         max_attempts = 5
         for attempt in range(max_attempts):
+            if self._cancel_event is not None and self._cancel_event.is_set():
+                # Cancel raises in the thread that started this work, not in
+                # this one, so without this check the abandoned worker keeps
+                # spending the account's request budget on a plan nobody wants
+                # - and the run that replaces it waits behind those requests.
+                raise KisRequestCanceled(
+                    "계획 생성이 취소되어 KIS 조회를 중단했습니다."
+                )
             self._wait_for_rate_limit()
             try:
                 with urlopen(request, timeout=15) as raw_response:
@@ -750,6 +819,18 @@ class KisClient:
                     continue
                 raise KisApiError(
                     "KIS 응답이 지연되어 여러 번 재시도했지만 완료하지 못했어요."
+                ) from exc
+            except (HTTPException, ConnectionError) as exc:
+                # A connection that dies while the body is being read raises
+                # from `read()`, after `urlopen` has already returned. That is
+                # neither an HTTPError nor a URLError, so it used to escape this
+                # loop and reach the user as the raw repr of the exception:
+                # "IncompleteRead(0 bytes read, 12106 more expected)".
+                if attempt < max_attempts - 1:
+                    self._sleep(1.0 * (attempt + 1))
+                    continue
+                raise KisApiError(
+                    "KIS 응답이 중간에 끊겨 여러 번 재시도했지만 완료하지 못했어요."
                 ) from exc
             except json.JSONDecodeError as exc:
                 raise KisApiError("KIS API가 유효한 JSON을 반환하지 않았습니다.") from exc

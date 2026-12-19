@@ -2,13 +2,11 @@ from __future__ import annotations
 
 import json
 import os
-import time
 import tomllib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from make_me_rich.config import load_dotenv
@@ -37,8 +35,56 @@ class _JsonClient:
         return payload
 
 
+#: ECOS asks for the search window in the units of the series' own cycle, not
+#: in dates. A monthly series queried with YYYYMMDD returns nothing.
+_ECOS_PERIOD_FORMATS = {"D": "%Y%m%d", "M": "%Y%m", "A": "%Y"}
+#: How far back to look when the config does not say. A daily series has a row
+#: most days; a monthly one can be two months behind, and an annual one a year.
+_ECOS_DEFAULT_LOOKBACK_DAYS = {"D": 7, "M": 400, "Q": 400, "A": 1830}
+
+
+def _ecos_period(moment: datetime, cycle: str) -> str:
+    """The window bound for one end of an ECOS query, in that cycle's units."""
+    normalized = cycle.strip().upper()
+    if normalized == "Q":
+        return f"{moment.year}Q{(moment.month - 1) // 3 + 1}"
+    try:
+        return moment.strftime(_ECOS_PERIOD_FORMATS[normalized])
+    except KeyError as exc:
+        raise OfficialDataError(
+            f"지원하지 않는 ECOS 주기입니다: {cycle} (D, M, Q, A만 가능)"
+        ) from exc
+
+
+def _series_movement(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Change from the oldest reading in the window to the newest.
+
+    Returns None when the window holds a single reading or an unusable value,
+    rather than reporting a move of zero that did not happen.
+    """
+    if len(rows) < 2:
+        return None
+    try:
+        first = float(rows[0].get("DATA_VALUE"))
+        last = float(rows[-1].get("DATA_VALUE"))
+    except (TypeError, ValueError):
+        return None
+    if first == 0:
+        return None
+    change = last - first
+    return {
+        "since_period": str(rows[0].get("TIME") or ""),
+        "change": f"{change:+.2f}",
+        "change_rate": f"{change / abs(first) * 100:+.2f}",
+    }
+
+
 class EcosClient(_JsonClient):
     BASE_URL = "https://ecos.bok.or.kr/api/StatisticSearch"
+    #: Rows per request. ECOS pages from the oldest reading in the window, so a
+    #: window holding more rows than this puts the newest one - the only row
+    #: this class is after - past the end of the first page.
+    PAGE_SIZE = 100
 
     def __init__(self, api_key: str) -> None:
         if not api_key.strip():
@@ -53,41 +99,81 @@ class EcosClient(_JsonClient):
         start: str,
         end: str,
         *,
+        item_code2: str | None = None,
         category: str = "fx",
         currency: str | None = None,
         base_currency: str = "KRW",
         quote_unit: int = 1,
         now: datetime | None = None,
     ) -> dict[str, Any]:
-        url = "/".join(
-            (
-                self.BASE_URL,
-                self.api_key,
-                "json",
-                "kr",
-                "1",
-                "100",
-                stat_code,
-                cycle,
-                start,
-                end,
-                item_code,
-            )
-        )
-        payload = self._get_json(url)
-        rows = payload.get("StatisticSearch", {}).get("row")
+        def page(first: int, last: int) -> dict[str, Any]:
+            return self._get_json(
+                "/".join(
+                    (
+                        self.BASE_URL,
+                        self.api_key,
+                        "json",
+                        "kr",
+                        str(first),
+                        str(last),
+                        stat_code,
+                        cycle,
+                        start,
+                        end,
+                        item_code,
+                    )
+                    # Some tables are indexed on two dimensions: 주요국제금리
+                    # needs both the rate type (IRLT) and the country (USA) to
+                    # name one series.
+                    + ((item_code2,) if item_code2 else ())
+                )
+            ).get("StatisticSearch", {})
+
+        search = page(1, self.PAGE_SIZE)
+        rows = search.get("row")
         if not isinstance(rows, list) or not rows:
             raise OfficialDataError(f"ECOS 통계 조회 결과가 없습니다: {stat_code}/{item_code}")
+        try:
+            total = int(search.get("list_total_count") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        if total > self.PAGE_SIZE:
+            # A wide `lookback_days` on a daily series overruns one page, and
+            # the newest reading is on the last one. Taking the end of page one
+            # reported a months-old rate as today's, and order sizes are
+            # computed from that rate.
+            search = page(total - self.PAGE_SIZE + 1, total)
+            paged_rows = search.get("row")
+            if not isinstance(paged_rows, list) or not paged_rows:
+                raise OfficialDataError(
+                    f"ECOS 통계 마지막 페이지를 읽지 못했습니다: {stat_code}/{item_code}"
+                )
+            rows = paged_rows
         row = rows[-1]
         captured_at = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        name = str(row.get("STAT_NAME") or stat_code)
+        # The whole window was already fetched to find the latest row. Reporting
+        # only that row hides the direction, and a level with no direction is
+        # half an indicator: 1,393원 means something different on the way up.
+        movement = _series_movement(rows)
+        # STAT_NAME is the table, and several series share one table: 국고채 3년
+        # and 10년 both live in 시장금리(일별) and arrived as the same title.
+        parts = [str(row.get("STAT_NAME") or stat_code)]
+        for key in ("ITEM_NAME1", "ITEM_NAME2"):
+            item_name = str(row.get(key) or "").strip()
+            if item_name and item_name not in " ".join(parts):
+                parts.append(item_name)
+        name = " · ".join(parts)
         value = str(row.get("DATA_VALUE") or "-")
         unit = str(row.get("UNIT_NAME") or "").strip()
         period = str(row.get("TIME") or end)
+        reading = f"{value}{(' ' + unit) if unit else ''}"
         item = {
             "category": category,
             "title": name,
-            "summary": f"{period} 기준 {value}{(' ' + unit) if unit else ''}",
+            "summary": (
+                f"{period} 기준 {reading}"
+                + (f" · {movement['since_period']} 대비 {movement['change']}" if movement else "")
+            ),
             "symbols": [],
             "source": {
                 "name": "한국은행 ECOS",
@@ -103,150 +189,9 @@ class EcosClient(_JsonClient):
                 "base_currency": base_currency,
                 "quote_unit": quote_unit,
             }
+            if movement:
+                item["data"]["change_rate"] = movement["change_rate"]
         return item
-
-
-class DartClient(_JsonClient):
-    BASE_URL = "https://opendart.fss.or.kr/api/list.json"
-
-    def __init__(self, api_key: str) -> None:
-        if not api_key.strip():
-            raise OfficialDataError("DART_API_KEY가 필요합니다.")
-        self.api_key = api_key.strip()
-
-    def fetch_filings(
-        self,
-        corp_code: str,
-        symbol: str,
-        start: str,
-        end: str,
-    ) -> list[dict[str, Any]]:
-        query = urlencode(
-            {
-                "crtfc_key": self.api_key,
-                "corp_code": corp_code,
-                "bgn_de": start,
-                "end_de": end,
-                "page_count": 100,
-            }
-        )
-        payload = self._get_json(f"{self.BASE_URL}?{query}")
-        status = str(payload.get("status") or "")
-        if status == "013":
-            return []
-        if status != "000":
-            raise OfficialDataError(
-                f"OpenDART 오류 {status or '-'}: {payload.get('message') or '사유 없음'}"
-            )
-
-        items = []
-        for filing in payload.get("list") or []:
-            receipt = str(filing.get("rcept_no") or "")
-            receipt_date = _compact_date(str(filing.get("rcept_dt") or ""))
-            company = str(filing.get("corp_name") or symbol)
-            report = str(filing.get("report_nm") or "공시")
-            items.append(
-                {
-                    "category": "filing",
-                    "title": f"{company} {report}",
-                    "summary": f"금융감독원 전자공시 접수번호 {receipt}",
-                    "symbols": [symbol],
-                    "source": {
-                        "name": "금융감독원 OpenDART",
-                        "url": f"https://dart.fss.or.kr/dsaf001/main.do?rcpNo={receipt}",
-                        "published_at": receipt_date,
-                    },
-                }
-            )
-        return items
-
-
-class SecClient(_JsonClient):
-    BASE_URL = "https://data.sec.gov/submissions"
-
-    def __init__(
-        self,
-        user_agent: str,
-        *,
-        monotonic: Any = time.monotonic,
-        sleep: Any = time.sleep,
-    ) -> None:
-        if "@" not in user_agent or " " not in user_agent.strip():
-            raise OfficialDataError(
-                "SEC_USER_AGENT에는 프로젝트 또는 조직 이름과 연락 이메일이 필요합니다."
-            )
-        self.user_agent = user_agent.strip()
-        self._monotonic = monotonic
-        self._sleep = sleep
-        self._next_request_at = 0.0
-
-    def fetch_filings(
-        self,
-        cik: str,
-        symbol: str,
-        *,
-        forms: set[str] | None = None,
-    ) -> list[dict[str, Any]]:
-        self._wait_for_rate_limit()
-        normalized_cik = cik.zfill(10)
-        payload = self._get_json(
-            f"{self.BASE_URL}/CIK{normalized_cik}.json",
-            {"User-Agent": self.user_agent},
-        )
-        recent = payload.get("filings", {}).get("recent", {})
-        accessions = recent.get("accessionNumber") or []
-        filing_dates = recent.get("filingDate") or []
-        form_values = recent.get("form") or []
-        documents = recent.get("primaryDocument") or []
-        if not all(
-            isinstance(values, list)
-            for values in (accessions, filing_dates, form_values, documents)
-        ):
-            raise OfficialDataError("SEC submissions 응답 형식이 올바르지 않습니다.")
-
-        company = str(payload.get("name") or symbol)
-        items = []
-        for accession, filing_date, form, document in zip(
-            accessions, filing_dates, form_values, documents
-        ):
-            if forms and str(form) not in forms:
-                continue
-            accession = str(accession)
-            archive_cik = str(int(normalized_cik))
-            archive_accession = accession.replace("-", "")
-            items.append(
-                {
-                    "category": "filing",
-                    "title": f"{company} {form}",
-                    "summary": f"SEC EDGAR {form} filing ({filing_date})",
-                    "symbols": [symbol],
-                    "source": {
-                        "name": "U.S. SEC EDGAR",
-                        "url": (
-                            "https://www.sec.gov/Archives/edgar/data/"
-                            f"{archive_cik}/{archive_accession}/{document}"
-                        ),
-                        "published_at": f"{filing_date}T00:00:00+00:00",
-                    },
-                }
-            )
-        return items
-
-    def _wait_for_rate_limit(self) -> None:
-        now = self._monotonic()
-        wait_seconds = self._next_request_at - now
-        if wait_seconds > 0:
-            self._sleep(wait_seconds)
-            now = self._monotonic()
-        self._next_request_at = max(now, self._next_request_at) + 0.11
-
-
-def _compact_date(value: str) -> str:
-    try:
-        parsed = datetime.strptime(value, "%Y%m%d").replace(tzinfo=timezone.utc)
-    except ValueError as exc:
-        raise OfficialDataError(f"공시 접수일이 올바르지 않습니다: {value}") from exc
-    return parsed.isoformat()
 
 
 def collect_official_context(
@@ -272,94 +217,50 @@ def collect_official_context(
         configured = True
         client = EcosClient(os.getenv("ECOS_API_KEY", ""))
         for series in _object_list(ecos, "series"):
-            lookback = _positive_int(series.get("lookback_days", 7), "ecos.lookback_days")
-            start = (captured_at - timedelta(days=lookback)).strftime("%Y%m%d")
-            end = captured_at.strftime("%Y%m%d")
-            items.append(
-                client.fetch_latest(
-                    _required_string(series, "stat_code"),
-                    _required_string(series, "cycle"),
-                    _required_string(series, "item_code"),
-                    start,
-                    end,
-                    category=str(series.get("category") or "fx"),
-                    currency=(
-                        _required_string(series, "currency")
-                        if series.get("currency") is not None
-                        else None
-                    ),
-                    base_currency=str(series.get("base_currency") or "KRW"),
-                    quote_unit=_positive_int(
-                        series.get("quote_unit", 1), "ecos.quote_unit"
-                    ),
-                    now=captured_at,
-                )
+            cycle = _required_string(series, "cycle")
+            lookback = _positive_int(
+                series.get(
+                    "lookback_days",
+                    _ECOS_DEFAULT_LOOKBACK_DAYS.get(cycle.strip().upper(), 7),
+                ),
+                "ecos.lookback_days",
             )
-
-    dart = config.get("dart")
-    if isinstance(dart, dict) and dart.get("companies"):
-        configured = True
-        client = DartClient(os.getenv("DART_API_KEY", ""))
-        lookback = _positive_int(dart.get("lookback_days", 3), "dart.lookback_days")
-        start = (captured_at - timedelta(days=lookback)).strftime("%Y%m%d")
-        end = captured_at.strftime("%Y%m%d")
-        for company in _object_list(dart, "companies"):
-            symbol = _required_string(company, "symbol")
-            filings = client.fetch_filings(
-                _required_string(company, "corp_code"), symbol, start, end
-            )
-            items.extend(
-                filings
-                or [
-                    _no_filing_item(
-                        "금융감독원 OpenDART",
-                        symbol,
-                        f"{start}~{end} 조회 기간 내 새 공시 없음",
-                        "https://dart.fss.or.kr/",
-                        captured_at,
-                    )
-                ]
-            )
-
-    sec = config.get("sec")
-    if isinstance(sec, dict) and sec.get("companies"):
-        configured = True
-        client = SecClient(os.getenv("SEC_USER_AGENT", ""))
-        lookback = _positive_int(sec.get("lookback_days", 3), "sec.lookback_days")
-        cutoff = (captured_at - timedelta(days=lookback)).date().isoformat()
-        max_items = _positive_int(sec.get("max_items_per_company", 20), "sec.max_items_per_company")
-        companies = _object_list(sec, "companies")
-        for company in companies:
-            raw_forms = company.get("forms", ["8-K", "10-Q", "10-K", "6-K", "20-F"])
-            if not isinstance(raw_forms, list) or any(
-                not isinstance(value, str) or not value for value in raw_forms
-            ):
-                raise OfficialDataError("sec.companies.forms는 문자열 배열이어야 합니다.")
-            filings = client.fetch_filings(
-                _required_string(company, "cik"),
-                _required_string(company, "symbol"),
-                forms=set(raw_forms),
-            )
-            recent = [
-                item
-                for item in filings
-                if str(item.get("source", {}).get("published_at", ""))[:10] >= cutoff
-            ]
-            items.extend(
-                recent[:max_items]
-                or [
-                    _no_filing_item(
-                        "U.S. SEC EDGAR",
-                        _required_string(company, "symbol"),
-                        f"최근 {lookback}일 내 지정 양식 공시 없음",
-                        (
-                            "https://data.sec.gov/submissions/"
-                            f"CIK{_required_string(company, 'cik').zfill(10)}.json"
+            start = _ecos_period(captured_at - timedelta(days=lookback), cycle)
+            end = _ecos_period(captured_at, cycle)
+            category = str(series.get("category") or "fx")
+            try:
+                items.append(
+                    client.fetch_latest(
+                        _required_string(series, "stat_code"),
+                        cycle,
+                        _required_string(series, "item_code"),
+                        start,
+                        end,
+                        item_code2=(
+                            _required_string(series, "item_code2")
+                            if series.get("item_code2") is not None
+                            else None
                         ),
-                        captured_at,
+                        category=category,
+                        currency=(
+                            _required_string(series, "currency")
+                            if series.get("currency") is not None
+                            else None
+                        ),
+                        base_currency=str(series.get("base_currency") or "KRW"),
+                        quote_unit=_positive_int(
+                            series.get("quote_unit", 1), "ecos.quote_unit"
+                        ),
+                        now=captured_at,
                     )
-                ]
-            )
+                )
+            except OfficialDataError:
+                # An exchange rate is load-bearing: order quantities are computed
+                # from it, so a broken one has to stop the run. Everything else
+                # is context for the model, and one mistyped statistic code must
+                # not take the exchange rate down with it.
+                if category == "fx":
+                    raise
 
     if not configured:
         raise OfficialDataError("공식 데이터 설정에 수집할 시계열이나 회사가 없습니다.")
@@ -388,23 +289,3 @@ def _positive_int(value: Any, field: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise OfficialDataError(f"{field} 값은 1 이상의 정수여야 합니다.")
     return value
-
-
-def _no_filing_item(
-    source_name: str,
-    symbol: str,
-    summary: str,
-    url: str,
-    captured_at: datetime,
-) -> dict[str, Any]:
-    return {
-        "category": "filing",
-        "title": f"{symbol} 공식 공시 확인",
-        "summary": summary,
-        "symbols": [symbol],
-        "source": {
-            "name": source_name,
-            "url": url,
-            "published_at": captured_at.isoformat(),
-        },
-    }

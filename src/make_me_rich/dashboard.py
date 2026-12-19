@@ -10,28 +10,71 @@ from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Event, Lock, Thread
+from typing import Any
 from urllib.parse import parse_qs, urlparse
 
-from make_me_rich.account_sync import collect_account_snapshot
-from make_me_rich.automation import (
-    AutomationPolicyError,
-    AutomationSettings,
-    write_automation_settings,
+from make_me_rich.account_sync import (
+    collect_account_snapshot,
+    enrich_snapshot_valuation,
 )
 from make_me_rich.config import ConfigError, KisSettings
 from make_me_rich.execution import (
     build_order_draft,
     build_order_risk_plan,
-    refresh_order_draft_funding,
 )
 from make_me_rich.kis import KisApiError, KisClient
-from make_me_rich.market_data import add_fx_valuation, add_market_context
+from make_me_rich.market_data import (
+    add_fx_valuation,
+    add_market_context,
+    carry_price_trend,
+)
+from make_me_rich.order_cleanup import cancel_active_orders
+from make_me_rich.order_submission import submit_ready_orders
 from make_me_rich.reconciliation import reconcile_paper_orders
 from make_me_rich.risk import RiskEngine, RiskPolicy, build_proposal_risk_plan
 from make_me_rich.storage import SnapshotStore
 
 
 WEB_ROOT = Path(__file__).parent / "web"
+#: Assets served with a content fingerprint, keyed by request path.
+FINGERPRINTED_ASSETS = {
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/styles.css": ("styles.css", "text/css; charset=utf-8"),
+}
+_asset_fingerprints: dict[str, tuple[int, str]] = {}
+_asset_fingerprint_lock = Lock()
+
+
+def asset_fingerprint(filename: str) -> str:
+    """Short content hash for a web asset, recomputed when the file changes.
+
+    Fingerprinting the URL is what makes a long cache lifetime safe: editing an
+    asset changes its hash, so the browser requests a URL it has never seen
+    instead of replaying a stale copy. Hashing is memoized against the file's
+    modification time so a page load does not re-read every asset.
+    """
+    path = WEB_ROOT / filename
+    modified_at = path.stat().st_mtime_ns
+    with _asset_fingerprint_lock:
+        cached = _asset_fingerprints.get(filename)
+        if cached and cached[0] == modified_at:
+            return cached[1]
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+    with _asset_fingerprint_lock:
+        _asset_fingerprints[filename] = (modified_at, digest)
+    return digest
+
+
+def render_index_document() -> bytes:
+    """The dashboard page with each asset reference pinned to its content hash."""
+    html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
+    for request_path, (filename, _) in FINGERPRINTED_ASSETS.items():
+        html = html.replace(
+            f'"{request_path}"', f'"{request_path}?v={asset_fingerprint(filename)}"'
+        )
+    return html.encode("utf-8")
+
+
 APPROVAL_SNAPSHOT_MAX_AGE_MINUTES = 30
 STALE_OPERATION_MAX_AGE_MINUTES = 30
 
@@ -77,14 +120,12 @@ class DashboardServer(ThreadingHTTPServer):
         self,
         address: tuple[str, int],
         store: SnapshotStore,
-        schedule_config: Path,
         risk_policy: Path,
         env_file: Path,
         shadow_runner: Callable[[str, Event], None],
     ) -> None:
         super().__init__(address, DashboardHandler)
         self.store = store
-        self.schedule_config = schedule_config
         self.risk_policy = risk_policy
         self.env_file = env_file
         self.shadow_runner = shadow_runner
@@ -129,36 +170,31 @@ class DashboardServer(ThreadingHTTPServer):
 
     def cancel_shadow_run(self) -> bool:
         with self._shadow_lock:
-            if not self._shadow_active or self._shadow_cancel_event is None:
+            if self._shadow_active and self._shadow_cancel_event is not None:
+                # A live run stops by asking its own thread to unwind, which is
+                # what writes the row. Ending the row from here instead would
+                # leave that thread spending KIS calls on a plan the page has
+                # already been told was canceled.
+                self._shadow_cancel_event.set()
+                return True
+            # No thread owns the run the page is showing, so the process that
+            # started it died mid-stage. `latest_operation` sorts a running
+            # shadow-run ahead of everything else, so that row stays on screen
+            # for good, and the only control it offers is this one. Nothing is
+            # left to interrupt - just close the row it is stuck on.
+            operation = self.store.latest_operation()
+            if (
+                not operation
+                or operation.get("command") != "shadow-run"
+                or operation.get("status") != "running"
+            ):
                 return False
-            self._shadow_cancel_event.set()
+            self.store.cancel_operation(int(operation["id"]))
             return True
 
     def is_shadow_active(self) -> bool:
         with self._shadow_lock:
             return self._shadow_active
-
-    def run_shadow_sync(self) -> None:
-        with self._shadow_lock:
-            if self._shadow_active:
-                raise RuntimeError("An order plan is already being prepared.")
-            self._shadow_active = True
-            cancel_event = Event()
-            self._shadow_cancel_event = cancel_event
-        try:
-            self.shadow_runner("", cancel_event)
-        finally:
-            with self._shadow_lock:
-                self._shadow_active = False
-                self._shadow_cancel_event = None
-
-    def approve_latest_analysis(self) -> dict[str, object]:
-        analysis = self.store.latest_analysis()
-        if not analysis:
-            raise ValueError("자동 승인할 최신 분석이 없습니다.")
-        handler = DashboardHandler.__new__(DashboardHandler)
-        handler.server = self
-        return handler._approve_portfolio_change(int(analysis["id"]))
 
     def _run_shadow(
         self,
@@ -180,15 +216,25 @@ class DashboardServer(ThreadingHTTPServer):
 class DashboardHandler(BaseHTTPRequestHandler):
     server: DashboardServer
 
+    @staticmethod
+    def _limit_param(query: str, default: int) -> int:
+        """Read the `limit` query parameter, falling back to `default`.
+
+        A missing, blank, or non-numeric value yields `default`, matching the
+        behavior every list endpoint relied on before this was shared.
+        """
+        values = parse_qs(query).get("limit")
+        if not values:
+            return default
+        try:
+            return int(values[0])
+        except ValueError:
+            return default
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path == "/api/health":
             self._send_json(self.server.store.health())
-            return
-        if parsed.path == "/api/schedule":
-            status = self._automation_schedule_payload()
-            status["runtime"] = self.server.store.scheduler_status()
-            self._send_json(status)
             return
         if parsed.path == "/api/risk/latest":
             self._send_json(self.server.store.latest_risk_evaluation())
@@ -199,27 +245,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/approvals/latest":
             self._send_json(self.server.store.latest_approval())
             return
-        if parsed.path == "/api/order-plans/latest":
-            self._send_json(self._latest_order_plan_payload())
-            return
         if parsed.path == "/api/portfolio-plans":
-            query = parse_qs(parsed.query)
-            try:
-                limit = int(query.get("limit", ["20"])[0])
-            except ValueError:
-                limit = 20
-            self._send_json(self._portfolio_plan_options_payload(limit))
+            self._send_json(
+                self._portfolio_plan_options_payload(
+                    self._limit_param(parsed.query, 20)
+                )
+            )
             return
         if parsed.path == "/api/execution-approvals/latest":
             self._send_json(self.server.store.latest_execution_approval())
             return
         if parsed.path == "/api/orders":
-            query = parse_qs(parsed.query)
-            try:
-                limit = int(query.get("limit", ["50"])[0])
-            except ValueError:
-                limit = 50
-            self._send_json(self.server.store.order_history(limit))
+            self._send_json(
+                self.server.store.order_history(self._limit_param(parsed.query, 50))
+            )
             return
         if parsed.path == "/api/order-control":
             self._send_json(self.server.store.order_submission_control())
@@ -231,52 +270,60 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send_json(self.server.store.latest_operation())
             return
         if parsed.path == "/api/operations":
-            query = parse_qs(parsed.query)
-            try:
-                limit = int(query.get("limit", ["20"])[0])
-            except ValueError:
-                limit = 20
-            self._send_json(self.server.store.operation_history(limit))
+            self._send_json(
+                self.server.store.operation_history(
+                    self._limit_param(parsed.query, 20)
+                )
+            )
             return
         if parsed.path == "/api/snapshots/latest":
             self._send_json(self.server.store.latest())
             return
         if parsed.path == "/api/snapshots":
-            values = parse_qs(parsed.query).get("limit", ["20"])
-            try:
-                limit = int(values[0])
-            except ValueError:
-                limit = 20
-            self._send_json(self.server.store.history(limit))
+            self._send_json(
+                self.server.store.history(self._limit_param(parsed.query, 20))
+            )
             return
         if parsed.path == "/api/analyses/latest":
             self._send_json(self.server.store.latest_analysis())
             return
         if parsed.path == "/api/analyses":
-            query = parse_qs(parsed.query)
-            try:
-                limit = int(query.get("limit", ["20"])[0])
-            except ValueError:
-                limit = 20
-            self._send_json(self.server.store.analysis_history(limit))
+            self._send_json(
+                self.server.store.analysis_history(
+                    self._limit_param(parsed.query, 20)
+                )
+            )
             return
         if parsed.path == "/api/audit":
-            query = parse_qs(parsed.query)
-            try:
-                limit = int(query.get("limit", ["50"])[0])
-            except ValueError:
-                limit = 50
-            self._send_json(self.server.store.audit_history(limit))
+            self._send_json(
+                self.server.store.audit_history(self._limit_param(parsed.query, 50))
+            )
             return
-        static_files = {
-            "/": ("index.html", "text/html; charset=utf-8"),
-            "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-            "/styles.css": ("styles.css", "text/css; charset=utf-8"),
-        }
-        static_file = static_files.get(parsed.path)
-        if static_file:
-            filename, content_type = static_file
-            self._send_bytes((WEB_ROOT / filename).read_bytes(), content_type)
+        if parsed.path == "/":
+            # Revalidate every load so a rebuilt page is never missed; the page
+            # itself carries the fingerprints that let the assets be cached.
+            self._send_bytes(
+                render_index_document(),
+                "text/html; charset=utf-8",
+                cache_control="no-cache",
+            )
+            return
+        asset = FINGERPRINTED_ASSETS.get(parsed.path)
+        if asset:
+            filename, content_type = asset
+            fingerprinted = parse_qs(parsed.query).get("v")
+            self._send_bytes(
+                (WEB_ROOT / filename).read_bytes(),
+                content_type,
+                # Only a fingerprinted URL may be cached: its content cannot
+                # change without the URL changing too. A bare path might be
+                # anything later, so it must be revalidated.
+                cache_control=(
+                    "public, max-age=31536000, immutable"
+                    if fingerprinted
+                    else "no-cache"
+                ),
+            )
             return
         self.send_error(404)
 
@@ -284,14 +331,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         if parsed.path not in {
             "/api/order-control",
+            "/api/orders/cancel",
             "/api/orders/reconcile",
+            "/api/orders/submit",
             "/api/order-plans/preview",
             "/api/account/sync",
             "/api/operations/shadow-run",
             "/api/operations/shadow-run/cancel",
             "/api/portfolio-changes/approve",
             "/api/risk-policy",
-            "/api/schedule",
         }:
             self.send_error(404)
             return
@@ -326,7 +374,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     raise ValueError("AI 요청사항은 600자 이내의 문장으로 입력해 주세요.")
                 if not self.server.start_shadow_run(user_request.strip()):
                     self._send_json(
-                        {"error": "이미 자동 운용 작업이 실행 중입니다."},
+                        {"error": "이미 계획을 만들고 있습니다."},
                         status=409,
                     )
                     return
@@ -348,10 +396,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 result = self._sync_account()
             elif parsed.path == "/api/risk-policy":
                 result = self._update_risk_policy(payload)
-            elif parsed.path == "/api/schedule":
-                result = self._update_automation_schedule(payload)
             elif parsed.path == "/api/orders/reconcile":
                 result = self._reconcile_orders()
+            elif parsed.path == "/api/orders/cancel":
+                result = self._cancel_orders(payload.get("order_ids"))
+            elif parsed.path == "/api/orders/submit":
+                result = self._submit_ready_orders()
             elif parsed.path == "/api/order-control":
                 enabled = payload.get("orders_enabled")
                 if not isinstance(enabled, bool):
@@ -362,7 +412,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
             json.JSONDecodeError,
             ValueError,
             ConfigError,
-            AutomationPolicyError,
             KisApiError,
         ) as exc:
             self._send_json({"error": str(exc)}, status=400)
@@ -393,8 +442,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
             order_plan["id"]
         )
         execution_created = False
-        if order_plan["status"] == "AWAITING_FX":
-            order_plan = self._refresh_order_plan_funding(order_plan, approval)
         if order_plan["status"] == "DRAFT" and not execution_approval:
             execution_approval = self._approve_order_execution(order_plan["id"])
             execution_created = True
@@ -412,6 +459,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     ) -> list[dict[str, object]]:
         safe_limit = max(1, min(limit, 100))
         latest_risk = self.server.store.latest_risk_evaluation()
+        latest_snapshot = self.server.store.latest()
         active_order_plan_ids = self.server.store.active_order_plan_ids()
         completed_plan_analysis_ids = (
             self.server.store.completed_plan_analysis_ids()
@@ -437,26 +485,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if order_plan
                 else None
             )
-            if (
-                execution_approval
-                and order_plan["id"] not in active_order_plan_ids
-            ):
-                continue
             reference_snapshot = self.server.store.get_snapshot(
                 analysis["snapshot_id"]
             )
-            reusable_waiting_plan = (
-                order_plan and order_plan.get("status") == "AWAITING_FX"
+            unapprovable_reason = self._unapprovable_reason(
+                order_plan,
+                execution_approval,
+                active_order_plan_ids,
+                reference_snapshot,
+                latest_snapshot,
             )
-            if (
-                not execution_approval
-                and not reusable_waiting_plan
-                and (
-                    order_plan and order_plan.get("status") == "BLOCKED"
-                    or not self._snapshot_is_recent(reference_snapshot)
-                )
-            ):
-                continue
             if approval:
                 risk = self.server.store.get_risk_evaluation(
                     approval["risk_evaluation_id"]
@@ -475,9 +513,95 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "proposal_approval": approval,
                     "order_plan": order_plan,
                     "execution_approval": execution_approval,
+                    "approvable": unapprovable_reason is None,
+                    "unapprovable_reason": unapprovable_reason,
+                    "positions": self._plan_position_summary(
+                        reference_snapshot, proposal
+                    ),
                 }
             )
         return options
+
+    @staticmethod
+    def _plan_position_summary(
+        snapshot: dict[str, object] | None, proposal: dict[str, object]
+    ) -> list[dict[str, object]]:
+        """Just enough of the account a plan was built on to price it.
+
+        The page shows what reaching each target costs, which is a distance from
+        the holdings the plan was built against - not from the newest snapshot,
+        whose holdings may already differ, and which is why every plan but the
+        very newest showed its targets with no money attached. Whole snapshots
+        for twenty plans are a third of a megabyte per poll, so only the rows
+        the proposal names or the account actually holds travel, and only the
+        three fields that go into the arithmetic.
+        """
+        named = {
+            str(allocation.get("symbol") or "")
+            for allocation in proposal.get("allocations") or []
+        }
+        summary: list[dict[str, object]] = []
+        for position in (snapshot or {}).get("positions") or []:
+            symbol = str(position.get("pdno") or "")
+            try:
+                held = float(position.get("hldg_qty") or 0)
+            except (TypeError, ValueError):
+                held = 0.0
+            if not symbol or (held == 0 and symbol not in named):
+                continue
+            market_data = position.get("market_data") or {}
+            summary.append(
+                {
+                    "pdno": symbol,
+                    "prdt_name": position.get("prdt_name"),
+                    "hldg_qty": position.get("hldg_qty"),
+                    "market_data": {
+                        "base_price": market_data.get("base_price"),
+                        "price": market_data.get("price"),
+                    },
+                }
+            )
+        return summary
+
+    @staticmethod
+    def _unapprovable_reason(
+        order_plan: dict[str, object] | None,
+        execution_approval: dict[str, object] | None,
+        active_order_plan_ids: set[int],
+        reference_snapshot: dict[str, object] | None,
+        latest_snapshot: dict[str, object] | None,
+    ) -> str | None:
+        """Why this plan can no longer be approved, or None while it still can.
+
+        Each of these used to drop the plan from the list instead. That left the
+        page announcing a finished run with nothing to show for it, and no way
+        at all to look back at an order set that had already been approved and
+        filled - the approval itself became invisible the moment it settled.
+
+        The account rule is asked of the approval path rather than restated, so
+        the list cannot promise an approval the server will refuse - or refuse
+        one it would have taken, which is what the page did on its own: it
+        required the plan's snapshot to still be the newest one, while a first
+        approval happily rebuilds the draft against a newer one.
+        """
+        if execution_approval:
+            if order_plan and int(order_plan["id"]) in active_order_plan_ids:
+                return None
+            return "이미 승인해 실행이 끝난 계획입니다."
+        if order_plan and order_plan.get("status") == "BLOCKED":
+            return "리스크 검사에서 차단된 계획입니다."
+        try:
+            if order_plan:
+                DashboardHandler._ensure_account_state_current(
+                    reference_snapshot, latest_snapshot, "계획"
+                )
+            else:
+                DashboardHandler._planning_snapshot_for_latest_account(
+                    reference_snapshot, latest_snapshot
+                )
+        except ValueError as exc:
+            return str(exc)
+        return None
 
     @staticmethod
     def _non_replaceable_order_count(control: dict[str, object]) -> int:
@@ -488,52 +612,43 @@ class DashboardHandler(BaseHTTPRequestHandler):
             control.get("open_order_count", control.get("unresolved_order_count", 0))
         )
 
-    def _latest_order_plan_payload(self) -> dict[str, object] | None:
-        order_plan = self.server.store.latest_order_plan()
-        if not order_plan:
-            return None
-        if self.server.store.execution_approval_for_plan(order_plan["id"]):
-            return order_plan
-        approval = self.server.store.get_approval(order_plan["approval_id"])
-        snapshot = self.server.store.get_snapshot(order_plan["snapshot_id"])
-        if not approval or not snapshot:
-            return order_plan
-        recalculated = build_order_draft(snapshot, approval)
-        if recalculated["status"] == "BLOCKED":
-            return {
-                **order_plan,
-                "status": "BLOCKED",
-                "plan": recalculated,
-                "revalidated": True,
-            }
-        stored_orders = order_plan.get("plan", {}).get("orders") or []
-        if (
-            self._order_quantity_signature(recalculated.get("orders") or [])
-            != self._order_quantity_signature(stored_orders)
-            or not self._stored_price_ranges_match_proposal(stored_orders, approval)
-        ):
-            message = (
-                "목표 포트폴리오와 저장된 주문 준비안이 일치하지 않습니다. "
-                "새 계획을 생성해 주세요."
-            )
-            return {
-                **order_plan,
-                "status": "BLOCKED",
-                "plan": {
-                    **order_plan.get("plan", {}),
-                    "status": "BLOCKED",
-                    "orders": [],
-                    "blockers": [message],
-                },
-                "revalidated": True,
-            }
-        refreshed = refresh_order_draft_funding(order_plan.get("plan", {}), snapshot)
-        return {
-            **order_plan,
-            "status": refreshed["status"],
-            "plan": refreshed,
-            "revalidated": True,
-        }
+    def _submit_ready_orders(self) -> dict[str, object]:
+        """Push already-approved orders to the broker now.
+
+        The background monitor would pick them up on its own within one poll
+        interval; running it on demand removes the silent gap right after the
+        user approves. Every guard still applies — this is non-strict, so a
+        closed market or a paused order switch reports a skip rather than
+        raising, and no order is submitted that the monitor would not submit.
+        """
+        settings = KisSettings.from_env(self.server.env_file)
+        return submit_ready_orders(
+            self.server.store, KisClient(settings), settings.environment
+        )
+
+    def _cancel_orders(self, order_ids: object) -> dict[str, object]:
+        """Cancel in-flight orders on user request.
+
+        `order_ids` may be omitted to cancel everything still in flight, or a
+        list of ids to cancel a specific subset.
+        """
+        if order_ids is None:
+            selected = None
+        elif isinstance(order_ids, list) and order_ids:
+            selected = []
+            for order_id in order_ids:
+                if isinstance(order_id, bool) or not isinstance(order_id, int):
+                    raise ValueError("order_ids는 정수 목록이어야 합니다.")
+                selected.append(order_id)
+        else:
+            raise ValueError("order_ids는 비어 있지 않은 정수 목록이어야 합니다.")
+        settings = KisSettings.from_env(self.server.env_file)
+        return cancel_active_orders(
+            self.server.store,
+            KisClient(settings),
+            settings.environment,
+            selected,
+        )
 
     def _reconcile_orders(self) -> dict[str, object]:
         settings = KisSettings.from_env(self.server.env_file)
@@ -545,52 +660,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _sync_account(self) -> dict[str, object]:
         settings = KisSettings.from_env(self.server.env_file)
-        balance = collect_account_snapshot(KisClient(settings), settings.environment)
+        client = KisClient(settings)
+        balance = collect_account_snapshot(client, settings.environment)
+        self._enrich_snapshot_valuation(client, balance)
         snapshot_id = self.server.store.save_balance(balance, settings.environment)
         snapshot = self.server.store.latest()
         if not snapshot or snapshot["id"] != snapshot_id:
             raise KisApiError("저장한 계좌 스냅샷을 읽을 수 없습니다.")
         return snapshot
 
-    def _automation_schedule_payload(self) -> dict[str, object]:
-        settings = AutomationSettings.from_toml(self.server.schedule_config)
-        last_operation = self.server.store.latest_operation_for_command("automated-run")
-        last_run_at = (
-            datetime.fromisoformat(str(last_operation["started_at"]))
-            if isinstance(last_operation, dict) and last_operation.get("started_at")
-            else None
+    def _enrich_snapshot_valuation(
+        self, client: KisClient, balance: dict[str, Any]
+    ) -> None:
+        stored_context = self.server.store.latest_research_context()
+        enrich_snapshot_valuation(
+            client,
+            balance,
+            stored_context.get("content") if isinstance(stored_context, dict) else None,
         )
-        next_run = settings.next_run_at(last_run_at)
-        return {
-            "enabled": settings.enabled,
-            "interval_value": settings.interval_value,
-            "interval_unit": settings.interval_unit,
-            "model_provider": settings.model_provider,
-            "provider_policy": settings.policy,
-            "next_run_at": next_run.isoformat() if next_run else None,
-        }
-
-    def _update_automation_schedule(self, payload: dict[str, object]) -> dict[str, object]:
-        enabled = payload.get("enabled", False)
-        value = payload.get("interval_value")
-        unit = payload.get("interval_unit", "hours")
-        if not isinstance(enabled, bool):
-            raise ValueError("자동 운용 사용 여부가 올바르지 않습니다.")
-        if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
-            raise ValueError("자동 운용 주기는 정수여야 합니다.")
-        if not isinstance(unit, str):
-            raise ValueError("자동 운용 주기 단위가 올바르지 않습니다.")
-        current = AutomationSettings.from_toml(self.server.schedule_config)
-        write_automation_settings(
-            self.server.schedule_config,
-            AutomationSettings(
-                enabled=enabled,
-                interval_value=value,
-                interval_unit=unit,
-                model_provider=current.model_provider,
-            ),
-        )
-        return self._automation_schedule_payload()
 
     def _risk_policy_payload(self) -> dict[str, object]:
         policy = RiskPolicy.from_toml(self.server.risk_policy)
@@ -614,21 +701,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 {"label": "주문 환경", "value": "KIS 모의투자만"},
                 {"label": "주문 방식", "value": "지정가, 정수 수량"},
                 {
-                    "label": "자동 주문 시장",
-                    "value": "KRX, NASDAQ, NYSE, AMEX",
-                },
-                {
-                    "label": "환전",
+                    "label": "주문 가능 시장",
                     "value": (
-                        "모의계좌는 KIS 가상 주문자금 자동 적용, "
-                        "실계좌는 통합·환전 후 주문가능금액 확인"
+                        "KRX만. 해외 종목은 설정 파일에 적어도 거부하며, "
+                        "해외 노출은 KRX 상장 해외 지수·채권 ETF로 담습니다"
                     ),
                 },
                 {
-                    "label": "승인 계좌정보",
-                    "value": f"{APPROVAL_SNAPSHOT_MAX_AGE_MINUTES}분 이내, 구성 동일",
+                    "label": "결제 통화",
+                    "value": "원화 예수금. 환전하지 않습니다",
                 },
-                {"label": "제출 시간", "value": "시장별 평일 정규장"},
+                {
+                    "label": "승인 계좌정보",
+                    "value": f"{APPROVAL_SNAPSHOT_MAX_AGE_MINUTES}분 이내, 보유 종목 동일",
+                },
+                {"label": "제출 시간", "value": "국내 정규장 평일 09:00~15:30"},
                 {
                     "label": "계획 교체",
                     "value": (
@@ -774,39 +861,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             snapshot,
             {"analysis_id": analysis_id, "proposal": proposal},
         )
-        draft = self._refresh_draft_broker_funding(draft, snapshot)
         return draft, snapshot, plan, risk, proposal
-
-    def _refresh_draft_broker_funding(
-        self,
-        draft: dict[str, object],
-        snapshot: dict[str, object],
-    ) -> dict[str, object]:
-        overseas_buys = [
-            order
-            for order in draft.get("orders") or []
-            if order.get("side") == "BUY"
-            and str(order.get("currency") or "KRW").upper() != "KRW"
-        ]
-        if not overseas_buys:
-            return draft
-
-        settings = KisSettings.from_env(self.server.env_file)
-        snapshot_environment = str(snapshot.get("environment") or "")
-        if snapshot_environment and snapshot_environment != settings.environment:
-            raise ValueError(
-                "계좌 스냅샷과 현재 KIS 환경이 달라 해외 주문가능금액을 확인할 수 없습니다."
-            )
-        client = KisClient(settings)
-        checks = [
-            client.get_overseas_buying_power(
-                str(order.get("market") or ""),
-                str(order.get("symbol") or ""),
-                str(order.get("limit_price") or ""),
-            )
-            for order in overseas_buys
-        ]
-        return refresh_order_draft_funding(draft, snapshot, checks)
 
     def _refresh_reused_proposal_market_data(
         self,
@@ -830,7 +885,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not selected:
             return
         settings = KisSettings.from_env(self.server.env_file)
+        # Refreshing a quote replaces market_data wholesale; the daily trend the
+        # planning run collected is still valid and must survive it.
+        previous = [position.get("market_data") for position in selected]
         add_market_context(KisClient(settings), selected)
+        for earlier, position in zip(previous, selected):
+            carry_price_trend(earlier, position.get("market_data"))
         stored_context = self.server.store.latest_research_context()
         add_fx_valuation(
             selected,
@@ -886,13 +946,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 for item in RiskEngine(policy).evaluate(risk_plan)
             ]
             blockers.extend(item["message"] for item in violations)
-        status = (
-            "BLOCKED"
-            if blockers
-            else "AWAITING_FX"
-            if draft.get("requires_foreign_exchange")
-            else "DRAFT"
-        )
+        status = "BLOCKED" if blockers else "DRAFT"
         return {
             "id": None,
             "approval_id": None,
@@ -917,37 +971,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
         )
         self._save_order_plan_risk(order_plan, plan, snapshot)
         return approval
-
-    def _refresh_order_plan_funding(
-        self,
-        order_plan: dict[str, object],
-        approval: dict[str, object],
-    ) -> dict[str, object]:
-        reference = self.server.store.get_snapshot(order_plan["snapshot_id"])
-        latest = self.server.store.latest()
-        if not reference or not latest:
-            raise ValueError("환전 확인에 필요한 계좌 스냅샷이 없습니다.")
-        self._ensure_snapshot_recent(latest)
-        if (
-            reference.get("environment") != latest.get("environment")
-            or self._holdings_signature(reference) != self._holdings_signature(latest)
-        ):
-            raise ValueError(
-                "계획 생성 이후 보유 종목이 변경되었습니다. 새 분석이 필요합니다."
-            )
-        refreshed_draft = refresh_order_draft_funding(
-            order_plan.get("plan", {}), latest
-        )
-        refreshed_plan = self.server.store.update_order_plan(
-            order_plan["id"], latest["id"], refreshed_draft
-        )
-        proposal_risk = self.server.store.get_risk_evaluation(
-            approval["risk_evaluation_id"]
-        )
-        if not proposal_risk:
-            raise ValueError("저장된 제안 리스크 검사를 찾을 수 없습니다.")
-        self._save_order_plan_risk(refreshed_plan, proposal_risk["plan"], latest)
-        return refreshed_plan
 
     def _save_order_plan_risk(
         self,
@@ -1098,6 +1121,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
         latest: dict[str, object] | None,
         subject: str,
     ) -> None:
+        """Whether stored order quantities may still be approved as they are.
+
+        The strict rule, for resuming an approval that stopped half way: those
+        quantities were sized from this snapshot's 평가금액, so a moved
+        valuation really does invalidate them. A first approval is different -
+        it rebuilds the draft against the newer snapshot - and asks
+        `_planning_snapshot_for_latest_account` instead.
+
+        Both refusals used to arrive as "계좌 구성이 변경되었습니다", which named
+        the one thing that had not changed.
+        """
         if not reference or not latest:
             raise ValueError("계좌 스냅샷을 확인할 수 없습니다.")
         now = datetime.now(timezone.utc)
@@ -1110,11 +1144,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "계좌 정보가 오래되어 안전하게 승인할 수 없어요. "
                     "최신 잔고를 확인한 뒤 새 주문 계획을 만들어 주세요."
                 )
+        if (
+            reference.get("environment") != latest.get("environment")
+            or DashboardHandler._holdings_signature(reference)
+            != DashboardHandler._holdings_signature(latest)
+        ):
+            raise ValueError(
+                f"{subject} 생성 이후 보유 종목이 변경되었습니다. 새 분석이 필요합니다."
+            )
         if DashboardHandler._account_state_signature(
             reference
         ) != DashboardHandler._account_state_signature(latest):
             raise ValueError(
-                f"{subject} 생성 이후 계좌 구성이 변경되었습니다. 새 분석이 필요합니다."
+                f"{subject} 생성 이후 계좌 평가금액이 달라졌습니다. "
+                "저장된 수량은 그때의 평가금액으로 계산한 것이라 "
+                "새 계획을 생성해야 합니다."
             )
 
     @staticmethod
@@ -1178,11 +1222,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self._send_bytes(data, "application/json; charset=utf-8", status=status)
 
-    def _send_bytes(self, data: bytes, content_type: str, *, status: int = 200) -> None:
+    def _send_bytes(
+        self,
+        data: bytes,
+        content_type: str,
+        *,
+        status: int = 200,
+        cache_control: str = "no-store",
+    ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        # Account and order payloads stay uncached by default; only the static
+        # assets opt into a lifetime, and only when their URL is fingerprinted.
+        self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'self'")
         self.end_headers()
@@ -1192,40 +1245,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return
 
 
-def serve_dashboard(
-    database: Path,
-    host: str = "127.0.0.1",
-    port: int = 8000,
-    schedule_config: Path = Path("config/schedule.toml"),
-    risk_policy: Path = Path("config/risk-policy.example.toml"),
-    env_file: Path = Path(".env"),
-    *,
-    shadow_runner: Callable[[str, Event], None],
-) -> None:
-    server = create_dashboard_server(
-        database,
-        host,
-        port,
-        schedule_config,
-        risk_policy,
-        env_file,
-        shadow_runner=shadow_runner,
-    )
-    print(f"관리 페이지: http://{host}:{port}")
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
-
-
 def create_dashboard_server(
     database: Path,
     host: str = "127.0.0.1",
     port: int = 8000,
-    schedule_config: Path = Path("config/schedule.toml"),
-    risk_policy: Path = Path("config/risk-policy.example.toml"),
+    risk_policy: Path = Path("config/risk-policy.toml"),
     env_file: Path = Path(".env"),
     *,
     shadow_runner: Callable[[str, Event], None],
@@ -1233,5 +1257,5 @@ def create_dashboard_server(
     store = SnapshotStore(database)
     store.initialize()
     return DashboardServer(
-        (host, port), store, schedule_config, risk_policy, env_file, shadow_runner
+        (host, port), store, risk_policy, env_file, shadow_runner
     )

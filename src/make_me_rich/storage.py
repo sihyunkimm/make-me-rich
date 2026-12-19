@@ -40,37 +40,18 @@ class SnapshotStore:
                 )
                 """
             )
-            snapshot_columns = {
-                row["name"]
-                for row in connection.execute(
-                    "PRAGMA table_info(account_snapshots)"
-                ).fetchall()
-            }
-            if "overseas_evaluation_amount" not in snapshot_columns:
-                connection.execute(
-                    "ALTER TABLE account_snapshots ADD COLUMN "
-                    "overseas_evaluation_amount TEXT NOT NULL DEFAULT '0'"
-                )
-            if "overseas_profit_loss" not in snapshot_columns:
-                connection.execute(
-                    "ALTER TABLE account_snapshots ADD COLUMN "
-                    "overseas_profit_loss TEXT NOT NULL DEFAULT '0'"
-                )
-            details_added = "overseas_details_json" not in snapshot_columns
-            if details_added:
-                connection.execute(
-                    "ALTER TABLE account_snapshots ADD COLUMN overseas_details_json TEXT"
-                )
-            if "overseas_reported_total_amount" not in snapshot_columns:
-                connection.execute(
-                    "ALTER TABLE account_snapshots ADD COLUMN "
-                    "overseas_reported_total_amount TEXT NOT NULL DEFAULT '0'"
-                )
-            if "cash_evaluation_amount" not in snapshot_columns:
-                connection.execute(
-                    "ALTER TABLE account_snapshots ADD COLUMN cash_evaluation_amount TEXT"
-                )
-            if details_added:
+            added_snapshot_columns = self._add_missing_columns(
+                connection,
+                "account_snapshots",
+                (
+                    ("overseas_evaluation_amount", "TEXT NOT NULL DEFAULT '0'"),
+                    ("overseas_profit_loss", "TEXT NOT NULL DEFAULT '0'"),
+                    ("overseas_details_json", "TEXT"),
+                    ("overseas_reported_total_amount", "TEXT NOT NULL DEFAULT '0'"),
+                    ("cash_evaluation_amount", "TEXT"),
+                ),
+            )
+            if "overseas_details_json" in added_snapshot_columns:
                 connection.execute(
                     "UPDATE account_snapshots SET overseas_reported_total_amount = "
                     "overseas_evaluation_amount WHERE overseas_details_json IS NULL"
@@ -136,24 +117,6 @@ class SnapshotStore:
                     error TEXT,
                     FOREIGN KEY (snapshot_id) REFERENCES account_snapshots(id),
                     FOREIGN KEY (analysis_id) REFERENCES ai_analyses(id)
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS scheduler_status (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    status TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    next_run_at TEXT
-                )
-                """
-            )
-            connection.execute(
-                """
-                CREATE TABLE IF NOT EXISTS schedule_slots (
-                    slot_key TEXT PRIMARY KEY,
-                    claimed_at TEXT NOT NULL
                 )
                 """
             )
@@ -245,72 +208,52 @@ class SnapshotStore:
                 )
                 """
             )
-            order_columns = {
-                row["name"]
-                for row in connection.execute(
-                    "PRAGMA table_info(broker_orders)"
-                ).fetchall()
-            }
-            if "filled_quantity" not in order_columns:
-                connection.execute(
-                    "ALTER TABLE broker_orders ADD COLUMN filled_quantity INTEGER NOT NULL DEFAULT 0"
-                )
-            if "average_fill_price" not in order_columns:
-                connection.execute(
-                    "ALTER TABLE broker_orders ADD COLUMN average_fill_price TEXT"
-                )
-            if "reconciled_at" not in order_columns:
-                connection.execute(
-                    "ALTER TABLE broker_orders ADD COLUMN reconciled_at TEXT"
-                )
-            if "submission_started_at" not in order_columns:
-                connection.execute(
-                    "ALTER TABLE broker_orders ADD COLUMN submission_started_at TEXT"
-                )
-            if "broker_order_org_number" not in order_columns:
-                connection.execute(
-                    "ALTER TABLE broker_orders ADD COLUMN broker_order_org_number TEXT"
-                )
-            if "cancellation_requested_at" not in order_columns:
-                connection.execute(
-                    "ALTER TABLE broker_orders ADD COLUMN cancellation_requested_at TEXT"
-                )
-            if "reference_price" not in order_columns:
-                connection.execute(
-                    "ALTER TABLE broker_orders ADD COLUMN reference_price TEXT"
-                )
-            if "base_price" not in order_columns:
-                connection.execute(
-                    "ALTER TABLE broker_orders ADD COLUMN base_price TEXT"
-                )
-            if "minimum_price" not in order_columns:
-                connection.execute(
-                    "ALTER TABLE broker_orders ADD COLUMN minimum_price TEXT"
-                )
-            if "maximum_price" not in order_columns:
-                connection.execute(
-                    "ALTER TABLE broker_orders ADD COLUMN maximum_price TEXT"
-                )
-            if "max_price_deviation_rate" not in order_columns:
-                connection.execute(
-                    "ALTER TABLE broker_orders ADD COLUMN max_price_deviation_rate REAL"
-                )
-            if "last_checked_price" not in order_columns:
-                connection.execute(
-                    "ALTER TABLE broker_orders ADD COLUMN last_checked_price TEXT"
-                )
-            if "price_check_status" not in order_columns:
-                connection.execute(
-                    "ALTER TABLE broker_orders ADD COLUMN price_check_status TEXT"
-                )
-            if "price_checked_at" not in order_columns:
-                connection.execute(
-                    "ALTER TABLE broker_orders ADD COLUMN price_checked_at TEXT"
-                )
-            if "price_check_reason" not in order_columns:
-                connection.execute(
-                    "ALTER TABLE broker_orders ADD COLUMN price_check_reason TEXT"
-                )
+            self._add_missing_columns(
+                connection,
+                "broker_orders",
+                (
+                    ("filled_quantity", "INTEGER NOT NULL DEFAULT 0"),
+                    ("average_fill_price", "TEXT"),
+                    ("reconciled_at", "TEXT"),
+                    ("submission_started_at", "TEXT"),
+                    ("broker_order_org_number", "TEXT"),
+                    ("cancellation_requested_at", "TEXT"),
+                    ("reference_price", "TEXT"),
+                    ("base_price", "TEXT"),
+                    ("minimum_price", "TEXT"),
+                    ("maximum_price", "TEXT"),
+                    ("max_price_deviation_rate", "REAL"),
+                    ("last_checked_price", "TEXT"),
+                    ("price_check_status", "TEXT"),
+                    ("price_checked_at", "TEXT"),
+                    ("price_check_reason", "TEXT"),
+                ),
+            )
+
+    @staticmethod
+    def _add_missing_columns(
+        connection: sqlite3.Connection,
+        table: str,
+        columns: tuple[tuple[str, str], ...],
+    ) -> set[str]:
+        """Add each column absent from `table`, returning the names added.
+
+        Table and column names are literals defined in this module, never
+        caller-supplied, so interpolating them into the DDL is safe.
+        """
+        existing = {
+            row["name"]
+            for row in connection.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        added: set[str] = set()
+        for name, definition in columns:
+            if name in existing:
+                continue
+            connection.execute(
+                f"ALTER TABLE {table} ADD COLUMN {name} {definition}"
+            )
+            added.add(name)
+        return added
 
     def save_balance(
         self,
@@ -479,6 +422,32 @@ class SnapshotStore:
                 timestamp,
             )
             return analysis_id
+
+    def update_analysis_result(self, analysis_id: int, result: dict[str, Any]) -> None:
+        """Replace a stored analysis after the application recalculated it.
+
+        Target quantities are sized against the quotes available when the model
+        answered. Refreshing those quotes for the selected symbols can move the
+        plan, and the order draft is built from the stored row, so the row has
+        to carry the numbers the risk engine actually checked.
+        """
+        self.initialize()
+        timestamp = datetime.now(timezone.utc)
+        with self._connect() as connection:
+            cursor = connection.execute(
+                "UPDATE ai_analyses SET result_json = ? WHERE id = ?",
+                (json.dumps(result, ensure_ascii=False), analysis_id),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError(f"AI 분석을 찾을 수 없습니다: {analysis_id}")
+            self._insert_audit_event(
+                connection,
+                "ai_analysis.recalculated",
+                "ai_analysis",
+                analysis_id,
+                {"decision": result.get("decision")},
+                timestamp,
+            )
 
     def latest_analysis(self) -> dict[str, Any] | None:
         self.initialize()
@@ -670,7 +639,7 @@ class SnapshotStore:
         self.initialize()
         timestamp = datetime.now(timezone.utc)
         status = str(plan.get("status") or "")
-        if status not in {"DRAFT", "AWAITING_FX", "BLOCKED"}:
+        if status not in {"DRAFT", "BLOCKED"}:
             raise ValueError("주문 계획 상태가 올바르지 않습니다.")
         with self._connect() as connection:
             try:
@@ -707,46 +676,6 @@ class SnapshotStore:
         saved = self.order_plan_for_approval(approval_id)
         if not saved:
             raise RuntimeError("저장한 주문 계획을 읽을 수 없습니다.")
-        return saved
-
-    def update_order_plan(
-        self,
-        order_plan_id: int,
-        snapshot_id: int,
-        plan: dict[str, Any],
-    ) -> dict[str, Any]:
-        self.initialize()
-        status = str(plan.get("status") or "")
-        if status not in {"DRAFT", "AWAITING_FX", "BLOCKED"}:
-            raise ValueError("주문 계획 상태가 올바르지 않습니다.")
-        timestamp = datetime.now(timezone.utc)
-        with self._connect() as connection:
-            cursor = connection.execute(
-                """
-                UPDATE order_plans
-                SET snapshot_id = ?, status = ?, plan_json = ?
-                WHERE id = ? AND status = 'AWAITING_FX'
-                """,
-                (
-                    snapshot_id,
-                    status,
-                    json.dumps(plan, ensure_ascii=False),
-                    order_plan_id,
-                ),
-            )
-            if cursor.rowcount != 1:
-                raise ValueError("환전 대기 중인 최신 주문 계획만 갱신할 수 있습니다.")
-            self._insert_audit_event(
-                connection,
-                "order_plan.funding_refreshed",
-                "order_plan",
-                order_plan_id,
-                {"snapshot_id": snapshot_id, "status": status},
-                timestamp,
-            )
-        saved = self.latest_order_plan()
-        if not saved or saved["id"] != order_plan_id:
-            raise RuntimeError("갱신한 주문 계획을 읽을 수 없습니다.")
         return saved
 
     def order_plan_for_approval(self, approval_id: int) -> dict[str, Any] | None:
@@ -905,7 +834,39 @@ class SnapshotStore:
                 "SELECT * FROM broker_orders ORDER BY id DESC LIMIT ?",
                 (safe_limit,),
             ).fetchall()
-        return [self._row_to_broker_order(row) for row in rows]
+            orders = [self._row_to_broker_order(row) for row in rows]
+            names = self._order_plan_names(
+                connection, {order["order_plan_id"] for order in orders}
+            )
+        for order in orders:
+            # An order row has only ever carried the code, so the page could
+            # only show the code. That read well enough for a handful of
+            # American tickers; it does not for 069500, and the plan the code
+            # came from knew the name all along.
+            name = names.get((order["order_plan_id"], order["symbol"]))
+            if name:
+                order["name"] = name
+        return orders
+
+    @staticmethod
+    def _order_plan_names(
+        connection: sqlite3.Connection, plan_ids: set[int]
+    ) -> dict[tuple[int, str], str]:
+        if not plan_ids:
+            return {}
+        placeholders = ",".join("?" * len(plan_ids))
+        rows = connection.execute(
+            f"SELECT id, plan_json FROM order_plans WHERE id IN ({placeholders})",
+            tuple(plan_ids),
+        ).fetchall()
+        names: dict[tuple[int, str], str] = {}
+        for row in rows:
+            plan = json.loads(row["plan_json"]) or {}
+            for order in plan.get("orders") or []:
+                name = str(order.get("name") or "").strip()
+                if name:
+                    names[(int(row["id"]), str(order.get("symbol") or ""))] = name
+        return names
 
     def order_submission_control(self) -> dict[str, Any]:
         self.initialize()
@@ -1178,6 +1139,7 @@ class SnapshotStore:
         *,
         filled_quantity: int,
         average_fill_price: str | None,
+        broker_order_number: str | None = None,
     ) -> dict[str, Any]:
         allowed_states = {
             "SUBMITTED",
@@ -1187,8 +1149,13 @@ class SnapshotStore:
             "REJECTED",
             "CANCEL_REQUESTED",
         }
+        # `UNKNOWN` is included deliberately. It is the state an order lands in
+        # when submission raised before an order number came back, and asking
+        # the broker what actually happened is the only way out of it. Without
+        # this the order stays open forever and blocks every later approval.
         if (
-            expected_state not in {"SUBMITTED", "PARTIALLY_FILLED", "CANCEL_REQUESTED"}
+            expected_state
+            not in {"SUBMITTED", "PARTIALLY_FILLED", "CANCEL_REQUESTED", "UNKNOWN"}
             or new_state not in allowed_states
         ):
             raise ValueError("허용되지 않는 체결 대조 상태 전이입니다.")
@@ -1197,7 +1164,8 @@ class SnapshotStore:
             cursor = connection.execute(
                 """
                 UPDATE broker_orders
-                SET state = ?, filled_quantity = ?, average_fill_price = ?, reconciled_at = ?
+                SET state = ?, filled_quantity = ?, average_fill_price = ?, reconciled_at = ?,
+                    broker_order_number = COALESCE(?, broker_order_number)
                 WHERE id = ? AND state = ?
                 """,
                 (
@@ -1205,6 +1173,7 @@ class SnapshotStore:
                     filled_quantity,
                     average_fill_price,
                     timestamp.isoformat(),
+                    broker_order_number,
                     order_id,
                     expected_state,
                 ),
@@ -1221,6 +1190,7 @@ class SnapshotStore:
                     "to": new_state,
                     "filled_quantity": filled_quantity,
                     "average_fill_price": average_fill_price,
+                    "broker_order_number": broker_order_number,
                 },
                 timestamp,
             )
@@ -1353,6 +1323,28 @@ class SnapshotStore:
                 (stage, snapshot_id, analysis_id, operation_id),
             )
 
+    def record_analysis_retry(
+        self, operation_id: int, attempt: int, reason: str, kind: str
+    ) -> None:
+        """Keep why one attempt was sent back, so a failed run can be read.
+
+        The retry callbacks were handed the error and dropped it. A run that
+        spends every attempt then ends with one final message and no trace of
+        the seven before it - which is exactly the run that needs reading,
+        because the reasons are what say whether the model is stuck on one
+        thing or working through different ones.
+        """
+        self.initialize()
+        with self._connect() as connection:
+            self._insert_audit_event(
+                connection,
+                "analysis.retry",
+                "operation_run",
+                operation_id,
+                {"attempt": attempt, "kind": kind, "reason": reason[:500]},
+                datetime.now(timezone.utc),
+            )
+
     def complete_operation(
         self,
         operation_id: int,
@@ -1409,23 +1401,14 @@ class SnapshotStore:
                 SELECT * FROM operation_runs
                 ORDER BY
                     CASE
-                        WHEN status = 'running' AND command IN ('shadow-run', 'automated-run') THEN 0
-                        WHEN command IN ('shadow-run', 'automated-run') THEN 1
+                        WHEN status = 'running' AND command = 'shadow-run' THEN 0
+                        WHEN command = 'shadow-run' THEN 1
                         WHEN status = 'running' THEN 2
                         ELSE 3
                     END,
                     id DESC
                 LIMIT 1
                 """
-            ).fetchone()
-        return self._row_to_operation(row) if row else None
-
-    def latest_operation_for_command(self, command: str) -> dict[str, Any] | None:
-        self.initialize()
-        with self._connect() as connection:
-            row = connection.execute(
-                "SELECT * FROM operation_runs WHERE command = ? ORDER BY id DESC LIMIT 1",
-                (command,),
             ).fetchone()
         return self._row_to_operation(row) if row else None
 
@@ -1446,79 +1429,11 @@ class SnapshotStore:
                 SELECT DISTINCT analysis_id
                 FROM operation_runs
                 WHERE status = 'completed'
-                  AND command IN ('shadow-run', 'automated-run')
+                  AND command = 'shadow-run'
                   AND analysis_id IS NOT NULL
                 """
             ).fetchall()
         return {int(row["analysis_id"]) for row in rows}
-
-    def save_scheduler_status(
-        self,
-        status: str,
-        next_run_at: str | None,
-        *,
-        updated_at: datetime | None = None,
-    ) -> None:
-        if status not in {"running", "stopped"}:
-            raise ValueError(f"지원하지 않는 스케줄러 상태입니다: {status}")
-        self.initialize()
-        timestamp = (updated_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        with self._connect() as connection:
-            connection.execute(
-                """
-                INSERT INTO scheduler_status (id, status, updated_at, next_run_at)
-                VALUES (1, ?, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
-                    status = excluded.status,
-                    updated_at = excluded.updated_at,
-                    next_run_at = excluded.next_run_at
-                """,
-                (status, timestamp.isoformat(), next_run_at),
-            )
-
-    def scheduler_status(
-        self,
-        *,
-        now: datetime | None = None,
-        stale_after_seconds: int = 120,
-    ) -> dict[str, Any]:
-        self.initialize()
-        with self._connect() as connection:
-            row = connection.execute(
-                "SELECT * FROM scheduler_status WHERE id = 1"
-            ).fetchone()
-        if not row:
-            return {"status": "not_started", "updated_at": None, "next_run_at": None}
-        status = row["status"]
-        current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        updated_at = datetime.fromisoformat(row["updated_at"]).astimezone(timezone.utc)
-        if status == "running" and (
-            current_time - updated_at
-        ).total_seconds() > stale_after_seconds:
-            status = "unresponsive"
-        return {
-            "status": status,
-            "updated_at": row["updated_at"],
-            "next_run_at": row["next_run_at"],
-        }
-
-    def claim_schedule_slot(
-        self,
-        slot_key: str,
-        *,
-        claimed_at: datetime | None = None,
-    ) -> bool:
-        self.initialize()
-        timestamp = (claimed_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        with self._connect() as connection:
-            try:
-                connection.execute(
-                    "INSERT INTO schedule_slots (slot_key, claimed_at) VALUES (?, ?)",
-                    (slot_key, timestamp.isoformat()),
-                )
-            except sqlite3.IntegrityError:
-                return False
-        return True
 
     def health(
         self,
@@ -1743,9 +1658,40 @@ class SnapshotStore:
             )
         except (InvalidOperation, ValueError):
             snapshot["cash_weight"] = None
+        cost_basis = SnapshotStore._position_cost_basis(positions)
+        snapshot["position_cost_amount"] = cost_basis
+        snapshot["position_return_rate"] = None
+        if cost_basis is not None:
+            try:
+                cost = Decimal(cost_basis)
+                held_value = SnapshotStore._add_amounts(
+                    SnapshotStore._held_domestic_amount(positions),
+                    overseas_evaluation,
+                )
+                if cost > 0:
+                    snapshot["position_return_rate"] = float(
+                        (Decimal(held_value) - cost) / cost
+                    )
+            except (InvalidOperation, ValueError):
+                snapshot["position_return_rate"] = None
         if include_positions:
             snapshot["positions"] = positions
         return snapshot
+
+    @staticmethod
+    def _held_domestic_amount(positions: list[dict[str, Any]]) -> str:
+        """KRW valuation of the domestic positions actually held, cash excluded."""
+        total = Decimal("0")
+        for item in positions:
+            if item.get("scope") == "overseas":
+                continue
+            try:
+                if Decimal(str(item.get("hldg_qty") or "0")) == 0:
+                    continue
+                total += Decimal(str(item.get("evlu_amt") or "0"))
+            except (InvalidOperation, ValueError):
+                continue
+        return format(total, "f")
 
     @staticmethod
     def _add_amounts(left: str, right: str) -> str:
@@ -1775,6 +1721,55 @@ class SnapshotStore:
             return format(total, "f")
         except (InvalidOperation, ValueError):
             return "0"
+
+    @staticmethod
+    def _position_cost_basis(positions: list[dict[str, Any]]) -> str | None:
+        """Total KRW actually paid for the positions currently held.
+
+        This is the honest denominator for performance. The account's own seed
+        is not usable for that: a KIS paper account funds overseas orders from a
+        separate virtual pool, so holdings can exceed the domestic seed without
+        any gain. Cost basis avoids that entirely and is equally correct on a
+        live account.
+
+        Returns `None` when any held position's cost cannot be established, so
+        callers can hide the figure instead of showing a wrong one.
+        """
+        total = Decimal("0")
+        for item in positions:
+            try:
+                quantity = Decimal(str(item.get("hldg_qty") or "0"))
+            except (InvalidOperation, ValueError):
+                return None
+            if quantity == 0:
+                continue
+            try:
+                if item.get("scope") == "overseas":
+                    average_price = Decimal(str(item.get("pchs_avg_pric") or "0"))
+                    if average_price <= 0:
+                        return None
+                    market_data = item.get("market_data")
+                    rate = Decimal("0")
+                    if isinstance(market_data, dict):
+                        rate = Decimal(str(market_data.get("fx_rate") or "0"))
+                        unit = Decimal(str(market_data.get("fx_quote_unit") or "1"))
+                    else:
+                        unit = Decimal("1")
+                    if rate <= 0 or unit <= 0:
+                        return None
+                    total += average_price * quantity * rate / unit
+                    continue
+                purchase_amount = item.get("pchs_amt")
+                if purchase_amount not in (None, ""):
+                    total += Decimal(str(purchase_amount))
+                    continue
+                average_price = Decimal(str(item.get("pchs_avg_pric") or "0"))
+                if average_price <= 0:
+                    return None
+                total += average_price * quantity
+            except (InvalidOperation, ValueError):
+                return None
+        return format(total, "f")
 
     @staticmethod
     def _verified_cash_amount(

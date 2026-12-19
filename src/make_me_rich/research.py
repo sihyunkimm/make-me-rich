@@ -10,7 +10,7 @@ class ResearchContextError(ValueError):
     pass
 
 
-ALLOWED_CATEGORIES = {"market", "news", "fx", "consensus", "filing"}
+ALLOWED_CATEGORIES = {"market", "news", "fx", "consensus"}
 
 
 def validate_research_context(context: Any) -> dict[str, Any]:

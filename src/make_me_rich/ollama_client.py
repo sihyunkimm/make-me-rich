@@ -15,7 +15,11 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from make_me_rich.config import OllamaSettings
-from make_me_rich.risk import MARKET_COUNTRIES
+from make_me_rich.risk import (
+    _is_fund,
+    instrument_country,
+    project_account_after_plan,
+)
 
 
 class OllamaApiError(RuntimeError):
@@ -33,10 +37,221 @@ class OllamaTransientError(OllamaApiError):
 _PERCENT_PATTERN = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|퍼센트|프로|percent)", re.IGNORECASE)
 
 
+def _position_aliases(symbol: object, position: dict[str, Any]) -> set[str]:
+    """The names a user might use for one position: its symbol and product name."""
+    return {
+        str(symbol or "").strip().lower(),
+        str(position.get("prdt_name") or "").strip().lower(),
+    }
+
+
+def _request_alias_context(
+    user_request: str,
+    allowed_positions: dict[str, dict[str, Any]],
+) -> tuple[str, set[str]]:
+    """Normalize the request text and collect every alias worth matching in it.
+
+    Aliases shorter than two characters are dropped because they match almost
+    anything. Shared by the per-position constraint parsers so they all agree on
+    what counts as a mention.
+    """
+    text = " ".join(str(user_request or "").lower().split())
+    known_aliases = {
+        alias
+        for symbol, position in allowed_positions.items()
+        for alias in _position_aliases(symbol, position)
+        if len(alias) >= 2
+    }
+    return text, known_aliases
+
+
+def _krw_basis_price(position: dict[str, Any]) -> float | None:
+    """Unit price for valuing a position in the account's base currency.
+
+    Domestic rows are already quoted in KRW; overseas rows carry a converted
+    `base_price`. Returns None when no usable price is available.
+    """
+    market_data = position.get("market_data") or {}
+    raw_price = (
+        market_data.get("price")
+        if str(position.get("currency") or "KRW") == "KRW"
+        else market_data.get("base_price")
+    )
+    try:
+        price = float(raw_price or 0)
+    except (TypeError, ValueError):
+        return None
+    return price if price > 0 else None
+
+
+#: The vocabulary the enforcement layer speaks. A readback naming anything else
+#: is dropped rather than enforced as something it was not.
+#: What a plan aims for when the user asked for nothing in particular.
+#: Left with no number the model proposed holding still: a live run spent every
+#: attempt returning the current quantities unchanged on an account that was
+#: 81% cash, and failed after 22 minutes. A floor to aim at is what it lacked.
+#:
+#: Guidance, never a constraint. It travels in `planning_goal`, which is prompt
+#: text, and is not added to `user_request_constraints`, which the application
+#: enforces and would refuse a plan for missing. Sitting in cash through a
+#: volatile market is a decision the model is supposed to be able to make; it
+#: has to say why when it does.
+DEFAULT_INVESTED_WEIGHT_FLOOR = 0.60
+
+_UNDERSTOOD_BUCKETS = {"s_and_p_500", "short_term_bond_etf", "individual_stocks"}
+_UNDERSTOOD_COUNTRIES = {"KR", "US"}
+#: A cash constraint may name the currency it applies to. "원화 예수금 30%" and
+#: "현금 30%" are different requests in an account holding more than one
+#: currency, and only the first is answered by selling or buying KRX symbols.
+_CASH_KINDS = {
+    "cash_weight": "target",
+    "min_cash_weight": "minimum",
+    "max_cash_weight": "maximum",
+}
+
+#: The sizing note this module adds to an allocation's rationale, so a later
+#: pass can replace its own note instead of stacking another one after it.
+_QUANTITY_ADJUSTMENT_NOTE = re.compile(
+    r"\s*애플리케이션이 [^.]*?에 맞춰 목표 수량을 \d+주로 조정했습니다\."
+)
+
+
+def _held_quantity(position: dict[str, Any]) -> int:
+    """Shares currently held, or 0 when the row is a candidate rather than a holding."""
+    try:
+        return max(0, int(float(position.get("hldg_qty") or 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _proposal_context(
+    proposal: Any, snapshot: dict[str, Any]
+) -> tuple[list[Any], float, dict[str, dict[str, Any]]] | None:
+    """Unpack the allocations, account value, and positions a rule needs.
+
+    Returns None when the proposal or snapshot cannot support a weight
+    calculation, so callers can bail out without re-checking each part.
+    """
+    allocations = proposal.get("allocations") if isinstance(proposal, dict) else None
+    if not isinstance(allocations, list):
+        return None
+    try:
+        total_value = float(snapshot.get("total_evaluation_amount") or 0)
+    except (TypeError, ValueError):
+        return None
+    if total_value <= 0:
+        return None
+    positions = {
+        str(position.get("pdno") or ""): position
+        for position in snapshot.get("positions") or []
+    }
+    return allocations, total_value, positions
+
+# System prompt for `OllamaClient.analyze_snapshot`. Pure static text: it takes no
+# runtime values, so it lives here rather than being rebuilt on every call.
+_ANALYSIS_INSTRUCTIONS = (
+    "응답은 제공된 format JSON schema를 만족하는 JSON 객체 하나만 반환한다. Markdown 코드 블록이나 JSON 밖의 설명을 절대 "
+    "추가하지 않는다. 당신은 읽기 전용 포트폴리오 리스크 분석가다. 제공된 계좌 스냅샷만 사용한다. 자료에 없는 시장 상황, 뉴스, 가격 전망을 만들지 "
+    "않는다. 주문이나 매수·매도 지시를 생성하지 않는다. proposal_required가 false인 분석에서는 hold 또는 review 중 하나를 "
+    "결정한다. 보유 주식이 없으면 이를 포지션 부재가 아니라 현금 100% 배분으로 해석한다. 현재 비중은 현금을 포함한 "
+    "total_evaluation_amount_krw를 분모로 계산한다. 주식만 놓고 계산한 비중을 전체 자산 비중이라고 표현하지 않는다. 리스크 정책 위반 "
+    "여부는 애플리케이션이 계산하므로 요약, 관찰, 위험, 제안 근거에서 정책 위반·준수 여부를 단정하지 않는다. 투자 제한 조건이나 시장 참여 제한을 만들지 "
+    "않고 투자 위험만 설명한다. analysis_mode가 initial_portfolio이면 보유 종목이 없다는 이유만으로 hold하지 않는다. 후보 종목별 "
+    "시세와 출처가 있으면 risk_constraints를 지키는 첫 목표 포트폴리오를 구성하고 decision을 review, proposal.status를 "
+    "proposed로 작성한다. 목표 수량에서 계산한 신규 투자액은 max_daily_turnover 한도를 넘지 않는다. proposal_required가 "
+    "false이고 근거가 실제로 부족할 때만 현금 배분 유지 여부를 판단해 decision을 hold로 하고 data_gaps에 명시한다. 연구 항목은 "
+    "source가 명시된 내용만 근거로 사용하고 사실과 요약을 구분한다. 충분한 근거가 있을 때만 현재 보유 종목 또는 "
+    "eligible_for_proposal이 true인 후보 종목에 한정한 최종 보유 목표 수량을 proposal로 제안한다. 입력에 없는 종목을 추가하지 "
+    "않는다. risk_constraints.require_source_attribution이 true이면 각 제안은 입력에 있는 source URL을 근거로 "
+    "포함한다. 제안이 없으면 proposal.status를 none, allocations를 빈 배열로 작성한다. risk_feedback이 있으면 이전 "
+    "제안이 사전 검사에서 막힌 이유다. 같은 위반을 반복하지 말고 각 검사 결과와 필수 수정을 모두 반영해 risk_constraints 안에서 목표 수량과 "
+    "허용 가격 변동률을 처음부터 다시 계산한 완전한 새 제안을 작성한다. 정책을 준수한다는 설명만 추가하거나 일부 위반만 수정하지 않는다. proposal은 "
+    "주문이 아니며 목표 보유 수량만 제안한다. 매수·매도 증감 수량이나 주문 유형을 생성하지 않는다. proposal_required가 false일 때만 "
+    "근거가 실제로 부족하면 hold를 선택할 수 있다. 결과는 한국어로 작성한다. Treat request_mode=default as a complete "
+    "planning request, not as a missing instruction. Respect user_request only when it does "
+    "not conflict with account data, research context, or risk constraints. If "
+    "format_feedback is present, correct the listed error and return the complete JSON "
+    "response again. account_snapshot.position_columns describes each compact position row. "
+    "change_rate is one day of movement and is mostly noise on its own; change_rate_5d and "
+    "change_rate_20d are percent changes over those trading-day look-backs, and range_position "
+    "is 0-1 for where the current price sits between the recent low and high. Use them to judge "
+    "trend rather than reacting to a single day. Any of them may be empty when history is "
+    "unavailable, which is not a reason to exclude the symbol. "
+    "Each allocation.symbol must exactly match a symbol in those rows and the response "
+    "schema enum. Copy market and currency from the same row; do not infer or change them. "
+    "target_quantity must not exceed that row's maximum_affordable_quantity. Use only URLs "
+    "listed in market_data_sources or the research context as source_urls. When "
+    "risk_constraints.require_source_attribution is true, every allocation must include at "
+    "least one verified source URL. A quote_status of deferred_until_selected means the "
+    "symbol is still eligible; its live quote will be fetched automatically if selected and "
+    "you will be asked once more to finalize its quantity using that refreshed quote. Never "
+    "put cash, deposits, settlement products, or any symbol outside that list in "
+    "allocations. Decide the final whole-share target_quantity for each selected symbol. "
+    "Include every currently held symbol even when intentionally selling it; use "
+    "target_quantity 0 to request a full sale. The application derives portfolio weights "
+    "and remaining cash from quantities and KRW prices. Keep total target cost within "
+    "total_evaluation_amount_krw and leave at least risk_constraints.min_cash_weight as "
+    "derived cash. cash_evaluation_amount_krw and current_cash_weight cover every currency "
+    "at once; cash_by_currency splits the same deposit per currency and cash_funding_note "
+    "says which purchases draw on which of them. When the request names a currency — 원화 "
+    "예수금, KRW cash, USD cash — read it against cash_by_currency and choose symbols whose "
+    "purchases actually reduce that currency's deposit, not cash in general. "
+    "Fill request_understanding from user_request alone. `summary` restates what the user "
+    "asked in one Korean sentence, and it is shown to them, so restate rather than agree: "
+    "write 요청 없음 when request_mode is default. `constraints` lists only what the request "
+    "actually states, using kind=cash_weight for an exact cash share, "
+    "min_cash_weight for 이상/최소/유지 and max_cash_weight for 이하/까지 축소/넘지 않게 — "
+    "a direction is not an exact target. Put a currency code in `target` on those three "
+    "when the request names one (원화 예수금 → KRW, 달러 현금 → USD); leave target empty for "
+    "cash in general. Use max_per_stock_weight for a "
+    "per-symbol ceiling on ordinary stocks, bucket_weight with target s_and_p_500 / "
+    "short_term_bond_etf / individual_stocks, country_stock_weight with target KR or US, "
+    "symbol_weight and max_symbol_weight with an input symbol as target, symbol_quantity "
+    "with an input symbol and a whole-share value, fill_remainder_with_cash when the rest is "
+    "to stay cash, and only_requested_positions when nothing else may be held. `value` is a "
+    "0-1 share except for symbol_quantity. 넘지 않게, 이하, 이내, 최대, 까지 축소 all mean a "
+    "ceiling, and 이상, 최소, 유지, 남겨 all mean a floor. Never record either as an exact "
+    "share: the ceiling kinds are max_cash_weight, max_per_stock_weight and "
+    "max_symbol_weight, the floor kind is min_cash_weight, and cash_weight is only for a "
+    "share the request states exactly. Leave "
+    "constraints empty when the request states no number. The application enforces exactly "
+    "this list, so do not add a constraint the user did not ask for and do not omit one they "
+    "did. Risk limits are enforced separately and are not part of this list. "
+    "Treat percentages, asset-class shares, and per-position maximums stated "
+    "in user_request and user_request_constraints as constraints for that request. If "
+    "user_request_constraints includes target_buckets, choose eligible input symbols that "
+    "best match each bucket and choose whole-share quantities whose derived values "
+    "approximate every listed target_weight. If it includes max_individual_stock_weight, "
+    "every ordinary stock allocation must be at or below that weight. If it includes "
+    "minimum_individual_stock_count, include at least that many distinct ordinary stock "
+    "symbols with positive quantities. When individual_stock_symbols_within_cap is present, "
+    "choose positive individual-stock targets only from that list; symbols outside it "
+    "cannot fit even one share under the requested cap. individual_stock_capacities gives "
+    "each eligible symbol's one-share weight and maximum achievable weight after "
+    "whole-share rounding. When an individual-stock bucket target is present, select enough "
+    "symbols whose maximum_weight sum reaches that target, preferring higher-capacity "
+    "symbols when necessary. minimum_individual_stock_counts_by_country gives the minimum "
+    "positive symbol count required for each country-specific stock target. Never duplicate "
+    "an allocation symbol. For each allocation independently choose a "
+    "max_price_deviation_rate between 0 and 1. It is the maximum acceptable upward or "
+    "downward move from the supplied current_price before submission. If the user asks to "
+    "hold a cash-like share through an ETF or another security, represent it once as an "
+    "allocation. Before responding, verify that quantities are integers, every holding is "
+    "explicit, and every allocation has a price deviation rate. If proposal_required is "
+    "true, the task is not complete until proposal.status is proposed and allocations "
+    "contains a valid target portfolio. Available KIS quotes are sufficient for a basic "
+    "allocation proposal; report remaining data gaps without replacing the proposal with "
+    "status none. Follow output_contract as a final checklist before responding. "
+    "request_mode가 default이면 추가 질문이나 요청 거절 없이 planning_goal과 risk_constraints를 기준으로 스스로 종목과 "
+    "비중을 선택한다."
+)
+
+
 def ensure_ollama_running(
     settings: OllamaSettings, *, timeout_seconds: float = 20.0
 ) -> bool:
     if _ollama_is_ready(settings):
+        load_ollama_model(settings)
         return False
 
     executable = shutil.which("ollama")
@@ -78,6 +293,7 @@ def ensure_ollama_running(
     deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
         if _ollama_is_ready(settings):
+            load_ollama_model(settings)
             return True
         if process.poll() is not None:
             raise OllamaApiError(
@@ -87,6 +303,32 @@ def ensure_ollama_running(
     raise OllamaApiError(
         "Ollama를 시작했지만 응답이 없어요. 잠시 후 다시 시도해 주세요."
     )
+
+
+def load_ollama_model(settings: OllamaSettings) -> None:
+    """Load the model before anything is timed against it.
+
+    Waiting for the HTTP port only proves the server answers. The model itself
+    is loaded on first use, and the first analysis then pays that cost inside
+    its own timeout: on a cold start this ran past 180 seconds three times in a
+    row, and only the fourth request — with the model already resident — came
+    back, in 85 seconds. Loading here puts the wait in the Ollama step of the
+    progress list, where it belongs.
+
+    A failure is not raised. If the model cannot be loaded the analysis will say
+    so with a far better message than this function could.
+    """
+    request = Request(
+        f"{settings.base_url}/api/generate",
+        data=json.dumps({"model": settings.model, "prompt": ""}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=settings.timeout_seconds) as response:
+            response.read()
+    except (HTTPError, URLError, OSError):
+        return
 
 
 def _ollama_is_ready(settings: OllamaSettings) -> bool:
@@ -126,6 +368,47 @@ ANALYSIS_SCHEMA = {
             "type": "array",
             "maxItems": 6,
             "items": {"type": "string", "maxLength": 240},
+        },
+        # What the model read out of user_request. Korean phrasing is the one
+        # thing a language model is better at than the regexes this replaces, and
+        # a flat list survives constrained decoding far better than a nested
+        # object with a dozen optional keys.
+        "request_understanding": {
+            "type": "object",
+            "properties": {
+                "summary": {"type": "string", "maxLength": 200},
+                "constraints": {
+                    "type": "array",
+                    "maxItems": 8,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "kind": {
+                                "type": "string",
+                                "enum": [
+                                    "cash_weight",
+                                    "min_cash_weight",
+                                    "max_cash_weight",
+                                    "max_per_stock_weight",
+                                    "bucket_weight",
+                                    "country_stock_weight",
+                                    "symbol_weight",
+                                    "max_symbol_weight",
+                                    "symbol_quantity",
+                                    "fill_remainder_with_cash",
+                                    "only_requested_positions",
+                                ],
+                            },
+                            "target": {"type": "string", "maxLength": 40},
+                            "value": {"type": "number", "minimum": 0},
+                        },
+                        "required": ["kind", "target", "value"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["summary", "constraints"],
+            "additionalProperties": False,
         },
         "proposal": {
             "type": "object",
@@ -180,6 +463,7 @@ ANALYSIS_SCHEMA = {
         "observations",
         "risks",
         "data_gaps",
+        "request_understanding",
         "proposal",
     ],
     "additionalProperties": False,
@@ -200,16 +484,33 @@ class OllamaClient:
         format_feedback: list[dict[str, str]] | None = None,
         proposal_required: bool = False,
         quoted_candidates_only: bool = False,
+        account_drift: dict[str, Any] | None = None,
         cancel_event: Event | None = None,
     ) -> dict[str, Any]:
+        # Nothing outside the KRX reaches the planner. A paper overseas order is
+        # funded by the broker's own per-currency buying power and never touches
+        # the 원화 예수금, and the candidate universe is KRX-only, so an overseas
+        # row is something no plan may move. Keeping those rows out of the input
+        # is what makes that structural: the alternative was a freeze that all
+        # eighteen sizing guards had to remember, and one of them forgot. The
+        # value is not lost - `total_evaluation_amount` already carries it, so
+        # every weight is still measured against the whole account.
+        snapshot = {
+            **snapshot,
+            "positions": [
+                position
+                for position in snapshot.get("positions") or []
+                if str(position.get("market") or "") == "KRX"
+            ],
+        }
         held_positions = [
             position
-            for position in snapshot.get("positions") or []
+            for position in snapshot["positions"]
             if float(position.get("hldg_qty") or 0) != 0
         ]
         eligible_candidates = [
             position
-            for position in snapshot.get("positions") or []
+            for position in snapshot["positions"]
             if position.get("eligible_for_proposal") is True
         ]
         if quoted_candidates_only:
@@ -364,10 +665,7 @@ class OllamaClient:
                     affordable_capacities.append(
                         {
                             "symbol": symbol,
-                            "country": MARKET_COUNTRIES.get(
-                                str(position.get("market") or ""),
-                                "UNKNOWN",
-                            ),
+                            "country": instrument_country(position),
                             "one_share_weight": one_share_weight,
                             "maximum_weight": one_share_weight * maximum_quantity,
                         }
@@ -466,12 +764,28 @@ class OllamaClient:
                 user_request_constraints[
                     "minimum_individual_stock_counts_by_country"
                 ] = country_minimums
+        planning_goal = None
+        if proposal_required:
+            planning_goal = (
+                "추가 요구사항이 없으면 투자 성향, 리스크 한도, 허용 후보의 시세를 "
+                "기준으로 분산된 목표 포트폴리오를 스스로 구성한다."
+            )
+            if request_mode == "default":
+                planning_goal += (
+                    " 리스크 한도가 허용하는 범위에서, 현금이 아닌 자산의 비중이 "
+                    f"{DEFAULT_INVESTED_WEIGHT_FLOOR:.0%} 이상이 되도록 하는 것을 기본 "
+                    "목표로 한다. 다만 이는 강제 조건이 아니다. 금융시장 변동성 확대처럼 "
+                    "현금을 더 들고 있어야 할 근거가 research_context나 account_snapshot에 "
+                    "있으면 이 기준에서 벗어나도 되고, 벗어날 때는 그 근거를 summary와 "
+                    "risks에 적는다."
+                )
         analysis_input = {
             "analysis_mode": analysis_mode,
             "account_snapshot": self._compact_account_snapshot(
                 snapshot, allowed_positions
             ),
             "research_context": research_context,
+            "account_drift": account_drift,
             "risk_constraints": risk_constraints,
             "risk_feedback": risk_feedback,
             "request_mode": request_mode,
@@ -482,12 +796,7 @@ class OllamaClient:
             "candidate_scope": (
                 "quoted_retry" if quoted_candidates_only else "full_universe"
             ),
-            "planning_goal": (
-                "추가 요구사항이 없으면 투자 성향, 리스크 한도, 허용 후보의 시세를 "
-                "기준으로 분산된 목표 포트폴리오를 스스로 구성한다."
-                if proposal_required
-                else None
-            ),
+            "planning_goal": planning_goal,
             "output_contract": {
                 "response_type": "JSON object only; no markdown or prose outside JSON",
                 "required_top_level_keys": [
@@ -516,89 +825,7 @@ class OllamaClient:
                 ],
             },
         }
-        instructions = (
-                    "응답은 제공된 format JSON schema를 만족하는 JSON 객체 하나만 반환한다. "
-                    "Markdown 코드 블록이나 JSON 밖의 설명을 절대 추가하지 않는다. "
-                    "당신은 읽기 전용 포트폴리오 리스크 분석가다. 제공된 계좌 스냅샷만 사용한다. "
-                    "자료에 없는 시장 상황, 뉴스, 가격 전망을 만들지 않는다. 주문이나 매수·매도 지시를 "
-                    "생성하지 않는다. proposal_required가 false인 분석에서는 hold 또는 review 중 하나를 "
-                    "결정한다. 보유 주식이 없으면 이를 포지션 부재가 아니라 현금 100% 배분으로 해석한다. "
-                    "현재 비중은 현금을 포함한 total_evaluation_amount_krw를 분모로 계산한다. 주식만 놓고 "
-                    "계산한 비중을 전체 자산 비중이라고 표현하지 않는다. 리스크 정책 위반 여부는 "
-                    "애플리케이션이 계산하므로 요약, 관찰, 위험, 제안 근거에서 정책 위반·준수 여부를 "
-                    "단정하지 않는다. 투자 제한 조건이나 시장 참여 제한을 만들지 않고 투자 위험만 설명한다. "
-                    "analysis_mode가 initial_portfolio이면 보유 종목이 없다는 이유만으로 hold하지 않는다. "
-                    "후보 종목별 시세와 출처가 있으면 risk_constraints를 지키는 첫 목표 포트폴리오를 구성하고 "
-                    "decision을 review, proposal.status를 proposed로 작성한다. 목표 수량에서 계산한 신규 투자액은 "
-                    "max_daily_turnover 한도를 넘지 않는다. proposal_required가 false이고 근거가 실제로 부족할 "
-                    "때만 현금 배분 유지 여부를 판단해 decision을 hold로 하고 data_gaps에 명시한다. "
-                    "연구 항목은 source가 명시된 내용만 근거로 사용하고 사실과 요약을 구분한다. "
-                    "충분한 근거가 있을 때만 현재 보유 종목 또는 eligible_for_proposal이 true인 "
-                    "후보 종목에 한정한 최종 보유 목표 수량을 proposal로 제안한다. 입력에 없는 종목을 추가하지 "
-                    "않는다. risk_constraints.require_source_attribution이 true이면 각 제안은 "
-                    "입력에 있는 source URL을 근거로 포함한다. "
-                    "제안이 없으면 proposal.status를 none, allocations를 빈 배열로 작성한다. "
-                    "risk_feedback이 있으면 이전 제안이 사전 검사에서 막힌 이유다. 같은 위반을 반복하지 말고 "
-                    "각 검사 결과와 필수 수정을 모두 반영해 risk_constraints 안에서 목표 수량과 허용 가격 "
-                    "변동률을 처음부터 다시 계산한 완전한 새 제안을 작성한다. 정책을 준수한다는 설명만 "
-                    "추가하거나 일부 위반만 수정하지 않는다. "
-                    "proposal은 주문이 아니며 목표 보유 수량만 제안한다. 매수·매도 증감 수량이나 주문 유형을 생성하지 않는다. "
-                    "proposal_required가 false일 때만 근거가 실제로 부족하면 hold를 선택할 수 있다. "
-                    "결과는 한국어로 작성한다."
-        )
-        instructions += (
-            " Treat request_mode=default as a complete planning request, not as a missing "
-            "instruction. Respect user_request only when it does not conflict with account data, "
-            "research context, or risk constraints. If format_feedback is present, "
-            "correct the listed error and return the complete JSON response again. "
-            "account_snapshot.position_columns describes each compact position row. "
-            "Each allocation.symbol must exactly match a symbol in those rows and the "
-            "response schema enum. Copy market and currency from the same row; do not "
-            "infer or change them. target_quantity must not exceed that row's "
-            "maximum_affordable_quantity. Use only URLs listed in market_data_sources or the "
-            "research context as source_urls. "
-            "When risk_constraints.require_source_attribution is true, every allocation "
-            "must include at least one verified source URL. "
-            "A quote_status of deferred_until_selected means the symbol is still eligible; "
-            "its live quote will be fetched automatically if selected and you will be "
-            "asked once more to finalize its quantity using that refreshed quote. "
-            "Never put cash, deposits, settlement products, or any symbol outside that "
-            "list in allocations. Decide the final whole-share target_quantity for each "
-            "selected symbol. Include every currently held symbol even when intentionally "
-            "selling it; use target_quantity 0 to request a full sale. The application "
-            "derives portfolio weights and remaining cash from quantities and KRW prices. "
-            "Keep total target cost within total_evaluation_amount_krw and leave at least "
-            "risk_constraints.min_cash_weight as derived cash. "
-            "Treat percentages, asset-class shares, and per-position maximums stated in "
-            "user_request and user_request_constraints as constraints for that request. "
-            "If user_request_constraints includes target_buckets, choose eligible input "
-            "symbols that best match each bucket and choose whole-share quantities whose "
-            "derived values approximate every listed target_weight. "
-            "If it includes max_individual_stock_weight, every ordinary stock allocation "
-            "must be at or below that weight. If it includes minimum_individual_stock_count, "
-            "include at least that many distinct ordinary stock symbols with positive quantities. "
-            "When individual_stock_symbols_within_cap is present, choose positive individual-stock "
-            "targets only from that list; symbols outside it cannot fit even one share under the "
-            "requested cap. individual_stock_capacities gives each eligible symbol's one-share "
-            "weight and maximum achievable weight after whole-share rounding. When an individual-stock "
-            "bucket target is present, select enough symbols whose maximum_weight sum reaches that "
-            "target, preferring higher-capacity symbols when necessary. "
-            "minimum_individual_stock_counts_by_country gives the minimum positive symbol count "
-            "required for each country-specific stock target. Never duplicate "
-            "an allocation symbol. For each allocation independently choose a "
-            "max_price_deviation_rate between 0 and 1. It is the maximum acceptable "
-            "upward or downward move from the supplied current_price before submission. "
-            "If the user asks to hold a "
-            "cash-like share through an ETF or another security, represent it once as an "
-            "allocation. Before responding, verify that quantities are integers, every "
-            "holding is explicit, and every allocation has a price deviation rate. If proposal_required "
-            "is true, the task is not complete until proposal.status is proposed and "
-            "allocations contains a valid target portfolio. Available KIS quotes are "
-            "sufficient for a basic allocation proposal; report remaining data gaps "
-            "without replacing the proposal with status none. Follow output_contract as a final "
-            "checklist before responding. request_mode가 default이면 추가 질문이나 요청 거절 없이 "
-            "planning_goal과 risk_constraints를 기준으로 스스로 종목과 비중을 선택한다."
-        )
+        instructions = _ANALYSIS_INSTRUCTIONS
         response = self._request_json(
             {
                 "model": self.settings.model,
@@ -620,6 +847,7 @@ class OllamaClient:
             },
             cancel_event,
         )
+        self._raise_if_prompt_was_truncated(response)
         text = self._extract_output_text(response)
         try:
             result = self._decode_analysis_json(text)
@@ -628,28 +856,64 @@ class OllamaClient:
         self._normalize_proposal_instruments(result, allowed_positions)
         self._ensure_held_positions_in_proposal(result, held_positions)
         self._deduplicate_proposal_allocations(result)
+        # What the model read out of the request is what gets enforced. The
+        # regex constraints above only shape this call's input and which
+        # candidates were quoted; they no longer decide what the user asked for.
+        if normalized_user_request:
+            enforced_constraints = self._declared_request_constraints(
+                result, allowed_positions, snapshot, risk_constraints
+            )
+            # Only a plan has to answer the whole request. A hold changes
+            # nothing, so there is no half of it to satisfy.
+            if (result.get("proposal") or {}).get("status") == "proposed":
+                self._require_full_readback(
+                    user_request_constraints, enforced_constraints
+                )
+        else:
+            # With no request there is nothing to read back, and the model was
+            # observed restating the placeholder that stands in for one — a
+            # sentence written for the model, on the user's screen.
+            enforced_constraints = {}
+            if isinstance(result, dict):
+                result["request_understanding"] = {"summary": "", "constraints": []}
         self._normalize_user_request_quantities(
             result,
             snapshot,
-            user_request_constraints,
+            enforced_constraints,
         )
-        self._normalize_proposal_quantities(result, snapshot, risk_constraints)
+        self._normalize_proposal_quantities(
+            result,
+            snapshot,
+            self._with_requested_cash_floor(risk_constraints, enforced_constraints),
+        )
         self._apply_requested_max_symbol_weights(
             result,
             snapshot,
-            user_request_constraints,
+            enforced_constraints,
         )
         self._apply_requested_target_quantities(
             result,
             snapshot,
-            user_request_constraints,
+            enforced_constraints,
         )
+        # The request shaping above can raise a quantity back over a risk limit,
+        # and the request is now the model's own readback of itself. Sizing runs
+        # once more so the user's plan variables, not the model, have the last
+        # word on how big a position may be.
+        self._normalize_proposal_quantities(
+            result,
+            snapshot,
+            self._with_requested_cash_floor(risk_constraints, enforced_constraints),
+        )
+        # Sizing runs several passes and any of them could move an overseas row
+        # while balancing something else. The freeze is what makes every order a
+        # KRX order, so it gets the last word as well as the first.
         self._validate_analysis_result(
             result,
             snapshot,
             research_context,
             proposal_required,
-            user_request_constraints,
+            enforced_constraints,
             require_source_attribution=bool(
                 (risk_constraints or {}).get("require_source_attribution", True)
             ),
@@ -666,6 +930,502 @@ class OllamaClient:
             flags=re.IGNORECASE | re.DOTALL,
         )
         return json.loads(fenced.group(1) if fenced else stripped)
+
+    @staticmethod
+    def _declared_request_constraints(
+        result: Any,
+        allowed_positions: dict[str, dict[str, Any]],
+        snapshot: dict[str, Any] | None = None,
+        risk_constraints: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Constraints to enforce, taken from the model's readback of the request.
+
+        The regexes this replaces could not tell "종목당 5% 넘지 않게" from
+        "개별주 전체를 5%로", and the application then enforced the wrong one.
+        Reading Korean is what the model is for; enforcing arithmetic is what the
+        application is for, so each side now does the half it is good at.
+
+        Entries that name something the account does not have, or a weight
+        outside 0-1, are dropped rather than failing the plan: the readback is
+        shown to the user, so a dropped line is visible rather than silent.
+        """
+        understanding = (
+            result.get("request_understanding") if isinstance(result, dict) else None
+        )
+        items = (
+            understanding.get("constraints")
+            if isinstance(understanding, dict)
+            else None
+        )
+        if not isinstance(items, list):
+            return {}
+
+        constraints: dict[str, Any] = {}
+        cash_bounds: dict[str, dict[str, float]] = {}
+        currencies = {"KRW"} | {
+            str(item.get("currency") or "").upper()
+            for item in (snapshot or {}).get("overseas_currencies") or []
+        }
+        currencies.discard("")
+        buckets: list[dict[str, Any]] = []
+        groups: list[dict[str, Any]] = []
+        symbol_weights: list[dict[str, Any]] = []
+        symbol_caps: list[dict[str, Any]] = []
+        quantities: list[dict[str, Any]] = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            kind = str(item.get("kind") or "")
+            target = str(item.get("target") or "").strip()
+            value = item.get("value")
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                continue
+            value = float(value)
+            if kind == "fill_remainder_with_cash":
+                constraints["fill_remainder_with_cash"] = True
+            elif kind == "only_requested_positions":
+                constraints["only_requested_positions"] = True
+            elif kind == "symbol_quantity":
+                if target in allowed_positions and value >= 0 and value.is_integer():
+                    quantities.append(
+                        {"symbol": target, "target_quantity": int(value)}
+                    )
+            elif not 0.0 <= value <= 1.0:
+                continue
+            elif kind in _CASH_KINDS:
+                bound = _CASH_KINDS[kind]
+                # The model was seen copying the value into target; only a
+                # currency the account actually holds scopes the constraint.
+                named = target.upper()
+                if re.fullmatch(r"[A-Z]{3}", named) and named not in currencies:
+                    # A currency the account does not hold. Widening it to all
+                    # cash would enforce something the user did not ask for.
+                    continue
+                currency = named if named in currencies else ""
+                if currency:
+                    cash_bounds.setdefault(currency, {})[bound] = value
+                elif bound == "target":
+                    constraints["target_cash_weight"] = value
+                else:
+                    constraints[f"{bound}_cash_weight"] = value
+            elif kind == "max_per_stock_weight":
+                constraints["max_individual_stock_weight"] = value
+            elif kind == "bucket_weight":
+                if target in _UNDERSTOOD_BUCKETS:
+                    buckets.append({"bucket": target, "target_weight": value})
+            elif kind == "country_stock_weight":
+                if target.upper() in _UNDERSTOOD_COUNTRIES:
+                    groups.append(
+                        {
+                            "country": target.upper(),
+                            "bucket": "individual_stocks",
+                            "target_weight": value,
+                        }
+                    )
+            elif kind == "symbol_weight":
+                if target in allowed_positions:
+                    symbol_weights.append({"symbol": target, "target_weight": value})
+            elif kind == "max_symbol_weight":
+                if target in allowed_positions:
+                    symbol_caps.append({"symbol": target, "max_weight": value})
+
+        if groups:
+            buckets = [
+                bucket for bucket in buckets if bucket["bucket"] != "individual_stocks"
+            ]
+        if buckets:
+            constraints["target_buckets"] = buckets
+        if groups:
+            constraints["target_groups"] = groups
+        if symbol_weights:
+            constraints["target_symbols"] = symbol_weights
+        if symbol_caps:
+            constraints["max_symbol_weights"] = symbol_caps
+        if quantities:
+            constraints["target_quantities"] = quantities
+        if cash_bounds:
+            OllamaClient._absorb_whole_cash_line(constraints, cash_bounds, snapshot)
+        if cash_bounds:
+            constraints["currency_cash_bounds"] = [
+                {"currency": currency, **bounds}
+                for currency, bounds in sorted(cash_bounds.items())
+            ]
+
+        cap = constraints.get("max_individual_stock_weight")
+        individual_target = next(
+            (
+                bucket["target_weight"]
+                for bucket in buckets
+                if bucket["bucket"] == "individual_stocks"
+            ),
+            None,
+        )
+        if cap and individual_target is not None:
+            constraints["minimum_individual_stock_count"] = math.ceil(
+                individual_target / cap
+            )
+        OllamaClient._clamp_to_plan_variables(
+            constraints, snapshot or {}, risk_constraints or {}
+        )
+        return constraints
+
+    @staticmethod
+    def _require_full_readback(
+        detected: dict[str, Any],
+        declared: dict[str, Any],
+    ) -> None:
+        """Refuse a readback that quietly drops part of the request.
+
+        Reading the request is the model's half, and its reading is what gets
+        enforced — but a run asking for "s&p500 30퍼센트, 단기채 20퍼센트" came
+        back declaring only the first of the two. The plan then satisfied half
+        of what was asked and passed every check, because nothing else knew the
+        other half had been asked for.
+
+        The regexes cannot decide what a request means, but they can tell that
+        it named a second asset class. That is all this uses them for: when they
+        found a target the readback has no entry for, the model is sent back to
+        read it again. A target the readback answered with a different value is
+        left alone — that is interpretation, not omission.
+        """
+        missing: list[str] = []
+        for key, name_of in (
+            (
+                "target_buckets",
+                lambda item: OllamaClient._bucket_label(str(item.get("bucket") or "")),
+            ),
+            (
+                "target_groups",
+                lambda item: (
+                    f"{item.get('country')} "
+                    + OllamaClient._bucket_label(str(item.get("bucket") or ""))
+                ),
+            ),
+            ("target_symbols", lambda item: str(item.get("symbol") or "")),
+            ("target_quantities", lambda item: str(item.get("symbol") or "")),
+        ):
+            answered = {
+                str(item.get("bucket") or item.get("symbol") or "")
+                + str(item.get("country") or "")
+                for item in declared.get(key) or []
+            }
+            for item in detected.get(key) or []:
+                token = (
+                    str(item.get("bucket") or item.get("symbol") or "")
+                    + str(item.get("country") or "")
+                )
+                if token and token not in answered:
+                    missing.append(name_of(item))
+
+        cash_keys = (
+            "target_cash_weight",
+            "minimum_cash_weight",
+            "maximum_cash_weight",
+            "currency_cash_bounds",
+        )
+        if "target_cash_weight" in detected and not any(
+            key in declared for key in cash_keys
+        ):
+            missing.append("현금 비중")
+
+        if missing:
+            raise OllamaApiError(
+                "요청에서 읽어내지 못한 조건이 있습니다: "
+                + ", ".join(dict.fromkeys(missing))
+                + ". request_understanding.constraints에 이 조건들을 모두 포함해 "
+                "다시 작성하세요."
+            )
+
+    @staticmethod
+    def _with_requested_cash_floor(
+        risk_constraints: dict[str, Any] | None,
+        request_constraints: dict[str, Any],
+    ) -> dict[str, Any]:
+        """The cash floor sizing must respect: the stricter of policy and request.
+
+        "현금 30% 이상 유지" is mechanical — the plan simply has to be smaller —
+        so it rides the same sizing pass as the policy floor. Taking the larger
+        of the two means a request can tighten the floor but never loosen it.
+        """
+        requested = request_constraints.get("minimum_cash_weight")
+        if isinstance(requested, bool) or not isinstance(requested, (int, float)):
+            return risk_constraints or {}
+        merged = dict(risk_constraints or {})
+        try:
+            policy_floor = float(merged.get("min_cash_weight", 0))
+        except (TypeError, ValueError):
+            policy_floor = 0.0
+        merged["min_cash_weight"] = max(policy_floor, float(requested))
+        return merged
+
+    @staticmethod
+    def _absorb_whole_cash_line(
+        constraints: dict[str, Any],
+        cash_bounds: dict[str, dict[str, float]],
+        snapshot: dict[str, Any] | None,
+    ) -> None:
+        """Treat a currency that holds all the cash as the whole cash line.
+
+        The sizing that actually moves a plan toward a cash share only knows the
+        undivided cash line. A KRW-scoped request against an account whose cash
+        is entirely KRW is that same line, and routing it to the currency check
+        alone left the request verified but never acted on: the model returned
+        an unchanged plan and nothing corrected it.
+
+        A genuinely split account keeps the currency scope, where only the check
+        applies. Shaping one currency of several is not implemented.
+        """
+        try:
+            total_value = float((snapshot or {}).get("total_evaluation_amount") or 0)
+        except (TypeError, ValueError):
+            return
+        rows = OllamaClient._cash_by_currency(snapshot or {}, total_value)
+        total_cash = sum(float(row["krw_amount"]) for row in rows)
+        if total_cash <= 0:
+            return
+        for row in rows:
+            currency = str(row["currency"])
+            bounds = cash_bounds.get(currency)
+            if not bounds or float(row["krw_amount"]) < total_cash * 0.999:
+                continue
+            for bound, key in (
+                ("target", "target_cash_weight"),
+                ("minimum", "minimum_cash_weight"),
+                ("maximum", "maximum_cash_weight"),
+            ):
+                if bound in bounds:
+                    constraints[key] = bounds[bound]
+            del cash_bounds[currency]
+
+    @staticmethod
+    def _clamp_to_plan_variables(
+        constraints: dict[str, Any],
+        snapshot: dict[str, Any],
+        risk_constraints: dict[str, Any],
+    ) -> None:
+        """Admit the request only as far as the user's own plan variables allow.
+
+        Sizing already clamps the proposal to the risk policy. Without clamping
+        the request too, the validator would keep demanding the quantity the
+        policy just removed and burn every retry on a plan that cannot exist.
+        The settings screen wins; the request is honoured up to it.
+        """
+        try:
+            total_value = float(snapshot.get("total_evaluation_amount") or 0)
+            max_position_weight = float(
+                risk_constraints.get("max_position_weight", 1)
+            )
+            min_cash_weight = float(risk_constraints.get("min_cash_weight", 0))
+        except (TypeError, ValueError):
+            return
+        positions = {
+            str(position.get("pdno") or ""): position
+            for position in snapshot.get("positions") or []
+        }
+        for entry in constraints.get("target_symbols") or []:
+            entry["target_weight"] = min(entry["target_weight"], max_position_weight)
+        for entry in constraints.get("max_symbol_weights") or []:
+            entry["max_weight"] = min(entry["max_weight"], max_position_weight)
+        if "max_individual_stock_weight" in constraints:
+            constraints["max_individual_stock_weight"] = min(
+                constraints["max_individual_stock_weight"], max_position_weight
+            )
+        if "target_cash_weight" in constraints:
+            constraints["target_cash_weight"] = max(
+                constraints["target_cash_weight"], min_cash_weight
+            )
+            OllamaClient._clamp_cash_target_to_sellable(constraints, snapshot)
+            OllamaClient._clamp_cash_target_to_concentration(
+                constraints, snapshot, risk_constraints
+            )
+        if 0 < max_position_weight < 1.0:
+            # The validator only ever sees `constraints`, and it needs the cap
+            # to stop naming candidates a single share of which already breaks
+            # it. A live retry offered SK하이닉스 at 13.3% under a 10% cap.
+            constraints["position_weight_cap"] = max_position_weight
+        OllamaClient._record_cash_target_breadth(
+            constraints, snapshot, max_position_weight
+        )
+        if total_value <= 0:
+            return
+        for entry in constraints.get("target_quantities") or []:
+            price = _krw_basis_price(positions.get(entry["symbol"]) or {})
+            if price is None:
+                continue
+            affordable = math.floor(total_value * max(0.0, max_position_weight) / price)
+            entry["target_quantity"] = min(entry["target_quantity"], affordable)
+        OllamaClient._clamp_targets_to_candidate_capacity(
+            constraints, positions, total_value, max_position_weight
+        )
+
+    @staticmethod
+    def _won_reachable_ceiling(snapshot: dict[str, Any]) -> float | None:
+        """The highest cash share the account can reach, as a weight.
+
+        Selling every KRX holding is the whole lever: an overseas holding is
+        frozen and its value never returns as won.
+        """
+        projection = project_account_after_plan(snapshot, [])
+        total_value = projection["total_value"]
+        if total_value <= 0:
+            return None
+        sellable = 0.0
+        for position in snapshot.get("positions") or []:
+            price = _krw_basis_price(position)
+            if price is None:
+                continue
+            sellable += price * _held_quantity(position)
+        return (projection["krw_cash"] + sellable) / total_value
+
+    @staticmethod
+    def _clamp_cash_target_to_concentration(
+        constraints: dict[str, Any],
+        snapshot: dict[str, Any],
+        risk_constraints: dict[str, Any],
+    ) -> None:
+        """Keep a cash target inside the country and currency caps.
+
+        Every candidate is KRX now, so both caps measure one thing: how much of
+        the account may be invested at all. A 70% country cap is a 30% cash
+        floor. Without this the plan was accepted here and refused by the risk
+        engine as "KR 비중 75.00%가 한도를 초과합니다" - a sentence about a
+        request the user never made. The settings screen wins, visibly.
+        """
+        target = constraints.get("target_cash_weight")
+        if isinstance(target, bool) or not isinstance(target, (int, float)):
+            return
+        caps = [
+            float(risk_constraints[key])
+            for key in ("max_country_weight", "max_currency_weight")
+            if not isinstance(risk_constraints.get(key), bool)
+            and isinstance(risk_constraints.get(key), (int, float))
+        ]
+        if not caps or min(caps) >= 1.0:
+            return
+        ceiling = OllamaClient._won_reachable_ceiling(snapshot)
+        if ceiling is None:
+            return
+        floor = ceiling - min(caps)
+        if float(target) < floor - 1e-9:
+            constraints["cash_clamped_from"] = float(target)
+            constraints["cash_clamp_reason"] = "concentration"
+            constraints["cash_clamp_limit"] = min(caps)
+            constraints["target_cash_weight"] = floor
+
+    @staticmethod
+    def _clamp_cash_target_to_sellable(
+        constraints: dict[str, Any],
+        snapshot: dict[str, Any],
+    ) -> None:
+        """Hold a cash target to what selling everything sellable can reach.
+
+        Only a KRX order settles from the 원화 예수금, so the deposit rises no
+        further than selling every KRX holding takes it. A live run asked for
+        85% against a ceiling of 76.6% - the rest of the account is frozen
+        overseas holdings - and the app spent eight retries telling the model to
+        reduce quantities that were already zero.
+        """
+        target = constraints.get("target_cash_weight")
+        if isinstance(target, bool) or not isinstance(target, (int, float)):
+            return
+        ceiling = OllamaClient._won_reachable_ceiling(snapshot)
+        if ceiling is None:
+            return
+        if float(target) > ceiling + 1e-9:
+            constraints["cash_clamped_from"] = float(target)
+            constraints["cash_clamp_reason"] = "sellable"
+            constraints["target_cash_weight"] = ceiling
+
+    @staticmethod
+    def _record_cash_target_breadth(
+        constraints: dict[str, Any],
+        snapshot: dict[str, Any],
+        max_position_weight: float,
+    ) -> None:
+        """How many holdings a cash target needs before the cap stops it.
+
+        Lowering the deposit to 30% of a 13,000,000 account means spending
+        5,800,000 of it, and a 10% cap lets one symbol take 1,300,000. No plan
+        of two or three holdings can get there, and the model kept sending them
+        because nothing told it how wide the plan had to be.
+        """
+        target = constraints.get("target_cash_weight")
+        if (
+            isinstance(target, bool)
+            or not isinstance(target, (int, float))
+            or max_position_weight >= 1.0
+            or max_position_weight <= 0
+        ):
+            return
+        projection = project_account_after_plan(snapshot, [])
+        total_value = projection["total_value"]
+        if total_value <= 0:
+            return
+        spend = projection["krw_cash"] - float(target) * total_value
+        if spend <= 0:
+            return
+        constraints["minimum_position_count"] = math.ceil(
+            spend / (max_position_weight * total_value) - 1e-9
+        )
+
+    @staticmethod
+    def _clamp_targets_to_candidate_capacity(
+        constraints: dict[str, Any],
+        positions: dict[str, dict[str, Any]],
+        total_value: float,
+        max_position_weight: float,
+    ) -> None:
+        """Hold an asset-class target to what the candidates can carry.
+
+        A per-symbol cap limits a whole asset class too: with the cap at 10% and
+        two S&P funds on the list, 30% of the account cannot be S&P however the
+        shares are arranged. Left unclamped the validator kept refusing plans
+        for missing a weight no plan could reach, and eight retries later the
+        request failed with a message that blamed the model for the user's own
+        setting. The settings screen wins here as it does everywhere else.
+        """
+        if max_position_weight >= 1.0:
+            return
+        capacity: dict[str, float] = {}
+        for symbol, position in positions.items():
+            price = _krw_basis_price(position)
+            if (
+                position.get("eligible_for_proposal") is not True
+                and not _held_quantity(position)
+            ):
+                continue
+            if price is None:
+                continue
+            affordable = math.floor(total_value * max_position_weight / price)
+            if affordable <= 0:
+                continue
+            share = min(max_position_weight, affordable * price / total_value)
+            bucket = OllamaClient._allocation_bucket(symbol, position)
+            country = instrument_country(position)
+            capacity[bucket] = capacity.get(bucket, 0.0) + share
+            capacity[f"{country}:{bucket}"] = (
+                capacity.get(f"{country}:{bucket}", 0.0) + share
+            )
+
+        for key, key_of in (
+            ("target_buckets", lambda entry: str(entry.get("bucket") or "")),
+            (
+                "target_groups",
+                lambda entry: f"{entry.get('country')}:{entry.get('bucket')}",
+            ),
+        ):
+            for entry in constraints.get(key) or []:
+                reachable = capacity.get(key_of(entry), 0.0)
+                if entry["target_weight"] > reachable + 1e-9:
+                    entry["clamped_from"] = entry["target_weight"]
+                    entry["target_weight"] = reachable
+                # How many symbols the class needs before the cap stops being
+                # the binding constraint. One fund cannot be 30% of an account
+                # whose symbols are capped at 10%.
+                entry["minimum_symbol_count"] = max(
+                    1,
+                    math.ceil(entry["target_weight"] / max_position_weight - 1e-9),
+                )
 
     @staticmethod
     def _parse_user_request_constraints(user_request: str) -> dict[str, Any]:
@@ -689,21 +1449,41 @@ class OllamaClient:
             ),
             (
                 "short_term_bond_etf",
-                ("단기채 etf", "단기채권 etf", "short term bond", "short-term bond"),
+                # "단기채 20퍼센트" is the same request as "단기채 etf
+                # 20퍼센트", and requiring the suffix meant a live run naming
+                # the asset class went undetected.
+                (
+                    "단기채",
+                    "단기채권",
+                    "short term bond",
+                    "short-term bond",
+                ),
             ),
             ("individual_stocks", ("개별주", "개별 종목", "individual stock")),
         )
+        country_keywords = (
+            ("KR", ("한국 개별주", "국내 개별주", "korean stocks")),
+            ("US", ("미국 개별주", "미국 주식", "us stocks")),
+        )
+        # Every asset class this request could name. A percentage belongs to
+        # the nearest one before it, so each search stops where the next begins.
+        all_keywords = tuple(
+            keyword
+            for _name, keywords in (*bucket_keywords, *country_keywords)
+            for keyword in keywords
+        )
         for bucket, keywords in bucket_keywords:
-            weight = OllamaClient._weight_near_keywords(text, keywords)
+            weight = OllamaClient._weight_near_keywords(
+                text, keywords, all_keywords
+            )
             if weight is not None:
                 target_buckets.append({"bucket": bucket, "target_weight": weight})
 
         target_groups = []
-        for country, keywords in (
-            ("KR", ("한국 개별주", "국내 개별주", "korean stocks")),
-            ("US", ("미국 개별주", "미국 주식", "us stocks")),
-        ):
-            weight = OllamaClient._weight_near_keywords(text, keywords)
+        for country, keywords in country_keywords:
+            weight = OllamaClient._weight_near_keywords(
+                text, keywords, all_keywords
+            )
             if weight is not None:
                 target_groups.append(
                     {
@@ -771,22 +1551,10 @@ class OllamaClient:
         user_request: str,
         allowed_positions: dict[str, dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        text = " ".join(str(user_request or "").lower().split())
+        text, known_aliases = _request_alias_context(user_request, allowed_positions)
         targets = []
-        known_aliases = {
-            alias
-            for symbol, position in allowed_positions.items()
-            for alias in (
-                str(symbol or "").strip().lower(),
-                str(position.get("prdt_name") or "").strip().lower(),
-            )
-            if len(alias) >= 2
-        }
         for symbol, position in sorted(allowed_positions.items()):
-            aliases = {
-                str(symbol or "").strip().lower(),
-                str(position.get("prdt_name") or "").strip().lower(),
-            }
+            aliases = _position_aliases(symbol, position)
             weight = None
             for alias in sorted(aliases, key=len, reverse=True):
                 if len(alias) < 2:
@@ -860,22 +1628,10 @@ class OllamaClient:
         user_request: str,
         allowed_positions: dict[str, dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        text = " ".join(str(user_request or "").lower().split())
+        text, known_aliases = _request_alias_context(user_request, allowed_positions)
         targets = []
-        known_aliases = {
-            alias
-            for symbol, position in allowed_positions.items()
-            for alias in (
-                str(symbol or "").strip().lower(),
-                str(position.get("prdt_name") or "").strip().lower(),
-            )
-            if len(alias) >= 2
-        }
         for symbol, position in sorted(allowed_positions.items()):
-            aliases = {
-                str(symbol or "").strip().lower(),
-                str(position.get("prdt_name") or "").strip().lower(),
-            }
+            aliases = _position_aliases(symbol, position)
             maximum = None
             for alias in sorted(aliases, key=len, reverse=True):
                 if len(alias) < 2:
@@ -918,22 +1674,10 @@ class OllamaClient:
         user_request: str,
         allowed_positions: dict[str, dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        text = " ".join(str(user_request or "").lower().split())
+        text, known_aliases = _request_alias_context(user_request, allowed_positions)
         targets = []
-        known_aliases = {
-            alias
-            for symbol, position in allowed_positions.items()
-            for alias in (
-                str(symbol or "").strip().lower(),
-                str(position.get("prdt_name") or "").strip().lower(),
-            )
-            if len(alias) >= 2
-        }
         for symbol, position in sorted(allowed_positions.items()):
-            aliases = {
-                str(symbol or "").strip().lower(),
-                str(position.get("prdt_name") or "").strip().lower(),
-            }
+            aliases = _position_aliases(symbol, position)
             quantity = None
             for alias in sorted(aliases, key=len, reverse=True):
                 if len(alias) < 2:
@@ -1004,13 +1748,27 @@ class OllamaClient:
     def _weight_near_keywords(
         text: str,
         keywords: tuple[str, ...],
+        stop_keywords: tuple[str, ...] = (),
     ) -> float | None:
+        """The share this request asks for the thing `keywords` names.
+
+        The window stops at the next asset class the sentence mentions.
+        Without that, the first percentage within 80 characters was taken no
+        matter what stood in between, so "단기채는 빼고 개별주 30%로 해줘" asked
+        for 30% of the very thing it said to drop - and the app then enforced
+        both, refusing every plan that did not hold 60%.
+        """
         for keyword in keywords:
             index = text.find(keyword)
             if index < 0:
                 continue
-            window = text[index : index + 80]
-            match = _PERCENT_PATTERN.search(window)
+            start = index + len(keyword)
+            end = min(index + 80, len(text))
+            for other in stop_keywords:
+                position = text.find(other, start)
+                if 0 <= position < end:
+                    end = position
+            match = _PERCENT_PATTERN.search(text[index:end])
             if match:
                 return float(match.group(1)) / 100
         return None
@@ -1028,6 +1786,271 @@ class OllamaClient:
             if match:
                 return float(match.group(1)) / 100
         return None
+
+    @staticmethod
+    def _current_exposure(
+        snapshot: dict[str, Any], total_value: float
+    ) -> dict[str, Any]:
+        """Group the holdings the way the risk limits are written.
+
+        `risk_constraints` states a ceiling per country and per currency but not
+        where the account currently sits, leaving the model to add up 60-odd rows
+        itself. It is grouped here with the same country and fund tests the risk
+        engine and the sizing use, so every side is talking about one number.
+        """
+        if total_value <= 0:
+            return {}
+        countries: dict[str, float] = {}
+        currencies: dict[str, float] = {}
+        kinds: dict[str, float] = {}
+        largest = 0.0
+        held = 0
+        for position in snapshot.get("positions") or []:
+            try:
+                if float(position.get("hldg_qty") or 0) == 0:
+                    continue
+                value = float(
+                    position.get("krw_evaluation_amount")
+                    or position.get("evlu_amt")
+                    or 0
+                )
+            except (TypeError, ValueError):
+                continue
+            if value <= 0:
+                continue
+            held += 1
+            weight = value / total_value
+            largest = max(largest, weight)
+            country = instrument_country(position)
+            currency = str(position.get("currency") or "UNKNOWN")
+            kind = "ETF" if _is_fund(position.get("prdt_name")) else "STOCK"
+            countries[country] = countries.get(country, 0.0) + weight
+            currencies[currency] = currencies.get(currency, 0.0) + weight
+            kinds[kind] = kinds.get(kind, 0.0) + weight
+
+        def rounded(mapping: dict[str, float]) -> dict[str, float]:
+            return {key: round(value, 4) for key, value in sorted(mapping.items())}
+
+        return {
+            "by_country": rounded(countries),
+            "by_currency": rounded(currencies),
+            "by_instrument_kind": rounded(kinds),
+            "largest_position_weight": round(largest, 4),
+            "held_position_count": held,
+        }
+
+    @staticmethod
+    def _cash_by_currency(
+        snapshot: dict[str, Any], total_value: float
+    ) -> list[dict[str, Any]]:
+        """Split the deposit the way orders actually draw on it.
+
+        One lumped `cash_evaluation_amount_krw` hid that the deposit is held per
+        currency, so a request to cut 원화 예수금 read as a request to cut cash
+        in general and could be answered with overseas buys that never touch it.
+        """
+        try:
+            total_cash = float(snapshot.get("cash_evaluation_amount") or 0)
+        except (TypeError, ValueError):
+            return []
+
+        def row(currency: str, krw_amount: float) -> dict[str, Any]:
+            entry: dict[str, Any] = {
+                "currency": currency,
+                "krw_amount": round(krw_amount),
+            }
+            if total_value > 0:
+                entry["weight"] = round(krw_amount / total_value, 4)
+            return entry
+
+        overseas: list[dict[str, Any]] = []
+        overseas_total = 0.0
+        for item in snapshot.get("overseas_currencies") or []:
+            try:
+                krw_amount = float(item.get("krw_amount") or 0)
+            except (TypeError, ValueError):
+                continue
+            if krw_amount <= 0:
+                continue
+            overseas_total += krw_amount
+            overseas.append(row(str(item.get("currency") or "UNKNOWN"), krw_amount))
+        return [row("KRW", max(0.0, total_cash - overseas_total)), *overseas]
+
+    @staticmethod
+    def _cash_funding_note(snapshot: dict[str, Any]) -> str:
+        """How an order draws on the deposit, which decides what can reduce it."""
+        if str(snapshot.get("environment") or "").lower() == "paper":
+            return (
+                "모의투자 환경에서는 해외 주문을 KIS가 통화별 주문가능금액으로 처리하고 "
+                "원화 예수금을 환전하지 않는다. 그래서 해외 종목은 매수도 매도도 원화 예수금과 "
+                "이어지지 않으며, 목표 수량을 현재 보유 수량에서 바꿀 수 없다. 해외 자산에 "
+                "투자하려면 KRX에 상장된 해외 지수·채권 ETF를 사용한다. 모든 주문은 KRX "
+                "종목이며 원화 예수금에서 결제된다."
+            )
+        return (
+            "해외 종목 매수는 해당 통화 예수금을 사용하며, 부족하면 원화 예수금의 환전이 필요하다. "
+            "KRX 종목 매수는 원화 예수금을 직접 사용한다."
+        )
+
+    @staticmethod
+    def _symbols_with_room_to_grow(
+        allocation_weights: dict[str, float],
+        one_share_weights: dict[str, float],
+        allocation_buckets: dict[str, str],
+        positions: dict[str, dict[str, Any]],
+        constraints: dict[str, Any],
+    ) -> set[str]:
+        """Symbols one more share of which still satisfies every named target.
+
+        The same question the validator asks, so the retry hint cannot offer a
+        move the validator would refuse - or withhold one it would take.
+        """
+        cap = constraints.get("position_weight_cap")
+        capped = not isinstance(cap, bool) and isinstance(cap, (int, float))
+        room = set()
+        for symbol, weight in allocation_weights.items():
+            granularity = one_share_weights.get(symbol)
+            if not granularity:
+                continue
+            grown = float(weight) + float(granularity)
+            if capped and grown > float(cap) + 0.0001:
+                continue
+            candidate = dict(allocation_weights)
+            candidate[symbol] = grown
+            if OllamaClient._allocation_weights_meet_targets(
+                candidate,
+                one_share_weights,
+                allocation_buckets,
+                positions,
+                constraints,
+            ):
+                room.add(symbol)
+        return room
+
+    @staticmethod
+    def _cash_correction_hint(
+        snapshot: dict[str, Any],
+        cash_is_too_high: bool,
+        chosen: set[str] | None = None,
+        position_weight_cap: float | None = None,
+        satisfied_buckets: set[str] | None = None,
+        room_to_grow: set[str] | None = None,
+    ) -> str:
+        """Which symbols can still move the cash share, for the retry.
+
+        A rejection that only restates the gap sends the model back with the
+        same information it already had, and it answered with the same plan.
+        Naming the one market whose orders touch the 원화 예수금, and the
+        candidates in it, is what the model was missing.
+
+        When the plan has to get wider, the symbols already in it are not the
+        answer: the model kept re-sending the same four because the hint kept
+        listing them. Pass ``chosen`` and the unused candidates are named first.
+
+        They are named first, not alone. Dropping them outright hid the fix
+        instead: across every rejection measured this way, the single share
+        that closed the gap was on a symbol the plan had already picked, and
+        the hint listed only the ones it had not. ``room_to_grow`` decides
+        which of those can still take one - a symbol already at the per-symbol
+        cap cannot, and naming it is what sent the model back with the same
+        plan in the first place.
+        """
+        listing_spares = cash_is_too_high and chosen is not None
+        cap_notional = None
+        if (
+            cash_is_too_high
+            and not isinstance(position_weight_cap, bool)
+            and isinstance(position_weight_cap, (int, float))
+            and position_weight_cap > 0
+        ):
+            total_value = project_account_after_plan(snapshot, [])["total_value"]
+            if total_value > 0:
+                cap_notional = float(position_weight_cap) * total_value
+        krx: list[str] = []
+        picked: list[str] = []
+        for position in snapshot.get("positions") or []:
+            symbol = str(position.get("pdno") or "")
+            if str(position.get("market") or "") != "KRX":
+                continue
+            if (
+                position.get("eligible_for_proposal") is False
+                and not _held_quantity(position)
+            ):
+                continue
+            price = _krw_basis_price(position)
+            if price is None or price <= 0:
+                continue
+            if not cash_is_too_high and not _held_quantity(position):
+                # Raising the deposit means selling, and a symbol the account
+                # does not hold cannot be sold. A live retry offered seven of
+                # them as the way to reach a higher cash share.
+                continue
+            if cap_notional is not None and price > cap_notional:
+                # One share already breaks the per-symbol cap, so offering it
+                # offers a purchase the sizer will strip back out.
+                continue
+            if (
+                cash_is_too_high
+                and satisfied_buckets
+                and OllamaClient._allocation_bucket(symbol, position)
+                in satisfied_buckets
+                and not (room_to_grow and symbol in room_to_grow)
+            ):
+                # A satisfied class is not a closed one: its target has a
+                # tolerance, and one more share of a fund often still lands
+                # inside it. Excluding the whole class hid the only move that
+                # closed the cash gap.
+                continue
+            entry = (
+                f"{symbol}({str(position.get('prdt_name') or symbol)}, "
+                f"{price:,.0f}원, 보유 {_held_quantity(position)}주)"
+            )
+            if listing_spares and symbol in chosen:
+                if room_to_grow is not None and symbol in room_to_grow:
+                    picked.append(entry)
+                continue
+            krx.append(entry)
+        lever = (
+            "현금 비중을 낮추려면 KRX 종목의 목표 수량을 늘리세요."
+            if cash_is_too_high
+            else "현금 비중을 높이려면 KRX 보유 종목의 목표 수량을 줄이세요."
+        )
+        if not krx:
+            if listing_spares:
+                return (
+                    OllamaClient._cash_funding_note(snapshot)
+                    + " 허용 후보 KRX 종목을 이미 모두 선택했습니다."
+                )
+            if not cash_is_too_high:
+                return (
+                    OllamaClient._cash_funding_note(snapshot)
+                    + " 매도할 수 있는 KRX 보유 종목이 없어 원화 예수금을 더 늘릴 수 "
+                    "없습니다."
+                )
+            return (
+                OllamaClient._cash_funding_note(snapshot)
+                + " 현재 허용 후보에 KRX 종목이 없어 원화 예수금을 움직일 수 없습니다."
+            )
+        if listing_spares and picked:
+            return (
+                OllamaClient._cash_funding_note(snapshot)
+                + " "
+                + lever
+                + (
+                    (" 아직 선택하지 않은 KRX 후보: " + ", ".join(krx[:5]) + ".")
+                    if krx
+                    else ""
+                )
+                + " 이미 고른 종목의 수량을 늘려도 됩니다: "
+                + ", ".join(picked[:5])
+            )
+        return (
+            OllamaClient._cash_funding_note(snapshot)
+            + " "
+            + lever
+            + (" 아직 선택하지 않은 KRX 후보: " if listing_spares else " KRX 후보: ")
+            + ", ".join(krx[:8])
+        )
 
     @staticmethod
     def _compact_account_snapshot(
@@ -1087,7 +2110,7 @@ class OllamaClient:
                     name,
                     str(position.get("market") or ""),
                     str(position.get("currency") or ""),
-                    "ETF" if "ETF" in name.upper() else "STOCK",
+                    "ETF" if _is_fund(name) else "STOCK",
                     str(position.get("hldg_qty") or "0"),
                     str(evaluation_amount),
                     current_weight,
@@ -1095,18 +2118,21 @@ class OllamaClient:
                     str(base_price or ""),
                     maximum_quantity,
                     str(market_data.get("change_rate") or ""),
+                    str(market_data.get("change_rate_5d") or ""),
+                    str(market_data.get("change_rate_20d") or ""),
+                    str(market_data.get("range_position") or ""),
+                    # Whether a holding is up or down is the first thing you
+                    # would ask before selling it; the model could not see it.
+                    str(position.get("pchs_avg_pric") or ""),
+                    str(position.get("evlu_pfls_rt") or ""),
                     source_indexes.get(source_url),
                     str(market_data.get("quote_status") or "current"),
                 ]
             )
-        try:
-            current_cash_weight = (
-                float(snapshot.get("cash_evaluation_amount") or 0) / total_value
-                if total_value > 0
-                else 0.0
-            )
-        except (TypeError, ValueError):
-            current_cash_weight = 0.0
+        # The cash weight is the 원화 예수금 over total assets. A foreign balance
+        # is an asset, not money a domestic order can spend, and the risk engine
+        # measures the same thing the same way.
+        current_cash_weight = project_account_after_plan(snapshot, [])["cash_weight"]
         return {
             "id": snapshot.get("id"),
             "captured_at": snapshot.get("captured_at"),
@@ -1114,7 +2140,10 @@ class OllamaClient:
             "total_evaluation_amount_krw": snapshot.get("total_evaluation_amount"),
             "cash_evaluation_amount_krw": snapshot.get("cash_evaluation_amount"),
             "current_cash_weight": current_cash_weight,
+            "cash_by_currency": OllamaClient._cash_by_currency(snapshot, total_value),
+            "cash_funding_note": OllamaClient._cash_funding_note(snapshot),
             "weight_basis": "total assets including cash",
+            "cash_weight_basis": "원화 예수금 ÷ 총자산",
             "domestic_evaluation_amount_krw": snapshot.get(
                 "domestic_evaluation_amount"
             ),
@@ -1135,11 +2164,17 @@ class OllamaClient:
                 "base_price_krw",
                 "maximum_affordable_quantity",
                 "change_rate",
+                "change_rate_5d",
+                "change_rate_20d",
+                "range_position",
+                "purchase_average_price",
+                "unrealized_return_rate",
                 "source_index",
                 "quote_status",
             ],
             "position_rows": rows,
             "market_data_sources": source_urls,
+            "current_exposure": OllamaClient._current_exposure(snapshot, total_value),
         }
 
     @staticmethod
@@ -1286,19 +2321,35 @@ class OllamaClient:
         proposal = result.get("proposal")
         if not isinstance(proposal, dict) or proposal.get("status") == "none":
             return
-        allocations = proposal.get("allocations") if isinstance(proposal, dict) else None
-        if not isinstance(allocations, list):
+        context = _proposal_context(proposal, snapshot)
+        if context is None:
             return
-        try:
-            total_value = float(snapshot.get("total_evaluation_amount") or 0)
-        except (TypeError, ValueError):
-            return
-        if total_value <= 0:
-            return
-        positions = {
-            str(position.get("pdno") or ""): position
-            for position in snapshot.get("positions") or []
-        }
+        cash_clamped_from = user_request_constraints.get("cash_clamped_from")
+        if isinstance(cash_clamped_from, (int, float)) and not isinstance(
+            cash_clamped_from, bool
+        ):
+            # Silently handing back a smaller number than the user asked for is
+            # what the clamp is meant to prevent, not to cause.
+            reached = float(user_request_constraints["target_cash_weight"])
+            if user_request_constraints.get("cash_clamp_reason") == "concentration":
+                limit = float(user_request_constraints.get("cash_clamp_limit") or 0)
+                why = (
+                    f"계획 변수의 국가·통화 집중도 한도 {limit:.0%}보다 많이 "
+                    f"투자해야 해서 {reached:.1%}로 계획했습니다. 한도를 올리려면 "
+                    "계획 변수에서 바꾸세요."
+                )
+            else:
+                why = (
+                    f"KRX 보유를 모두 팔아도 닿지 않아 {reached:.1%}로 "
+                    "계획했습니다. 나머지 자산은 원화 예수금으로 되돌릴 수 없는 "
+                    "해외 보유입니다."
+                )
+            result["summary"] = (
+                f"{str(result.get('summary') or '').strip()} 요청한 현금 비중 "
+                f"{float(cash_clamped_from):.0%}는 {why}"
+            ).strip()
+        allocations, total_value, positions = context
+
         target_sets = []
         for target in user_request_constraints.get("target_buckets") or []:
             bucket = str(target.get("bucket") or "")
@@ -1319,10 +2370,7 @@ class OllamaClient:
                     lambda symbol, position, expected_bucket=bucket, expected_country=country: (
                         OllamaClient._allocation_bucket(symbol, position)
                         == expected_bucket
-                        and MARKET_COUNTRIES.get(
-                            str(position.get("market") or ""), "UNKNOWN"
-                        )
-                        == expected_country
+                        and instrument_country(position) == expected_country
                     ),
                 )
             )
@@ -1344,13 +2392,22 @@ class OllamaClient:
             user_request_constraints.get("individual_stock_symbols_within_cap") or []
         )
         for target, matches_target in target_sets:
-            if any(
-                symbol in positions and matches_target(symbol, positions[symbol])
+            already = sum(
+                1
                 for symbol in proposed_symbols
-            ):
+                if symbol in positions and matches_target(symbol, positions[symbol])
+            )
+            # A class the request named has to be represented, and under a
+            # per-symbol cap one holding is not enough to represent it. Adding
+            # more of a class the user asked for by name is filling in their own
+            # request; which companies to hold is still the model's to choose.
+            wanted = max(1, int(target.get("minimum_symbol_count") or 1))
+            if already >= wanted:
                 continue
             candidates = []
             for symbol, position in positions.items():
+                if symbol in proposed_symbols:
+                    continue
                 if (
                     position.get("eligible_for_proposal") is False
                     and float(position.get("hldg_qty") or 0) == 0
@@ -1377,22 +2434,24 @@ class OllamaClient:
                     continue
                 if price > 0:
                     candidates.append((price, symbol, position))
-            if not candidates:
-                continue
-            _price, symbol, position = min(candidates)
-            source_url = str((position.get("market_data") or {}).get("source_url") or "")
-            allocations.append(
-                {
-                    "symbol": symbol,
-                    "market": str(position.get("market") or ""),
-                    "currency": str(position.get("currency") or ""),
-                    "target_quantity": 0,
-                    "max_price_deviation_rate": 0.05,
-                    "rationale": "사용자가 요청한 목표 자산군이 누락되지 않도록 포함했습니다.",
-                    "source_urls": [source_url] if source_url else [],
-                }
-            )
-            proposed_symbols.add(symbol)
+            for _price, symbol, position in sorted(candidates)[: wanted - already]:
+                source_url = str(
+                    (position.get("market_data") or {}).get("source_url") or ""
+                )
+                allocations.append(
+                    {
+                        "symbol": symbol,
+                        "market": str(position.get("market") or ""),
+                        "currency": str(position.get("currency") or ""),
+                        "target_quantity": 0,
+                        "max_price_deviation_rate": 0.05,
+                        "rationale": (
+                            "사용자가 요청한 목표 자산군이 누락되지 않도록 포함했습니다."
+                        ),
+                        "source_urls": [source_url] if source_url else [],
+                    }
+                )
+                proposed_symbols.add(symbol)
 
         explicit_target_weight = OllamaClient._explicit_portfolio_weight(
             user_request_constraints,
@@ -1410,14 +2469,19 @@ class OllamaClient:
                     continue
                 symbol = str(allocation.get("symbol") or "")
                 position = positions.get(symbol)
-                if position and not any(
-                    matches_target(symbol, position)
-                    for _target, matches_target in target_sets
+                if (
+                    position
+                    and not any(
+                        matches_target(symbol, position)
+                        for _target, matches_target in target_sets
+                    )
                 ):
                     allocation["target_quantity"] = 0
-        elif explicit_target_weight > 0 or user_request_constraints.get(
-            "target_quantities"
-        ):
+        elif target_sets or user_request_constraints.get("target_quantities"):
+            # Only a request that names instruments freezes the ones it did not
+            # name. A cash share names none: reading it as one threw away every
+            # symbol the model had chosen and left sizing to pick replacements,
+            # which is selection, not sizing.
             for allocation in allocations:
                 if not isinstance(allocation, dict):
                     continue
@@ -1435,6 +2499,25 @@ class OllamaClient:
                 if current_quantity >= 0 and current_quantity.is_integer():
                     allocation["target_quantity"] = int(current_quantity)
 
+        # One basis for the whole pass. A requested weight is a share of the
+        # account the plan leaves behind, and an overseas buy raises that, so
+        # each sizing step would otherwise raise the total the next step
+        # measures against - three buckets in a row and the quantities run
+        # away. `_reduce_target_overflow` corrects against the live total after.
+        try:
+            spendable = float(snapshot.get("cash_evaluation_amount") or 0)
+        except (TypeError, ValueError):
+            spendable = 0.0
+        weight_basis = (
+            min(
+                project_account_after_plan(snapshot, allocations)["total_value"],
+                # Overseas buying is what raises the total, and it cannot spend
+                # more than the cash on hand. Without this ceiling an oversized
+                # proposal set the basis from its own oversized numbers.
+                total_value + spendable,
+            )
+            or total_value
+        )
         for target, matches_target in target_sets:
             target_weight = target.get("target_weight")
             if (
@@ -1448,7 +2531,10 @@ class OllamaClient:
                     continue
                 symbol = str(allocation.get("symbol") or "")
                 position = positions.get(symbol)
-                if not position or not matches_target(symbol, position):
+                if (
+                    not position
+                    or not matches_target(symbol, position)
+                ):
                     continue
                 market_data = position.get("market_data") or {}
                 raw_price = (
@@ -1464,18 +2550,32 @@ class OllamaClient:
                     priced_allocations.append((allocation, price))
             if not priced_allocations:
                 continue
-            target_notional = total_value * max(0.0, float(target_weight))
+            target_notional = weight_basis * max(0.0, float(target_weight))
             OllamaClient._set_closest_target_quantities(
                 priced_allocations,
                 target_notional,
             )
+            clamped_from = target.get("clamped_from")
             for allocation, price in priced_allocations:
                 quantity = allocation["target_quantity"]
                 rationale = str(allocation.get("rationale") or "").strip()
-                adjustment = (
-                    "애플리케이션이 사용자 요청 비중으로 목표 수량을 "
-                    f"{quantity}주로 계산했습니다."
-                )
+                if isinstance(clamped_from, (int, float)) and not isinstance(
+                    clamped_from, bool
+                ):
+                    # The user asked for more of this class than their own
+                    # per-symbol cap lets the candidate list carry. Saying so is
+                    # the difference between a setting and a silent shortfall.
+                    adjustment = (
+                        f"요청 {float(clamped_from):.0%}는 종목 비중 한도 안에서 "
+                        f"허용 후보로 채울 수 없어 애플리케이션이 "
+                        f"{float(target.get('target_weight') or 0):.0%}로 낮춰 목표 "
+                        f"수량을 {quantity}주로 계산했습니다."
+                    )
+                else:
+                    adjustment = (
+                        "애플리케이션이 사용자 요청 비중으로 목표 수량을 "
+                        f"{quantity}주로 계산했습니다."
+                    )
                 allocation["rationale"] = f"{rationale} {adjustment}".strip()
 
         individual_cap = user_request_constraints.get("max_individual_stock_weight")
@@ -1493,29 +2593,31 @@ class OllamaClient:
                     != "individual_stocks"
                 ):
                     continue
-                market_data = position.get("market_data") or {}
-                raw_price = (
-                    market_data.get("price")
-                    if str(position.get("currency") or "KRW") == "KRW"
-                    else market_data.get("base_price")
-                )
-                try:
-                    price = float(raw_price or 0)
-                except (TypeError, ValueError):
-                    continue
-                if price <= 0:
+                price = _krw_basis_price(position)
+                if price is None:
                     continue
                 maximum_quantity = math.floor(
-                    total_value * max(0.0, float(individual_cap)) / price
+                    weight_basis * max(0.0, float(individual_cap)) / price
                 )
                 allocation["target_quantity"] = min(
                     int(allocation.get("target_quantity") or 0),
                     maximum_quantity,
                 )
 
+        cash_shaping = None
         if not isinstance(target_cash_weight, bool) and isinstance(
             target_cash_weight, (int, float)
         ):
+            # `1 - target_cash_weight` was the whole plan's size only while
+            # buying was assumed to convert cash one for one. It does not: the
+            # projection knows which market each order draws on, so the budget
+            # is built from it instead.
+            projection = project_account_after_plan(snapshot, [])
+            cash_shaping = {
+                "krw_cash": projection["krw_cash"],
+                "total_value": projection["total_value"],
+                "target_weight": float(target_cash_weight),
+            }
             target_invested = max(0.0, 1.0 - float(target_cash_weight))
         elif targets_cover_portfolio:
             target_invested = 1.0
@@ -1532,7 +2634,11 @@ class OllamaClient:
                     target_invested < 1.0
                 ),
                 max_individual_stock_weight=individual_cap,
+                position_weight_cap=user_request_constraints.get(
+                    "position_weight_cap"
+                ),
                 restrict_additions_to_targets=targets_cover_portfolio,
+                cash_shaping=cash_shaping,
             )
 
     @staticmethod
@@ -1545,19 +2651,10 @@ class OllamaClient:
         if not limits or not isinstance(result, dict):
             return
         proposal = result.get("proposal")
-        allocations = proposal.get("allocations") if isinstance(proposal, dict) else None
-        if not isinstance(allocations, list):
+        context = _proposal_context(proposal, snapshot)
+        if context is None:
             return
-        try:
-            total_value = float(snapshot.get("total_evaluation_amount") or 0)
-        except (TypeError, ValueError):
-            return
-        if total_value <= 0:
-            return
-        positions = {
-            str(position.get("pdno") or ""): position
-            for position in snapshot.get("positions") or []
-        }
+        allocations, total_value, positions = context
         allocations_by_symbol = {
             str(allocation.get("symbol") or ""): allocation
             for allocation in allocations
@@ -1575,17 +2672,8 @@ class OllamaClient:
                 or not isinstance(maximum, (int, float))
             ):
                 continue
-            market_data = position.get("market_data") or {}
-            raw_price = (
-                market_data.get("price")
-                if str(position.get("currency") or "KRW") == "KRW"
-                else market_data.get("base_price")
-            )
-            try:
-                price = float(raw_price or 0)
-            except (TypeError, ValueError):
-                continue
-            if price <= 0:
+            price = _krw_basis_price(position)
+            if price is None:
                 continue
             maximum_quantity = math.floor(
                 total_value * max(0.0, float(maximum)) / price
@@ -1701,7 +2789,9 @@ class OllamaClient:
         *,
         allow_nearest_overflow: bool,
         max_individual_stock_weight: Any = None,
+        position_weight_cap: Any = None,
         restrict_additions_to_targets: bool = False,
+        cash_shaping: dict[str, float] | None = None,
     ) -> None:
         priced = []
         for allocation in allocations:
@@ -1722,7 +2812,41 @@ class OllamaClient:
             if price > 0:
                 priced.append((allocation, symbol, position, price))
 
-        maximum_notional = total_value * target_invested_weight
+        if cash_shaping is None:
+            maximum_notional = total_value * target_invested_weight
+        else:
+            # Reaching a cash share w means spending C - w*T out of the 원화
+            # 예수금, and an overseas share spends none of it while adding w of
+            # its own value to what must be spent. Held quantities are already
+            # paid for, so the budget is stated against the whole target.
+            maximum_notional = (
+                float(cash_shaping["krw_cash"])
+                - float(cash_shaping["target_weight"])
+                * float(cash_shaping["total_value"])
+                + sum(
+                    price * _held_quantity(position)
+                    for _allocation, _symbol, position, price in priced
+                )
+            )
+
+        def basis() -> float:
+            """Total assets the weights are shares of, after the plan.
+
+            An overseas buy adds to the total, so a weight taken against the
+            pre-plan total is not the weight the plan reaches - and the risk
+            plan the user reads is built on the post-plan total, so the two
+            disagreed on the same number.
+            """
+            projected = total_value + sum(
+                price
+                * (
+                    int(allocation.get("target_quantity") or 0)
+                    - _held_quantity(position)
+                )
+                for allocation, _symbol, position, price in priced
+                if str(position.get("market") or "") != "KRX"
+            )
+            return projected or total_value
 
         def notional() -> float:
             return sum(
@@ -1731,18 +2855,50 @@ class OllamaClient:
             )
 
         def request_error() -> float:
-            error = (notional() / total_value - target_invested_weight) ** 2
+            weight_basis = basis()
+            error = ((notional() - maximum_notional) / total_value) ** 2
             for target, matches_target in target_sets:
                 target_weight = float(target.get("target_weight") or 0)
                 actual = sum(
                     price * int(allocation.get("target_quantity") or 0)
                     for allocation, symbol, position, price in priced
                     if matches_target(symbol, position)
-                ) / total_value
+                ) / weight_basis
                 error += (actual - target_weight) ** 2
             return error
 
+        def named_target_errors() -> tuple[float, ...]:
+            weight_basis = basis()
+            return tuple(
+                abs(
+                    sum(
+                        price * int(allocation.get("target_quantity") or 0)
+                        for allocation, symbol, position, price in priced
+                        if matches_target(symbol, position)
+                    )
+                    / weight_basis
+                    - float(target.get("target_weight") or 0)
+                )
+                for target, matches_target in target_sets
+            )
+
+        def worsens_a_named_target(baseline: tuple[float, ...]) -> bool:
+            """Whether a move buys cash accuracy with a named weight.
+
+            A cash share and a set of named weights no longer add up to one:
+            overseas buying moves the cash share without spending the deposit,
+            so a request like "S&P 30, 단기채 30, 현금 40" can be out of reach.
+            Chasing the cash half of it then pushed both buckets a third past
+            what the user asked for. The named weights are exact requests; the
+            cash share gives way, and the validator reports where it landed.
+            """
+            return any(
+                candidate > current + 1e-9
+                for candidate, current in zip(named_target_errors(), baseline)
+            )
+
         def targets_within_tolerance() -> bool:
+            weight_basis = basis()
             for target, matches_target in target_sets:
                 target_weight = float(target.get("target_weight") or 0)
                 matching = [
@@ -1753,21 +2909,40 @@ class OllamaClient:
                 actual = sum(
                     price * int(allocation.get("target_quantity") or 0)
                     for allocation, price in matching
-                ) / total_value
-                granularities = [price / total_value for _allocation, price in matching]
+                ) / weight_basis
+                granularities = [price / weight_basis for _allocation, price in matching]
                 factor = 0.5 if target.get("symbol") else 1.5
                 tolerance = max(granularities, default=0.0) * factor + 0.0001
                 if abs(actual - target_weight) > tolerance:
                     return False
             return True
 
-        while notional() > maximum_notional + 1e-6:
-            best_allocation = None
-            best_quantity = None
+        if not isinstance(position_weight_cap, bool) and isinstance(
+            position_weight_cap, (int, float)
+        ):
+            # The cap binds each symbol, not just the plan's total. Shaping used
+            # to leave a holding above it whenever the total was already small
+            # enough - a sell-down to 60% cash kept two holdings at 16.7% - and
+            # the next pass cut those holdings and undershot the request by the
+            # amount it removed. Start every pass inside the cap instead.
+            weight_basis = basis()
+            for allocation, _symbol, position, price in priced:
+                if price <= 0 or weight_basis <= 0:
+                    continue
+                allocation["target_quantity"] = min(
+                    int(allocation.get("target_quantity") or 0),
+                    math.floor(float(position_weight_cap) * weight_basis / price),
+                )
+
+        def best_reduction(
+            respect_named_targets: bool,
+        ) -> tuple[dict[str, Any], int] | None:
+            baseline_errors = named_target_errors()
+            best: tuple[dict[str, Any], int] | None = None
             best_error = request_error() if allow_nearest_overflow else float("inf")
             best_distance = abs(notional() - maximum_notional)
             overflow = notional() - maximum_notional
-            for allocation, _symbol, _position, price in priced:
+            for allocation, _symbol, position, price in priced:
                 quantity = int(allocation.get("target_quantity") or 0)
                 if quantity <= 0:
                     continue
@@ -1778,7 +2953,13 @@ class OllamaClient:
                 )
                 allocation["target_quantity"] = quantity - reduction
                 candidate_error = request_error()
-                candidate_is_valid = targets_within_tolerance()
+                candidate_is_valid = not respect_named_targets or (
+                    targets_within_tolerance()
+                    and not (
+                        cash_shaping is not None
+                        and worsens_a_named_target(baseline_errors)
+                    )
+                )
                 allocation["target_quantity"] = quantity
                 if not candidate_is_valid:
                     continue
@@ -1794,13 +2975,24 @@ class OllamaClient:
                 ):
                     best_distance = candidate_distance
                     best_error = candidate_error
-                    best_allocation = allocation
-                    best_quantity = quantity - reduction
-            if best_allocation is None:
+                    best = (allocation, quantity - reduction)
+            return best
+
+        while notional() > maximum_notional + 1e-6:
+            # What the account can spend is a hard cap; staying inside a named
+            # weight is a preference, so the second pass drops the preference
+            # rather than leave the plan costing more than it may. A cash share
+            # is a preference too, and loses to a named weight instead - that
+            # is the whole point of not bending one to chase the other.
+            choice = best_reduction(True)
+            if choice is None and cash_shaping is None:
+                choice = best_reduction(False)
+            if choice is None:
                 break
-            best_allocation["target_quantity"] = best_quantity
+            choice[0]["target_quantity"] = choice[1]
 
         while True:
+            baseline_errors = named_target_errors()
             current_error = request_error()
             current_distance = abs(notional() - maximum_notional)
             best_allocation = None
@@ -1817,7 +3009,8 @@ class OllamaClient:
                     candidate_notional > maximum_notional + 1e-6
                     and (
                         not allow_nearest_overflow
-                        or candidate_notional - maximum_notional > price / 2 + 1e-6
+                        or candidate_notional - maximum_notional
+                        > price / 2 + 1e-6
                     )
                 ):
                     continue
@@ -1827,13 +3020,27 @@ class OllamaClient:
                     == "individual_stocks"
                     and not isinstance(max_individual_stock_weight, bool)
                     and isinstance(max_individual_stock_weight, (int, float))
-                    and price * (quantity + 1) / total_value
+                    and price * (quantity + 1) / basis()
                     > float(max_individual_stock_weight) + 0.0001
                 ):
                     continue
+                if (
+                    not isinstance(position_weight_cap, bool)
+                    and isinstance(position_weight_cap, (int, float))
+                    and price * (quantity + 1) / basis()
+                    > float(position_weight_cap) + 0.0001
+                ):
+                    # The plan variables cap every holding, funds included.
+                    # Shaping did not know that: it piled a whole cash errand
+                    # onto one symbol at 58% of the account, and the next pass
+                    # could only shred the plan back to a quarter of the target.
+                    continue
                 allocation["target_quantity"] = quantity + 1
                 candidate_error = request_error()
-                candidate_is_valid = targets_within_tolerance()
+                candidate_is_valid = targets_within_tolerance() and not (
+                    cash_shaping is not None
+                    and worsens_a_named_target(baseline_errors)
+                )
                 allocation["target_quantity"] = quantity
                 if not candidate_is_valid:
                     continue
@@ -1892,6 +3099,7 @@ class OllamaClient:
             for position in snapshot.get("positions") or []
         }
         entries = []
+        unpriced = []
         for allocation in allocations:
             if not isinstance(allocation, dict):
                 continue
@@ -1905,17 +3113,19 @@ class OllamaClient:
                 or quantity < 0
             ):
                 continue
-            market_data = position.get("market_data") or {}
-            raw_price = (
-                market_data.get("price")
-                if str(position.get("currency") or "KRW") == "KRW"
-                else market_data.get("base_price")
-            )
-            try:
-                price = float(raw_price or 0)
-            except (TypeError, ValueError):
-                continue
-            if price <= 0:
+            price = _krw_basis_price(position)
+            if price is None:
+                # Skipping these left the model's number in place: the symbol was
+                # capped by nothing, counted toward no budget, and then made the
+                # risk engine refuse to price the plan at all, which hid every
+                # other violation. Only drop the ones whose quote was actually
+                # tried and failed — a deferred candidate is priced later, and a
+                # holding must stay listed so the refusal is visible.
+                quote_status = str(
+                    (position.get("market_data") or {}).get("quote_status") or ""
+                )
+                if quote_status == "unavailable" and not _held_quantity(position):
+                    unpriced.append(allocation)
                 continue
             maximum_quantity = math.floor(
                 total_value * max(0.0, max_position_weight) / price
@@ -1928,12 +3138,24 @@ class OllamaClient:
                     "original_quantity": quantity,
                     "quantity": capped_quantity,
                     "price": price,
-                    "country": MARKET_COUNTRIES.get(
-                        str(position.get("market") or ""), "UNKNOWN"
+                    "reason": (
+                        "종목 비중 한도"
+                        if max_position_weight < 1
+                        else "계좌 총자산"
                     ),
+                    "country": instrument_country(position),
                     "currency": str(position.get("currency") or "UNKNOWN"),
+                    "market": str(position.get("market") or ""),
+                    "held": _held_quantity(position),
                 }
             )
+        if unpriced:
+            dropped = {id(allocation) for allocation in unpriced}
+            proposal["allocations"] = [
+                item
+                for item in allocations
+                if not (isinstance(item, dict) and id(item) in dropped)
+            ]
         if not entries:
             return
 
@@ -1941,14 +3163,22 @@ class OllamaClient:
         total_notional = sum(
             entry["price"] * entry["quantity"] for entry in entries
         )
-        investable = total_value * max(0.0, 1.0 - min_cash_weight)
-        if total_notional > investable and total_notional > 0:
-            total_scale = investable / total_notional
-            scales = [min(scale, total_scale) for scale in scales]
+        # Total assets are the holdings the account already has plus its cash,
+        # so holding more than that after the plan means buying more than the
+        # cash on hand. The cash floor is not folded in here any more: it is a
+        # statement about the 원화 예수금, which only KRX orders draw on, and
+        # charging an overseas buy against it withheld a plan that never
+        # touched the deposit.
+        if total_notional > total_value and total_notional > 0:
+            total_scale = total_value / total_notional
+            for index, scale in enumerate(scales):
+                if total_scale < scale:
+                    scales[index] = total_scale
+                    entries[index]["reason"] = "계좌 총자산"
 
-        for group_key, group_limit in (
-            ("country", max_country_weight),
-            ("currency", max_currency_weight),
+        for group_key, group_limit, group_reason in (
+            ("country", max_country_weight, "국가 비중 한도"),
+            ("currency", max_currency_weight, "통화 비중 한도"),
         ):
             group_totals: dict[str, float] = {}
             for entry in entries:
@@ -1962,21 +3192,75 @@ class OllamaClient:
                     continue
                 group_scale = maximum / group_total
                 for index, entry in enumerate(entries):
-                    if entry[group_key] == group:
-                        scales[index] = min(scales[index], group_scale)
+                    if entry[group_key] == group and group_scale < scales[index]:
+                        scales[index] = group_scale
+                        entry["reason"] = group_reason
 
         for entry, scale in zip(entries, scales):
-            quantity = math.floor(entry["quantity"] * max(0.0, scale))
+            entry["quantity"] = math.floor(entry["quantity"] * max(0.0, scale))
+        OllamaClient._cap_domestic_spending(
+            entries, snapshot, total_value, min_cash_weight
+        )
+
+        for entry in entries:
+            quantity = entry["quantity"]
             allocation = entry["allocation"]
             allocation["target_quantity"] = quantity
             if quantity == entry["original_quantity"]:
                 continue
-            rationale = str(allocation.get("rationale") or "").strip()
+            # Sizing runs again once the selected symbols get fresh quotes, and
+            # appending a second note left two sentences claiming two different
+            # quantities. Only the latest one is true.
+            rationale = _QUANTITY_ADJUSTMENT_NOTE.sub(
+                "", str(allocation.get("rationale") or "")
+            ).strip()
             adjustment = (
-                "애플리케이션이 계좌 총자산과 리스크 한도로 목표 수량을 "
+                f"애플리케이션이 {entry['reason']}에 맞춰 목표 수량을 "
                 f"{quantity}주로 조정했습니다."
             )
             allocation["rationale"] = f"{rationale} {adjustment}".strip()
+
+    @staticmethod
+    def _cap_domestic_spending(
+        entries: list[dict[str, Any]],
+        snapshot: dict[str, Any],
+        total_value: float,
+        min_cash_weight: float,
+    ) -> None:
+        """Hold KRX buying to what the 원화 예수금 can pay and leave.
+
+        Two things bound it, and both are about that one deposit. It cannot
+        spend money it does not have, and it has to be left holding whatever
+        share of the account the cash floor asks for. Neither bound applies to
+        an overseas order: the broker funds those per currency, so they are
+        priced into the floor only through the total they add to.
+        """
+        domestic = [entry for entry in entries if entry["market"] == "KRX"]
+        if not domestic:
+            return
+        krw_cash = project_account_after_plan(snapshot, [])["krw_cash"]
+        held_value = sum(entry["price"] * entry["held"] for entry in domestic)
+        overseas_spend = sum(
+            entry["price"] * (entry["quantity"] - entry["held"])
+            for entry in entries
+            if entry["market"] != "KRX"
+        )
+        floor_budget = (
+            krw_cash
+            - max(0.0, min_cash_weight) * (total_value + overseas_spend)
+            + held_value
+        )
+        maximum, reason = min(
+            ((krw_cash + held_value, "원화 예수금"), (floor_budget, "현금 하한")),
+            key=lambda option: option[0],
+        )
+        domestic_total = sum(entry["price"] * entry["quantity"] for entry in domestic)
+        if domestic_total <= maximum or domestic_total <= 0:
+            return
+        scale = max(0.0, maximum) / domestic_total
+        for entry in domestic:
+            entry["quantity"] = math.floor(entry["quantity"] * scale)
+            entry["reason"] = reason
 
     @staticmethod
     def _validate_analysis_result(
@@ -2318,6 +3602,85 @@ class OllamaClient:
             )
 
     @staticmethod
+    def _validate_cash_bounds(
+        proposal: dict[str, Any],
+        snapshot: dict[str, Any],
+        constraints: dict[str, Any],
+    ) -> None:
+        """Check the cash the plan leaves against the bounds the request set.
+
+        "현금 30% 이상 유지" and "현금 30%까지 축소" are opposite requests that a
+        single exact target could not tell apart. A currency-scoped bound is
+        checked against that currency's own deposit, because in the paper
+        environment an overseas buy is funded by the broker and leaves the 원화
+        예수금 exactly where it was.
+        """
+        try:
+            total_value = float(snapshot.get("total_evaluation_amount") or 0)
+        except (TypeError, ValueError):
+            return
+        if total_value <= 0:
+            return
+        positions = {
+            str(position.get("pdno") or ""): position
+            for position in snapshot.get("positions") or []
+        }
+        by_currency = {
+            str(row["currency"]): float(row["krw_amount"])
+            for row in OllamaClient._cash_by_currency(snapshot, total_value)
+        }
+        allocations = [
+            item for item in proposal.get("allocations") or [] if isinstance(item, dict)
+        ]
+        projected = project_account_after_plan(snapshot, allocations)
+        spent = {"KRW": by_currency.get("KRW", 0.0) - projected["krw_cash"]}
+        remaining_total = projected["krw_cash"] + sum(
+            amount for currency, amount in by_currency.items() if currency != "KRW"
+        )
+        total_value = projected["total_value"] or total_value
+        for key, label, worse in (
+            ("minimum_cash_weight", "하한", lambda actual, bound: actual < bound),
+            ("maximum_cash_weight", "상한", lambda actual, bound: actual > bound),
+        ):
+            bound = constraints.get(key)
+            if isinstance(bound, bool) or not isinstance(bound, (int, float)):
+                continue
+            actual = remaining_total / total_value
+            if worse(actual + (0.0001 if label == "하한" else -0.0001), float(bound)):
+                raise OllamaApiError(
+                    f"현금 비중이 요청 {label}을 벗어났습니다: "
+                    f"요청 {float(bound):.2%} {label}, 제안 {actual:.2%}. "
+                    + OllamaClient._cash_correction_hint(
+                        snapshot, label == "상한"
+                    )
+                )
+
+        for entry in constraints.get("currency_cash_bounds") or []:
+            currency = str(entry.get("currency") or "")
+            if currency not in by_currency:
+                continue
+            actual = (by_currency[currency] - spent.get(currency, 0.0)) / total_value
+            minimum = entry.get("minimum")
+            maximum = entry.get("maximum")
+            target = entry.get("target")
+            for bound, label, violated in (
+                (minimum, "하한", actual + 0.0001 < (minimum or 0)),
+                (maximum, "상한", actual - 0.0001 > (maximum or 0)),
+                (target, "목표", abs(actual - (target or 0)) > 0.01),
+            ):
+                if isinstance(bound, (int, float)) and not isinstance(bound, bool):
+                    if violated:
+                        message = (
+                            f"{currency} 현금 비중이 요청 {label}과 다릅니다: "
+                            f"요청 {float(bound):.2%}, 제안 {actual:.2%}"
+                        )
+                        if currency == "KRW":
+                            message += ". " + OllamaClient._cash_correction_hint(
+                                snapshot, actual > float(bound)
+                            )
+                        raise OllamaApiError(message)
+
+    @staticmethod
     def _validate_user_request_constraints(
         proposal: Any,
         snapshot: dict[str, Any],
@@ -2329,6 +3692,7 @@ class OllamaClient:
             or proposal.get("status") != "proposed"
         ):
             return
+        OllamaClient._validate_cash_bounds(proposal, snapshot, constraints)
         allocations = proposal.get("allocations") or []
         positions = {
             str(position.get("pdno") or ""): position
@@ -2378,9 +3742,7 @@ class OllamaClient:
                     continue
                 position = positions.get(symbol, {})
                 bucket = OllamaClient._allocation_bucket(symbol, position)
-                country = MARKET_COUNTRIES.get(
-                    str(position.get("market") or ""), "UNKNOWN"
-                )
+                country = instrument_country(position)
                 if (
                     symbol in direct_symbols
                     or bucket in requested_buckets
@@ -2390,11 +3752,14 @@ class OllamaClient:
                 raise OllamaApiError(
                     f"'만 보유' 요청에 포함되지 않은 종목의 목표 수량이 0이 아닙니다: {symbol}"
                 )
+        # A requested weight is a share of the account the plan leaves behind,
+        # which is the same total the risk plan reports it against. Checking it
+        # against the pre-plan total enforced one number and displayed another.
         allocation_weights, one_share_weights = (
             OllamaClient._proposal_allocation_weights(
                 allocations,
                 positions,
-                snapshot.get("total_evaluation_amount"),
+                project_account_after_plan(snapshot, allocations)["total_value"],
             )
         )
         for limit in constraints.get("max_symbol_weights") or []:
@@ -2460,6 +3825,13 @@ class OllamaClient:
                 raise OllamaApiError(
                     f"{OllamaClient._bucket_label(bucket)} 목표 비중이 요청과 다릅니다: "
                     f"요청 {float(target_weight):.2%}, 제안 {actual:.2%}"
+                    + OllamaClient._bucket_capacity_hint(
+                        bucket,
+                        float(target_weight),
+                        actual,
+                        allocations,
+                        positions,
+                    )
                 )
 
         for target in constraints.get("target_groups") or []:
@@ -2477,10 +3849,7 @@ class OllamaClient:
                 symbol
                 for symbol, allocation_bucket in allocation_buckets.items()
                 if allocation_bucket == bucket
-                and MARKET_COUNTRIES.get(
-                    str(positions.get(symbol, {}).get("market") or ""), "UNKNOWN"
-                )
-                == country
+                and instrument_country(positions.get(symbol, {})) == country
             ]
             actual = sum(allocation_weights.get(symbol, 0.0) for symbol in group_symbols)
             granularities = [
@@ -2603,7 +3972,13 @@ class OllamaClient:
 
         cash_target = constraints.get("target_cash_weight")
         if not isinstance(cash_target, bool) and isinstance(cash_target, (int, float)):
-            actual_cash = 1.0 - sum(allocation_weights.values())
+            # Not `1 - invested`: an overseas buy leaves the 원화 예수금 where it
+            # was and raises the total the share is measured against, so
+            # subtracting the holdings describes a cash share the account never
+            # reaches.
+            actual_cash = project_account_after_plan(snapshot, allocations)[
+                "cash_weight"
+            ]
             granularities = list(one_share_weights.values())
             target_set_count = sum(
                 len(constraints.get(key) or [])
@@ -2619,6 +3994,7 @@ class OllamaClient:
             cash_error = abs(actual_cash - float(cash_target))
             locally_closest = OllamaClient._cash_target_is_locally_closest(
                 allocations,
+                snapshot,
                 allocation_weights,
                 one_share_weights,
                 allocation_buckets,
@@ -2628,9 +4004,79 @@ class OllamaClient:
                 positions,
             )
             if cash_error > tolerance and not locally_closest:
+                held_count = sum(
+                    1
+                    for allocation in allocations
+                    if isinstance(allocation, dict)
+                    and int(allocation.get("target_quantity") or 0) > 0
+                )
+                # "목표 수량을 늘리세요" left the model to work out how much
+                # from two percentages. A live run answered seven retries with
+                # enough symbols but a quarter of the spending; the amount is
+                # what it was missing.
+                projection = project_account_after_plan(snapshot, allocations)
+                gap_won = (actual_cash - float(cash_target)) * projection["total_value"]
+                planned = (
+                    project_account_after_plan(snapshot, [])["krw_cash"]
+                    - projection["krw_cash"]
+                )
+                shortfall = (
+                    f" 원화 예수금 {abs(gap_won):,.0f}원어치를 "
+                    + ("더 매수해야" if gap_won > 0 else "더 매도해야")
+                    + f" 합니다. 현재 계획의 KRX 매수액은 {planned:,.0f}원입니다."
+                )
+                # A class already at the weight the user named is not where the
+                # remaining money can go: buying more of it would push a named
+                # target past the request. Offering those candidates sent the
+                # model looking in the one place that was already full.
+                satisfied_buckets = set()
+                for entry in constraints.get("target_buckets") or []:
+                    bucket = str(entry.get("bucket") or "")
+                    if not bucket:
+                        continue
+                    actual = sum(
+                        weight
+                        for symbol, weight in allocation_weights.items()
+                        if allocation_buckets.get(symbol) == bucket
+                    )
+                    if actual + 1e-9 >= float(entry.get("target_weight") or 0):
+                        satisfied_buckets.add(bucket)
+                wanted = constraints.get("minimum_position_count")
+                breadth = ""
+                if (
+                    isinstance(wanted, int)
+                    and not isinstance(wanted, bool)
+                    and held_count < wanted
+                ):
+                    breadth = (
+                        f" 종목당 비중 한도 때문에 KRX 종목 {wanted}개 이상이어야 "
+                        f"이 현금 비중에 닿습니다. 현재 {held_count}개이니 "
+                        f"{wanted - held_count}개를 더 선택하세요."
+                    )
                 raise OllamaApiError(
                     "현금 목표 비중이 요청과 다릅니다: "
-                    f"요청 {float(cash_target):.2%}, 제안 {actual_cash:.2%}"
+                    f"요청 {float(cash_target):.2%}, 제안 {actual_cash:.2%}. "
+                    + OllamaClient._cash_correction_hint(
+                        snapshot,
+                        actual_cash > float(cash_target),
+                        {
+                            str(allocation.get("symbol") or "")
+                            for allocation in allocations
+                            if isinstance(allocation, dict)
+                            and int(allocation.get("target_quantity") or 0) > 0
+                        },
+                        constraints.get("position_weight_cap"),
+                        satisfied_buckets,
+                        OllamaClient._symbols_with_room_to_grow(
+                            allocation_weights,
+                            one_share_weights,
+                            allocation_buckets,
+                            positions,
+                            constraints,
+                        ),
+                    )
+                    + shortfall
+                    + breadth
                 )
 
         cap = constraints.get("max_individual_stock_weight")
@@ -2688,8 +4134,57 @@ class OllamaClient:
                 )
 
     @staticmethod
+    def _bucket_capacity_hint(
+        bucket: str,
+        target_weight: float,
+        actual: float,
+        allocations: list[dict[str, Any]],
+        positions: dict[str, dict[str, Any]],
+    ) -> str:
+        """Name the candidates that could close an asset-class shortfall.
+
+        Repeating the gap sent the model back with nothing it did not already
+        have, and it answered with the same one fund until the retries ran out.
+        This text is handed to the model verbatim as retry feedback, so it says
+        what is true of every shortfall - there are candidates left - and not
+        why, which this cannot see: it used to blame the per-symbol cap even
+        when no cap was set and the model had simply not picked the fund.
+        """
+        if actual >= target_weight:
+            return ""
+        chosen = {
+            str(allocation.get("symbol") or "")
+            for allocation in allocations
+            if isinstance(allocation, dict)
+            and int(allocation.get("target_quantity") or 0) > 0
+        }
+        spare = []
+        for symbol, position in sorted(positions.items()):
+            if symbol in chosen:
+                continue
+            if (
+                position.get("eligible_for_proposal") is not True
+                and not _held_quantity(position)
+            ):
+                continue
+            if OllamaClient._allocation_bucket(symbol, position) != bucket:
+                continue
+            spare.append(f"{symbol}({str(position.get('prdt_name') or symbol)})")
+        if not spare:
+            return (
+                f". 허용 후보 중 {OllamaClient._bucket_label(bucket)}에 해당하는 종목을 "
+                "이미 모두 선택했습니다."
+            )
+        return (
+            f". 이미 고른 종목의 수량만으로 채울 수 없으면 "
+            f"{OllamaClient._bucket_label(bucket)} 후보를 더 선택하세요: "
+            + ", ".join(spare[:8])
+        )
+
+    @staticmethod
     def _cash_target_is_locally_closest(
         allocations: list[dict[str, Any]],
+        snapshot: dict[str, Any],
         allocation_weights: dict[str, float],
         one_share_weights: dict[str, float],
         allocation_buckets: dict[str, str],
@@ -2698,7 +4193,10 @@ class OllamaClient:
         constraints: dict[str, Any] | None = None,
         positions: dict[str, dict[str, Any]] | None = None,
     ) -> bool:
-        actual_cash = 1.0 - sum(allocation_weights.values())
+        def cash_weight() -> float:
+            return project_account_after_plan(snapshot, allocations)["cash_weight"]
+
+        actual_cash = cash_weight()
         current_error = abs(actual_cash - cash_target)
         explicit_target_weight = OllamaClient._explicit_portfolio_weight(
             constraints or {},
@@ -2718,10 +4216,7 @@ class OllamaClient:
                 for target in (constraints or {}).get("target_buckets") or []
             ):
                 return True
-            country = MARKET_COUNTRIES.get(
-                str((positions or {}).get(symbol, {}).get("market") or ""),
-                "UNKNOWN",
-            )
+            country = instrument_country((positions or {}).get(symbol, {}))
             return any(
                 str(target.get("bucket") or "") == bucket
                 and str(target.get("country") or "") == country
@@ -2764,7 +4259,10 @@ class OllamaClient:
                     and candidate_weight > float(individual_cap) + 0.0001
                 ):
                     continue
-                candidate_cash = actual_cash - granularity * delta
+                quantity_before = allocation["target_quantity"]
+                allocation["target_quantity"] = quantity + delta
+                candidate_cash = cash_weight()
+                allocation["target_quantity"] = quantity_before
                 if abs(candidate_cash - cash_target) + 1e-9 < current_error:
                     candidate_weights = dict(allocation_weights)
                     candidate_weights[symbol] = candidate_weight
@@ -2811,10 +4309,7 @@ class OllamaClient:
             symbol = str(target.get("symbol") or "")
             position = positions.get(symbol, {})
             bucket = OllamaClient._allocation_bucket(symbol, position)
-            country = MARKET_COUNTRIES.get(
-                str(position.get("market") or ""),
-                "UNKNOWN",
-            )
+            country = instrument_country(position)
             if bucket in bucket_targets or (country, bucket) in group_targets:
                 continue
             total += float(target.get("target_weight") or 0)
@@ -2855,11 +4350,7 @@ class OllamaClient:
                 symbol
                 for symbol, allocation_bucket in allocation_buckets.items()
                 if allocation_bucket == bucket
-                and MARKET_COUNTRIES.get(
-                    str(positions.get(symbol, {}).get("market") or ""),
-                    "UNKNOWN",
-                )
-                == country
+                and instrument_country(positions.get(symbol, {})) == country
             ]
             actual = sum(allocation_weights.get(symbol, 0.0) for symbol in symbols)
             tolerance = (
@@ -2931,7 +4422,7 @@ class OllamaClient:
             or "단기채" in name
         ):
             return "short_term_bond_etf"
-        return "other_etf" if "etf" in name else "individual_stocks"
+        return "other_etf" if _is_fund(name) else "individual_stocks"
 
     @staticmethod
     def _bucket_label(bucket: str) -> str:
@@ -2949,6 +4440,30 @@ class OllamaClient:
             if content:
                 return content
         raise OllamaApiError("Ollama 응답에 분석 텍스트가 없습니다.")
+
+    def _raise_if_prompt_was_truncated(self, response: dict[str, Any]) -> None:
+        """Refuse an answer the model gave after the input was cut off.
+
+        Ollama does not fail on an oversized prompt: it silently drops the front
+        of it to fit num_ctx and answers anyway. The account snapshot sits at the
+        front, so the run comes back confident about a portfolio it never read.
+        `prompt_eval_count` is what the model actually took in; filling the
+        window is the signature of a prompt that no longer fits.
+
+        Retrying cannot help — the input is the same every time — so this is a
+        constraint error rather than a format error.
+        """
+        counted = response.get("prompt_eval_count")
+        if not isinstance(counted, int) or isinstance(counted, bool) or counted <= 0:
+            return
+        budget = self.settings.context_length - self.settings.output_tokens
+        if counted < budget:
+            return
+        raise OllamaConstraintError(
+            f"분석 입력이 AI가 한 번에 읽을 수 있는 크기를 넘었습니다. "
+            f"({counted} 토큰, 한도 {budget} 토큰) "
+            f".env의 OLLAMA_CONTEXT_LENGTH를 늘리거나 후보 종목 수를 줄여 주세요."
+        )
 
     def _request_json(
         self,
